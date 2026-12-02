@@ -1,0 +1,78 @@
+(** What the issues cost, in this program, without the network: a request that answers (nothing to record), a request
+    whose handler gives an Err of the server (a 500, recorded as an event of its issue), and an error of a page told
+    with its stack (app.Report, as the pages' telemetry tells it), each with APP_ISSUES off and on. A measure is n
+    calls, then the recorder's writes of what they made (app.IssuesFlush), so that its time holds the grouping and the
+    writes of Cepheus; rounds alternate the order; one JSON line a measure, then one line of the bytes an issue and a
+    sample keep:
+    cesia run --allow native=cepheus,ffi=sodium,env bench/issues.ce [ROUNDS] [N] *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/check
+use std/dict
+use std/io
+use std/json
+use std/list
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Hello = api.Get("/hello", out = check.Record({Text: check.Text()}), role = api.Public)
+Boom = api.Get("/boom/:n", out = check.Record({Text: check.Text()}), role = api.Public)
+App = app.Of([auth.Module(), app.Module("bench", serve = [app.Serve(Hello, r -> {Text: "Hello"}),
+  app.Serve(Boom, r -> result.Err({Kind: "io", Message: "The disk is full at block $(r.Params.n)."}))])])
+
+args = sys.Args
+rounds = if value.Len(args) >= 1 text.Number(args[1]) else 21 end
+n = if value.Len(args) >= 2 text.Number(args[2]) else 2000 end
+
+defn started(more)
+  (** The app in memory, in prod, its limits raised: the load comes from one address. *)
+  result.Unwrap(apptest.Start(App, settings = dict.Merge({Profile: "prod", Origin: "https://bench.example", Secret: text.Repeat(40, "s"), CepheusUrl: "cepheus://none",
+    LogRequests: false, LimitIp: 1000000, LimitUser: 1000000, LimitTenant: 10000000, IssuesRate: 10}, more)))
+end
+
+apps = [{Name: "issues off", T: started({Issues: "off"})}, {Name: "issues on", T: started({})}]
+ask(path) = {Method: "GET", Path: path, Query: "", Headers: [{Name: "host", Value: "bench.example"}], Body: "", Peer: "203.0.113.7"}
+stack = "TypeError: Cannot read properties of null (reading 'focus')\n    at focusFirst (https://bench.example/app/form.js:31:9)\n    at open (https://bench.example/app/sheet.js:12:3)"
+cases = list.Flatten([[{Name: "a request that answers 200, $(x.Name)", T: x.T, Request: ask("/hello")},
+  {Name: "a request whose Err is a 500, $(x.Name)", T: x.T, Request: ask("/boom/7")},
+  {Name: "an error of a page with its stack, $(x.Name)", T: x.T, Client: true}] for x in apps])
+
+defn once(c, k)
+  (** One call of a case. *)
+  if dict.Get("Client", c) == true
+    _ = app.Report(c.T.Env, {Kind: "error", Side: "client", Untrusted: true, Message: "TypeError: Cannot read properties of null (reading 'focus') at row $k", Stack: stack,
+      Route: "/invoices/:id", Browser: "Chrome 143", Os: "Windows"})
+  else
+    _ = c.T.Handle(c.Request)
+  end
+end
+
+for round in 1..rounds
+  order = if math.Mod(round, 2) == 0 list.Reverse(cases) else cases end
+  for c in order
+    start = sys.Now()
+    for k in 1..n
+      once(c, k)
+    end
+    app.IssuesFlush(c.T.Env, timeout = 60)
+    io.Print(json.Text({Name: c.Name, Round: round, Us: (sys.Now() - start) / n * 1000000}))
+  end
+end
+
+defn bytesOf(thing)
+  (** The bytes of the values of a thing: a text its length, a number 8. *)
+  list.Sum([if value.IsText(p.Value) text.ByteLength(p.Value) else 8 end for p in dict.Pairs(thing) if value.IsSome(p.Value) and p.Key != "Id"])
+end
+
+t = apps[2].T
+rows = cepheus.Find(2, (i, f) -> {Where: [[i, app.Issue.Fingerprint, f]], Give: {Id: i, Fp: f}}, t.Db)!
+samples = cepheus.Find(2, (x, d) -> {Where: [[x, app.IssueEvent.Detail, d]], Give: {Id: x, Detail: d}}, t.Db)!
+issues = [bytesOf(cepheus.Get(app.Issue, r.Id, t.Db)!) for r in rows]
+kept = [bytesOf(cepheus.Get(app.IssueEvent, s.Id, t.Db)!) for s in samples]
+io.Print(json.Text({Name: "storage", Issues: value.Len(rows), IssueBytes: issues, Samples: value.Len(samples), SampleBytes: if value.IsEmpty(kept) 0 else list.Sum(kept) / value.Len(kept) end}))

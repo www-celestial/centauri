@@ -28,11 +28,12 @@ word(c) = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 12
 
 defn Masked(s, most = 500)
   (** A text of a page as the app keeps it: its addresses of mail, its runs of 6 digits or more, its runs of 24 letters,
-      digits, - or _ (a token, a key) masked, the query and the fragment of its addresses cut, most bytes at most: what
+      digits, - or _ (a token, a key; with the parts of a JSON Web Token after it) masked, the query and the fragment of its addresses cut, most bytes at most: what
       the page did already, done again, the page being anybody's.
 
         Masked("ana@example.com paid 4111111111111111 at https://x.example/pay?token=abc#top") --> "<email> paid <number> at https://x.example/pay"
-        Masked("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9") --> "Bearer <token>" *)
+        Masked("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9") --> "Bearer <token>"
+        Masked("jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjF9.c2ln.") --> "jwt <token>." *)
   if not value.IsText(s)
     return ""
   end
@@ -52,27 +53,41 @@ defn Masked(s, most = 500)
   if text.ByteLength(t) > most text.ByteSlice(1, most, t) else t end
 end
 
+(* The bytes of a run of a word, [A-Za-z0-9_-]; the digits. *)
+wordBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+digitBytes = "0123456789"
+
 defn runs(p)
-  (** A word with its long runs of digits and its tokens masked. *)
-  bytes = text.Bytes(p)
+  (** A word with its long runs of digits and its tokens masked: as it is, at once, when it holds no digit and is
+      shorter than a token, as most words are. A run is found by the native search of its bytes, not byte by byte. *)
+  n = text.ByteLength(p)
+  if n < 24 and value.IsMissing(text.ByteFindAny(digitBytes, 1, p))
+    return p
+  end
   out = []
   k = 1
-  n = value.Len(bytes)
   while k <= n
-    if word(bytes[k])
-      j = k
-      digits = true
-      while j <= n and word(bytes[j])
-        digits = digits and bytes[j] >= 48 and bytes[j] <= 57
-        j += 1
-      end
-      length = j - k
-      out = list.Append(if digits and length >= 6 "<number>" else if length >= 24 "<token>" else text.ByteSlice(k, j - 1, p) end, out)
-      k = j
-    else
-      out = list.Append(text.ByteSlice(k, k, p), out)
-      k += 1
+    a = text.ByteFindAny(wordBytes, k, p)
+    if value.IsMissing(a)
+      out = list.Append(text.ByteSlice(k, n, p), out)
+      break
     end
+    if a > k
+      out = list.Append(text.ByteSlice(k, a - 1, p), out)
+    end
+    b = text.ByteFindAny(wordBytes, a, p, not = true)
+    j = if value.IsMissing(b) n + 1 else b end
+    length = j - a
+    digits = value.IsMissing(text.ByteFindAny(digitBytes, 1, text.ByteSlice(a, j - 1, p), not = true))
+    if length >= 24 and not digits
+      (* a JSON Web Token, header.payload.signature: the parts after the first are the token too *)
+      while j < n and text.ByteSlice(j, j, p) == "." and value.IsSome(text.ByteFindAny(wordBytes, j + 1, text.ByteSlice(1, j + 1, p)))
+        b = text.ByteFindAny(wordBytes, j + 1, p, not = true)
+        j = if value.IsMissing(b) n + 1 else b end
+      end
+    end
+    out = list.Append(if digits and length >= 6 "<number>" else if length >= 24 "<token>" else text.ByteSlice(a, j - 1, p) end, out)
+    k = j
   end
   text.Join("", out)
 end

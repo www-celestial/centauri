@@ -25,8 +25,9 @@ use std/value
 (* ---- The fingerprint *)
 
 wordByte(c) = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45 or c >= 128   (* [A-Za-z0-9_-] and UTF-8 *)
-digitByte(c) = c >= 48 and c <= 57
-hexByte(c) = digitByte(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+
+(* The bytes between the runs of a word: every sign of ASCII but - and _, and the controls a message may hold. *)
+signBytes = "!\"#$$%&'()*+,./:;<=>?@[\\]^`{|}~\t\r"
 
 defn Normalized(s)
   (** A message as its group sees it, the values that change from one event to the next masked: the addresses (a URL,
@@ -37,6 +38,7 @@ defn Normalized(s)
         Normalized("Invoice 42 of client 7 is paid already") --> "Invoice <n> of client <n> is paid already"
         Normalized("This dictionary has no key: the text \"Total\".") --> "This dictionary has no key: the text <q>."
         Normalized("can't reach 10.0.0.12:5432 nor https://pay.example/v1 at 0x7ffe12ab") --> "can't reach <ip> nor <url> at <addr>"
+        Normalized("can't reach [2001:db8::7]:5432.") --> "can't reach <ip>."
         Normalized("session 3f2b9c1e-77aa-4c1b-9d2e-0a1b2c3d4e5f ended") --> "session <id> ended" *)
   if not value.IsText(s)
     return ""
@@ -51,41 +53,40 @@ defn Normalized(s)
 end
 
 defn maskedWord(p)
-  (** A word of a message, with no space, as Normalized masks it. *)
+  (** A word of a message, with no space, as Normalized masks it: as it is, at once, when it holds no digit (no number,
+      id, address or IP to mask), as most words. *)
   if text.Contains("://", p)
     return "<url>"
   end
+  if value.IsMissing(text.ByteFindAny("0123456789", 1, p))
+    return p
+  end
   bare = unpunctuated(p)
   if isIpv4(bare) or isIpv6(bare)
-    return text.Replace(bare, "<ip>", p)
+    return text.Replace("[<ip>", "<ip>", text.Replace(bare, "<ip>", p))
   end
-  bytes = text.Bytes(p)
-  n = value.Len(bytes)
+  (* the runs of a word's bytes, between its signs, each found by the native search, not byte by byte *)
+  n = text.ByteLength(p)
   out = []
   k = 1
   while k <= n
-    c = bytes[k]
-    if c == 48 and k < n and (bytes[k + 1] == 120 or bytes[k + 1] == 88) and (k == 1 or not wordByte(bytes[k - 1]))
-      j = k + 2
-      while j <= n and hexByte(bytes[j])
-        j += 1
-      end
-      out = list.Append("<addr>", out)
-      k = j
-    else if wordByte(c)
-      j = k
-      digits = 0
-      while j <= n and wordByte(bytes[j])
-        digits += if digitByte(bytes[j]) 1 else 0 end
-        j += 1
-      end
-      length = j - k
-      out = list.Append(if digits == length "<n>" else if digits > 0 and length >= 4 "<id>" else text.ByteSlice(k, j - 1, p) end, out)
-      k = j
-    else
-      out = list.Append(text.ByteSlice(k, k, p), out)
-      k += 1
+    a = text.ByteFindAny(signBytes, k, p, not = true)
+    if value.IsMissing(a)
+      out = list.Append(text.ByteSlice(k, n, p), out)
+      break
     end
+    if a > k
+      out = list.Append(text.ByteSlice(k, a - 1, p), out)
+    end
+    b = text.ByteFindAny(signBytes, a, p)
+    j = if value.IsMissing(b) n + 1 else b end
+    run = text.ByteSlice(a, j - 1, p)
+    length = j - a
+    hexed = length > 2 and (text.StartsWith("0x", run) or text.StartsWith("0X", run)) and value.IsMissing(text.ByteFindAny("0123456789abcdefABCDEF", 3, run, not = true))
+    all = value.IsMissing(text.ByteFindAny("0123456789", 1, run, not = true))
+    some = value.IsSome(text.ByteFindAny("0123456789", 1, run))
+    out = list.Append(if hexed "<addr>" else if all "<n>" else if some and length >= 4 "<id>" else run end, out)
+    k = j
   end
   text.Join("", out)
 end

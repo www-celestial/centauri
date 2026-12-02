@@ -15,7 +15,7 @@ lnGamma = math.Log(SketchGamma)
 defn Sketched(sk, ms)
   (** A sketch with the times ms counted in. Sorted, as a second's are, a run of times of one bucket costs one look up.
 
-        SketchQuantile(Sketched(dict.Dict(), [1, 2, 3, 100]), 4, 0.99) --> 99.503 *)
+        SketchQuantile(Sketched(dict.Dict(), [1, 2, 3, 100]), 4, 0.99) --> 100.495 *)
   k = 0
   low = 0
   top = -1
