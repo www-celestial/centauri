@@ -146,7 +146,7 @@ HTTP/3 and WebTransport, two settings, both off by default: nothing changes unti
   its cookie to write, a `403`: it sends `Origin: <APP_ORIGIN>` (or uses a key). `APP_NO_ORIGIN=allow` (default
   `refuse`) gives the old behaviour to a site that must serve such clients, with its risk ([security](docs/book/security.md)).
 - `apptest`'s requests carry `Sec-Fetch-Site: same-origin`, as a page of a browser sends them; `t.Handle` sends a
-  request as it is. `app.SessionCookie(https)` names the cookie of a session, which the door reads and auth writes.
+  request as it is.
 - Nothing else is paid: the door looks for the cookie only on a request that changes something and has neither header.
 
 ### The admin as the pages of a web app

@@ -87,12 +87,11 @@ end
 (** Does a request change something: any method but GET, HEAD and OPTIONS, or the opening of a WebSocket. *)
 Changes(request) = not (request.Method in ["GET", "HEAD", "OPTIONS"]) or value.IsText(http.HeaderValue("upgrade", request.Headers))
 
-(** The name of the cookie of a session: __Host-sid over https (the browser then insists on Secure, Path=/ and no
-    Domain, so no other subdomain can set it), sid over plain http (dev on another machine of the network, where a
-    browser refuses a __Host- cookie). The door reads it, and auth writes it.
-
-      SessionCookie(true) --> "__Host-sid" *)
-SessionCookie(https) = if https "__Host-sid" else "sid" end
+(* The name of the cookie of a session, as auth.CookieName writes it: __Host-sid over https, sid over plain http.
+   The door has its own copy, as app can't use auth; tests/auth.test.ce signs up over http and over https and checks
+   that the door finds the cookie auth wrote. auth.CookieName stays as it was: a call more in it, on every request,
+   is what the JIT then compiles for nothing. *)
+sessionCookie(https) = if https "__Host-sid" else "sid" end
 
 defn Unproven(request, a, https)
   (** Does a request that changes something by its method (not GET, HEAD, OPTIONS) carry the cookie of a session (in
@@ -106,6 +105,7 @@ defn Unproven(request, a, https)
         Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "theme=dark; sid=12.ab"}]}, Asked([]), false) --> true
         Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "theme=dark"}]}, Asked([]), false) --> false
         Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, Asked([]), true) --> false
+        Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "__Host-sid=12.ab"}]}, Asked([]), true) --> true
         Unproven({Method: "GET", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, Asked([]), false) --> false
         Unproven({Method: "DELETE", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, {Origin: missing, Fetch: "same-origin", Auth: missing}, false) --> false
         Unproven({Method: "PUT", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, {Origin: missing, Fetch: missing, Auth: "Bearer 7.k"}, false) --> false
@@ -117,7 +117,7 @@ defn Unproven(request, a, https)
   if value.IsText(auth) and text.ByteLength(auth) > 7 and text.Lower(text.ByteSlice(1, 7, auth)) == "bearer "
     return false
   end
-  name = "$(SessionCookie(https))="
+  name = "$(sessionCookie(https))="
   for h in request.Headers
     if h.Name == "cookie"
       for part in text.Split(";", h.Value)

@@ -141,6 +141,12 @@ defn isSessionWriteWithoutOriginRefused()
   bug.Assert(page.Status == 201 and null.Status == 403, "Origin of the app, Origin null: $(page.Status) $(null.Status)")
   out = a.Raw("POST", "/auth/signout", body = "{}")
   bug.Assert(out.Status < 300, "apptest's requests are a page's: $(out.Status) $(out.Body)")
+  (* over https auth writes __Host-sid: the door finds that one too (it keeps its own copy of the name) *)
+  s = apptest.Start(App, settings = {Origin: "https://notes.example"})?
+  c = s.SignUp(ana)?
+  secure = s.Handle({Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "notes.example"}, {Name: "cookie", Value: c.Cookie},
+    {Name: "content-type", Value: "application/json"}], Body: json.Text({Text: "tea"}), Peer: "198.51.100.9"})
+  bug.Assert(text.StartsWith("__Host-sid=", c.Cookie) and secure.Status == 403, "over https: $(c.Cookie) $(secure.Status)")
   old = apptest.Start(App, settings = {NoOrigin: "allow"})?
   b = old.SignUp(bo)?
   allowed = old.Handle({Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "app.test"}, {Name: "cookie", Value: b.Cookie},

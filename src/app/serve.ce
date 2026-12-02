@@ -75,17 +75,23 @@ defn front(base, req, env)
   peer = dict.GetOr("Peer", "", req)
   ip = if not s.TrustProxy and value.IsText(peer) and not text.Contains(":", peer) peer else Client(req, trustProxy = s.TrustProxy) end
   out = missing
+  changing = false
   if req.Path == "/health/live"
     out = json200({Status: "live"})
   else if req.Path == "/health/ready"
     out = readiness(env)
-  else if req.Method == "OPTIONS"
-    out = Preflight(req, env.Cors)
+  else if req.Method != "GET"
+    (* the one test of the method that a GET pays, as it paid the test of OPTIONS before *)
+    if req.Method == "OPTIONS"
+      out = Preflight(req, env.Cors)
+    else
+      changing = true
+    end
   end
   if value.IsMissing(out)
     a = Asked(req.Headers)
     site = siteOf(a, s.Origin, env.Cors)
-    if site == "same" and req.Method != "GET" and value.IsMissing(a.Fetch) and value.IsMissing(a.Origin) and Unproven(req, a, env.Https) and s.NoOrigin == "refuse"
+    if changing and site == "same" and value.IsMissing(a.Fetch) and value.IsMissing(a.Origin) and Unproven(req, a, env.Https) and s.NoOrigin == "refuse"
       site = "other"   (* the cookie of a session and nothing of where it comes from: no evidence of a page of the app *)
     end
     if site == "other" and Changes(req) and not (value.Len(env.Cross) > 0 and dict.Has(req.Path, env.Cross))
