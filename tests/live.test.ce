@@ -47,7 +47,7 @@ end
 
 defn post(port, path, body, cookie = missing)
   (** A request of a page of the app: its answer. *)
-  headers = [{Name: "host", Value: "localhost:$port"}, {Name: "content-type", Value: "application/json"}]
+  headers = [{Name: "host", Value: "localhost:$port"}, {Name: "content-type", Value: "application/json"}, {Name: "sec-fetch-site", Value: "same-origin"}]
   if not value.IsMissing(cookie)
     headers = list.Append({Name: "cookie", Value: cookie}, headers)
   end

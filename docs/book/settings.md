@@ -62,6 +62,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_WEBTRANSPORT` | `off` | `on`: the live screens take WebTransport sessions, which the pages race against WebSocket; needs `APP_HTTP3=on` on `APP_PORT` |
 | `APP_CORS` | | the origins of partners, with commas |
 | `APP_TRUST_PROXY` | false | the client's address is the last of `X-Forwarded-For`, which the proxy in front writes |
+| `APP_NO_ORIGIN` | `refuse` | a request that changes something with the cookie of a session and neither `Origin` nor `Sec-Fetch-Site`: refused (`403`), as OWASP's fail-safe says, or `allow`ed as the app's own, for old clients that send neither, at the risk of a forgery by another site ([security](security.md)) |
 | `APP_LIMIT_IP`, `APP_LIMIT_USER`, `APP_LIMIT_TENANT` | 600, 1200, 6000 | requests a minute, bursts of a quarter; every request counts, one refused by its role too |
 | `APP_MAX_BODY`, `APP_TIMEOUT` | 1 MiB, 60 s | the largest body; the time of a request, from its first byte to its answer |
 | `APP_LOG_REQUESTS`, `APP_LOG_LINES` | true (false in test), 1000 | one line of the log a request; the lines the administration keeps |

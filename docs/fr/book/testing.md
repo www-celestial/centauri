@@ -46,7 +46,9 @@ end
   par les pages) : les paramètres de son chemin sont pris dans `x` par leurs noms, et le reste fait sa query (les
   paramètres après le `?` de l'adresse) ou son corps. Il rend un `Ok` de la réponse, ou un `Err` de
   `{Status, Message, Fields, Problem}`. `c.Send` rend la réponse elle-même (ses headers, les en-têtes HTTP, et son
-  corps), `c.Raw(method, path, body, headers)` n'importe quelle requête.
+  corps), `c.Raw(method, path, body, headers)` n'importe quelle requête. Chaque requête part comme l'envoie une page de
+  l'app, avec `Sec-Fetch-Site: same-origin` (sauf si `headers` en donne un autre) ; `t.Handle(request)` en envoie une telle
+  quelle, comme un programme sans ces headers.
 - `t.As(u, roles)` donne des rôles. `t.Make(u, kind, fields)` écrit directement une chose (*thing* dans le code) du
   tenant de u (un tenant est un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à lui).
   `t.Advance(seconds)` avance l'horloge (des sessions, le temps où un utilisateur reste connecté, qui finissent ; des

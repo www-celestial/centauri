@@ -31,6 +31,7 @@ Core = {
   WebTransport: check.OneOf(["off", "on"], optional = true, default = "off"),
   Cors: check.Text(0, 4000, optional = true, default = ""),
   TrustProxy: check.Bool(optional = true, default = false),
+  NoOrigin: check.OneOf(["refuse", "allow"], optional = true, default = "refuse"),
   LimitIp: check.Int(1, 1000000, optional = true, default = 600),
   LimitUser: check.Int(1, 1000000, optional = true, default = 1200),
   LimitTenant: check.Int(1, 10000000, optional = true, default = 6000),

@@ -82,7 +82,8 @@ defn pieceOf(ch)
   if result.IsOk(got) got.Value else result.Ok("") end
 end
 
-plainPost = {Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "app.test"}, {Name: "cookie", Value: ana.Cookie}, {Name: "content-type", Value: "application/json"}],
+plainPost = {Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "app.test"}, {Name: "cookie", Value: ana.Cookie}, {Name: "content-type", Value: "application/json"},
+  {Name: "sec-fetch-site", Value: "same-origin"}],
   Body: "{\"Text\": \"milk\"}", Peer: "203.0.113.7"}
 post() = t.Handle(plainPost)
 keyed(k) = t.Handle(dict.Put("Headers", list.Append({Name: "idempotency-key", Value: "k$k"}, plainPost.Headers), plainPost))

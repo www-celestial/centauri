@@ -126,6 +126,28 @@ defn isSignedOutForGood()
   other.Call(api.Me).Error.Status == 401
 end
 
+defn isSessionWriteWithoutOriginRefused()
+  (* a program that took Ana's cookie, or an old browser, writes with neither Origin nor Sec-Fetch-Site: 403, the note
+     not made, the session kept; the same with Origin, a page of the app, or with a key of a program, passes *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  post = (headers) -> t.Handle({Method: "POST", Path: "/notes", Query: "", Headers: list.Concat([{Name: "host", Value: "app.test"},
+    {Name: "content-type", Value: "application/json"}], headers), Body: json.Text({Text: "milk"}), Peer: "198.51.100.9"})
+  bare = post([{Name: "cookie", Value: a.Cookie}])
+  bug.Assert(bare.Status == 403 and text.Contains("Origin", bare.Body), "a write with the cookie and no header: $(bare.Status) $(bare.Body)")
+  bug.Assert(value.Len(a.Call(Notes)?.Rows) == 0 and result.IsOk(a.Call(api.Me)), "nothing written, the session kept")
+  page = post([{Name: "cookie", Value: a.Cookie}, {Name: "origin", Value: "http://app.test"}])
+  null = post([{Name: "cookie", Value: a.Cookie}, {Name: "origin", Value: "null"}])
+  bug.Assert(page.Status == 201 and null.Status == 403, "Origin of the app, Origin null: $(page.Status) $(null.Status)")
+  out = a.Raw("POST", "/auth/signout", body = "{}")
+  bug.Assert(out.Status < 300, "apptest's requests are a page's: $(out.Status) $(out.Body)")
+  old = apptest.Start(App, settings = {NoOrigin: "allow"})?
+  b = old.SignUp(bo)?
+  allowed = old.Handle({Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "app.test"}, {Name: "cookie", Value: b.Cookie},
+    {Name: "content-type", Value: "application/json"}], Body: json.Text({Text: "eggs"}), Peer: "198.51.100.9"})
+  allowed.Status == 201
+end
+
 defn isSessionIdleAndOld()
   t = apptest.Start(App, settings = {SessionIdle: "600", SessionMax: "3600"})?
   a = t.SignUp(ana)?

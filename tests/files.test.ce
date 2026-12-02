@@ -129,7 +129,8 @@ defn isStreamedOverTheNetwork()
   signed = http.Fetch("http://localhost:$port/auth/signup", method = "POST", body = json.Text(ana), headers = [hostH, {Name: "content-type", Value: "application/json"}])?
   cookie = text.Split(";", http.HeaderValue("set-cookie", signed.Headers))[1]
   body = pdf(2500000)
-  got = http.Fetch("http://localhost:$port/scans?name=big.pdf", method = "POST", body = body, headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "content-type", Value: "application/pdf"}])?
+  got = http.Fetch("http://localhost:$port/scans?name=big.pdf", method = "POST", body = body, headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "content-type", Value: "application/pdf"},
+    {Name: "sec-fetch-site", Value: "same-origin"}])?
   bug.Assert(got.Status == 201, "stored: $(got.Status) $(got.Body)")
   id = json.Parse(got.Body)!.Id
   f = cepheus.Get(Scans, id, db)?

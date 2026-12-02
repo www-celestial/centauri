@@ -134,6 +134,21 @@ HTTP/3 and WebTransport, two settings, both off by default: nothing changes unti
   measured migration (Cesia's server keeps the connection: 155 ms to the next byte over 25 ms each way and 1 % lost,
   against 222 ms for a new connection) and why HTTP/3 stays off by default; settings and security rows.
 
+### A write with the cookie of a session says where it comes from
+
+- A request that changes something (any method but `GET`, `HEAD`, `OPTIONS`), carries the cookie of a session and
+  sends neither `Origin` nor `Sec-Fetch-Site` gets a `403` of Problem Details that says what to send: it counted as the
+  app's own, and OWASP's CSRF cheat sheet says that missing headers are no evidence of a request of the same origin
+  (every browser sends `Origin` with such a request, and `Sec-Fetch-Site` since 2023). `Origin: null` was, and stays,
+  another site. A refusal is an event `origin` and a count of `centauri_refused_total{reason="origin"}`.
+- What an old client now gets: a browser, nothing new; a program with a key (`Authorization: Bearer`), nothing new; a
+  read, or a request without the cookie of a session, nothing new; a program that signed in with a password and sends
+  its cookie to write, a `403`: it sends `Origin: <APP_ORIGIN>` (or uses a key). `APP_NO_ORIGIN=allow` (default
+  `refuse`) gives the old behaviour to a site that must serve such clients, with its risk ([security](docs/book/security.md)).
+- `apptest`'s requests carry `Sec-Fetch-Site: same-origin`, as a page of a browser sends them; `t.Handle` sends a
+  request as it is. `app.SessionCookie(https)` names the cookie of a session, which the door reads and auth writes.
+- Nothing else is paid: the door looks for the cookie only on a request that changes something and has neither header.
+
 ### The admin as the pages of a web app
 
 - On the web the admin is laid out as the pages of a web site (Ceres's `web.Shell`), by default: the app and its pages

@@ -18,11 +18,30 @@ by default, and the test that proves it. The tests are in `src/app/app.test.ce` 
 | **A08** integrity failures | no deserialization of objects: JSON becomes values, then a shape; a cursor or a challenge made by hand is refused | app `isPagedBySealedCursors`; invoices `isBadCursorRefused`; auth `isProofOfWorkAsked` (forged) |
 | **A09** logging and alerting failures | every write with who and why (Cepheus); sign-ins, failures, lockouts, refusals, invitations, roles as events; metrics of refusals; no secret, body, cookie or query in a log | auth `isEventsAndAdministration`, `isNoSecretKept` (the logs too) |
 | **A10** exceptional conditions | errors are values, sent as Problem Details; a panic stops its fiber alone and answers 500 with no detail in prod; a deadline for each request | `apptest.Fuzz` (no 500), and it catching a handler that fails (apptest `isCrashCaught`) |
-| cross-site request forgery | a write from another site refused, its cookie never read; SameSite=Strict | app `isOtherSiteRefused`; invoices `isOtherOriginRefused` |
+| cross-site request forgery | a write from another site refused (the browser's `Sec-Fetch-Site`, else `Origin`; `Origin: null` counts as another site), its cookie never read; a write that carries the cookie of a session with neither header refused too, as OWASP's fail-safe says (below); SameSite=Strict | app `isOtherSiteRefused`, `isCookieWithoutOriginRefused`; invoices `isOtherOriginRefused` |
 | denial of service | limits per address (IPv6 by /64), user, tenant, endpoint, a request refused by its role counted too; the bounds of std/http (head, body, time, memory); password hashes in bounded slots; events of refusals written once a minute a key; the limits counted for the whole server, in the memory its workers share, so `--workers 4` doesn't give four times each limit; the tables of the limits and of the sessions kept bounded, pruned with a quarter to spare, so that a flood of new addresses or cookies never prunes at each request | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded`; auth `isSignUpLimitedByAddressAndTenantsByHour` |
 | bots | proof of work under attack, answers serving once; the trap field; new tenants capped an hour | auth `isProofOfWorkAsked`, `isProofOfWorkUnderAttack`, `isBotTrapped`, `isSignUpLimitedByAddressAndTenantsByHour` |
 | token theft | no token in the page; the cookie unreadable by a script; a session ended is ended at once, in every worker of `--workers` too (their kept sessions are emptied together), and within `APP_SESSION_CACHE` seconds (2) when it is ended straight in Cepheus, by another server | auth `isSignedOutForGood`, `isSessionsListedAndEnded`, `isChangeOutsideSeenWithinSessionCache` |
 | API breaks (never break user space) | the surface compared at each test | `apptest.Surface`, and it catching what breaks (apptest `isSurfaceKept`) |
+
+A request that changes something (any method but `GET`, `HEAD` and `OPTIONS`), carries the cookie of a session
+(`__Host-sid`, `sid` over plain http) and sends neither `Origin` nor `Sec-Fetch-Site` gets a `403`: every browser sends
+`Origin` with such a request, and `Sec-Fetch-Site` since 2023, so one with neither is an old browser or a program that
+kept a cookie, and OWASP's CSRF cheat sheet says that missing headers are no evidence of a request of the same origin.
+A program uses a key (`Authorization: Bearer`, which no page of another site can add): it is not touched, nor is a
+request without the cookie of a session, nor a read. Before, such a request counted as the app's own. The refusal is an
+event `origin` and a count of `centauri_refused_total{reason="origin"}`, and its answer says what to send. A site that
+must still serve such clients sets `APP_NO_ORIGIN=allow`, and takes the risk back: a browser that sends neither header
+could then be made to write by a page of another site (its cookie is `SameSite=Strict`, which every browser since 2020
+keeps on a request of another site; an older one doesn't).
+
+```text
+POST /invoices          cookie: __Host-sid=...                          403 (APP_NO_ORIGIN=refuse, the default)
+POST /invoices          cookie: __Host-sid=...   Origin: https://app      201
+POST /invoices          cookie: __Host-sid=...   Sec-Fetch-Site: same-origin   201
+POST /invoices          cookie: __Host-sid=...   Origin: null             403
+POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
+```
 
 The threats of L2, the first month (the jobs, mail, files, live screens, webhooks and calls), each with its test in
 `tests/jobs.test.ce`, `tests/mail.test.ce`, `tests/checks.test.ce`, `tests/files.test.ce`, `tests/live.test.ce`,

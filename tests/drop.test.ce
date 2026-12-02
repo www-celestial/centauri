@@ -70,7 +70,7 @@ end
 
 defn post(port, path, body, cookie = missing, key = missing, method = "POST", more = [])
   (** A request of a page of the app: its answer. *)
-  headers = list.Concat([{Name: "host", Value: "localhost:$port"}, {Name: "content-type", Value: "application/json"}], more)
+  headers = list.Concat([{Name: "host", Value: "localhost:$port"}, {Name: "content-type", Value: "application/json"}, {Name: "sec-fetch-site", Value: "same-origin"}], more)
   if not value.IsMissing(cookie)
     headers = list.Append({Name: "cookie", Value: cookie}, headers)
   end
@@ -284,7 +284,7 @@ defn isUploadCutAtSixtyPercentResumed()
   ana = signUp(one.Port, "ana@example.com")
   body = pdf(1000000)
   cut = cutting(one.Port, 600000)
-  h = [{Name: "host", Value: "localhost:$(one.Port)"}, {Name: "cookie", Value: ana}]
+  h = [{Name: "host", Value: "localhost:$(one.Port)"}, {Name: "cookie", Value: ana}, {Name: "sec-fetch-site", Value: "same-origin"}]
   got = client.Upload("http://$(cut.Address)/scans?name=big.pdf", body, "application/pdf", key = "k-scan", headers = h)!
   carried = fiber.Receive(cut.Sent).Value
   bug.Assert(carried > 1000000 and carried < 1100000, "60 % then the rest from the parts held, not all again: $carried bytes")

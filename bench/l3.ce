@@ -105,9 +105,10 @@ bad = json.Text({Text: ""})
 cases = [
   {Name: "a thing by its id, a cookie", Times: n, Run: k -> t.Handle(ask("GET", "/notes/$(note.Id)", [{Name: "cookie", Value: ana.Cookie}]))},
   {Name: "a thing by its id, a key of a program", Times: n, Run: k -> t.Handle(ask("GET", "/notes/$(note.Id)", [{Name: "authorization", Value: "Bearer $key"}]))},
-  {Name: "an error of a field, in English", Times: n, Run: k -> t.Handle(ask("POST", "/notes", [{Name: "cookie", Value: ana.Cookie}, {Name: "content-type", Value: "application/json"}], body = bad))},
+  {Name: "an error of a field, in English", Times: n, Run: k -> t.Handle(ask("POST", "/notes", [{Name: "cookie", Value: ana.Cookie}, {Name: "content-type", Value: "application/json"},
+    {Name: "sec-fetch-site", Value: "same-origin"}], body = bad))},
   {Name: "an error of a field, in French", Times: n, Run: k -> t.Handle(ask("POST", "/notes", [{Name: "cookie", Value: ana.Cookie}, {Name: "content-type", Value: "application/json"},
-    {Name: "accept-language", Value: "fr-FR,fr;q=0.9"}], body = bad))},
+    {Name: "accept-language", Value: "fr-FR,fr;q=0.9"}, {Name: "sec-fetch-site", Value: "same-origin"}], body = bad))},
   {Name: "i18n.Say of a message of std/check", Times: n, Run: k -> i18n.Say(t.Env.Words.Catalog, "fr", "Text of 1 to 200 bytes.")},
   {Name: "flags.On", Times: n, Run: k -> flags.On("new-export", flagged)},
   {Name: "sign-in, a password", Times: few, Run: k -> t.Anyone().Call(api.SignIn, {Email: "ana@example.com", Password: "correct horse 12"})!},

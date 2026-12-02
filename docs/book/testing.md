@@ -37,7 +37,9 @@ end
 - `t.SignUp(x)`, `t.SignIn(email, password)`, `t.Anyone()`, `t.Super()` give clients; `c.Call(endpoint, x)` calls an
   endpoint of the contract, the parameters of its path taken from `x` by their names, the rest its query or its body; it
   gives an `Ok` of the answer, or an `Err` of `{Status, Message, Fields, Problem}`. `c.Send` gives the response itself
-  (its headers, its body), `c.Raw(method, path, body, headers)` any request.
+  (its headers, its body), `c.Raw(method, path, body, headers)` any request. Each request is sent as a page of the app
+sends it, with `Sec-Fetch-Site: same-origin` (unless `headers` gives another); `t.Handle(request)` sends one as it is,
+as a program without these headers does.
 - `t.As(u, roles)` gives roles, `t.Make(u, kind, fields)` writes a thing of u's tenant straight, `t.Advance(seconds)`
   moves the clock (sessions that end, lockouts that pass), `t.Db` is the fork.
 

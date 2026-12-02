@@ -21,11 +21,31 @@ lui). Pour chacune : la défense de Centauri, active par défaut, et le test qui
 | **A08** integrity failures (des données acceptées sans vérifier leur intégrité) | aucune désérialisation d'objets (refaire des objets du programme à partir d'octets reçus) : le JSON devient des valeurs, puis passe par une forme ; un curseur ou un challenge fait à la main est refusé | app `isPagedBySealedCursors` ; invoices `isBadCursorRefused` ; auth `isProofOfWorkAsked` (forgé) |
 | **A09** logging and alerting failures (des journaux et des alertes qui manquent) | chaque écriture avec qui et pourquoi (Cepheus) ; les connexions, les échecs, les blocages, les refus, les invitations, les rôles, en événements ; des métriques des refus ; aucun secret, corps, cookie ni query (la partie de l'adresse après `?`) dans un log (le journal où le serveur note ce qu'il fait) | auth `isEventsAndAdministration`, `isNoSecretKept` (les logs aussi) |
 | **A10** exceptional conditions (des cas exceptionnels mal traités) | les erreurs sont des valeurs, envoyées en Problem Details (le format standard des erreurs d'une API HTTP, RFC 9457) ; une panic (un arrêt sur une erreur du programme) n'arrête que sa fiber (un fil d'exécution léger, à l'intérieur du processus) et répond un 500, sans détail en prod ; un délai pour chaque requête | `apptest.Fuzz` (aucun 500), et lui qui attrape un handler (la fonction qui répond à une requête) qui échoue (apptest `isCrashCaught`) |
-| cross-site request forgery (CSRF : une requête envoyée depuis un autre site, avec le cookie de l'utilisateur) | une écriture venue d'un autre site est refusée, son cookie jamais lu ; SameSite=Strict | app `isOtherSiteRefused` ; invoices `isOtherOriginRefused` |
+| cross-site request forgery (CSRF : une requête envoyée depuis un autre site, avec le cookie de l'utilisateur) | une écriture venue d'un autre site est refusée (le `Sec-Fetch-Site` du navigateur, sinon `Origin` ; `Origin: null` compte comme un autre site), son cookie jamais lu ; une écriture qui porte le cookie d'une session sans aucun des deux headers est refusée aussi, comme le veut la règle de sûreté de l'OWASP (plus bas) ; SameSite=Strict | app `isOtherSiteRefused`, `isCookieWithoutOriginRefused` ; invoices `isOtherOriginRefused` |
 | déni de service (rendre le serveur incapable de répondre) | des limites par adresse (IPv6 par /64), par utilisateur, par tenant, par endpoint, une requête refusée à cause de son rôle comptée aussi ; les bornes de std/http (tête, corps, temps, mémoire) ; les hash de mots de passe (un hash : une empreinte, un nombre calculé à partir d'un texte, d'où on ne peut pas revenir au texte) calculés dans un nombre borné de places ; les événements de refus écrits une fois par minute et par clé ; les limites comptées pour tout le serveur, dans la mémoire que ses workers partagent, si bien que `--workers 4` ne donne pas quatre fois chaque limite ; les tables des limites et des sessions gardées bornées, élaguées avec un quart de marge, pour qu'un flot de nouvelles adresses ou de nouveaux cookies n'élague jamais à chaque requête | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded` ; auth `isSignUpLimitedByAddressAndTenantsByHour` |
 | les bots (des programmes qui se font passer pour des visiteurs) | la preuve de travail (proof of work : un petit calcul que le navigateur doit faire avant d'envoyer, qui coûte cher à un robot) sous attaque, chaque réponse ne servant qu'une fois ; le champ piège ; les nouveaux tenants plafonnés par heure | auth `isProofOfWorkAsked`, `isProofOfWorkUnderAttack`, `isBotTrapped`, `isSignUpLimitedByAddressAndTenantsByHour` |
 | le vol d'un token (un jeton : un texte secret qui prouve un droit) | aucun token dans la page ; le cookie illisible pour un script ; une session terminée l'est tout de suite, dans chaque worker de `--workers` aussi (les processus qui servent l'app : leurs sessions gardées sont vidées ensemble), et en moins de `APP_SESSION_CACHE` secondes (2) quand elle est terminée directement dans Cepheus, par un autre serveur | auth `isSignedOutForGood`, `isSessionsListedAndEnded`, `isChangeOutsideSeenWithinSessionCache` |
 | une API qui casse (*never break user space* : ne jamais casser ce qui marche chez ceux qui s'en servent) | la surface (ce sur quoi les clients de l'API comptent) comparée à chaque test | `apptest.Surface`, et lui qui attrape ce qui casse (apptest `isSurfaceKept`) |
+
+Une requête qui change quelque chose (toute méthode sauf `GET`, `HEAD` et `OPTIONS`), qui porte le cookie d'une session
+(`__Host-sid`, `sid` en http simple) et n'envoie ni `Origin` ni `Sec-Fetch-Site` reçoit un `403` : tout navigateur
+envoie `Origin` avec une telle requête, et `Sec-Fetch-Site` depuis 2023 ; une requête sans aucun des deux vient donc d'un
+vieux navigateur ou d'un programme qui a gardé un cookie, et la cheat sheet CSRF de l'OWASP dit que des headers absents ne
+prouvent pas qu'une requête vient de la même origine. Un programme utilise une clé (`Authorization: Bearer`, qu'aucune
+page d'un autre site ne peut ajouter) : il n'est pas touché, pas plus qu'une requête sans cookie de session, ni une
+lecture. Avant, une telle requête comptait comme venant de l'app. Le refus est un événement `origin` et un compte de
+`centauri_refused_total{reason="origin"}`, et sa réponse dit quoi envoyer. Un site qui doit encore servir de tels clients
+met `APP_NO_ORIGIN=allow`, et reprend le risque : un navigateur qui n'envoie aucun des deux headers pourrait alors être
+amené à écrire par une page d'un autre site (son cookie est `SameSite=Strict`, que tout navigateur depuis 2020 retient sur
+une requête d'un autre site ; un plus ancien, non).
+
+```text
+POST /invoices          cookie: __Host-sid=...                          403 (APP_NO_ORIGIN=refuse, par défaut)
+POST /invoices          cookie: __Host-sid=...   Origin: https://app      201
+POST /invoices          cookie: __Host-sid=...   Sec-Fetch-Site: same-origin   201
+POST /invoices          cookie: __Host-sid=...   Origin: null             403
+POST /invoices          Authorization: Bearer 12.k...                     201 (une clé : pas de cookie à voler)
+```
 
 Les menaces de L2, le premier mois (les jobs, le courrier, les fichiers, les écrans en direct, les webhooks et les
 appels). Un job est un travail fait en arrière-plan, hors de la requête ; un webhook, un appel HTTP que l'app envoie à

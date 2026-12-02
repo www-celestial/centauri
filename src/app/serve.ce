@@ -72,10 +72,21 @@ defn front(base, req, env)
   if value.IsMissing(out)
     a = Asked(req.Headers)
     site = siteOf(a, s.Origin, env.Cors)
+    unproven = false
+    if site == "same" and req.Method != "GET" and value.IsMissing(a.Fetch) and value.IsMissing(a.Origin) and Unproven(req, a, env.Https) and s.NoOrigin == "refuse"
+      (* the cookie of a session and nothing of where it comes from: no evidence of a page of the app (OWASP) *)
+      site = "other"
+      unproven = true
+    end
     if site == "other" and Changes(req) and not (value.Len(env.Cross) > 0 and dict.Has(req.Path, env.Cross))
       metrics.Add("centauri_refused_total", labels = {reason: "origin"})
-      noted(env, "origin", "ip:$ip", "A request that changes something came from another site.", missing, missing, ip, req.Method)
-      out = refuse(403, "This request comes from another site than the app's.", rid, env)
+      if unproven
+        noted(env, "origin", "ip:$ip", "A request that changes something carried the cookie of a session with no Origin and no Sec-Fetch-Site.", missing, missing, ip, req.Method)
+        out = refuse(403, "This request carries the cookie of a session and says nothing of the site it comes from: a browser sends Origin or Sec-Fetch-Site, a program uses a key (Authorization: Bearer).", rid, env)
+      else
+        noted(env, "origin", "ip:$ip", "A request that changes something came from another site.", missing, missing, ip, req.Method)
+        out = refuse(403, "This request comes from another site than the app's.", rid, env)
+      end
     else if value.Len(req) == 6
       (* the request of std/http, {Method, Path, Query, Headers, Body, Peer}, made again with three fields more, and
          the two that std/http's routes give it, so that none is added to a copy: a record made at once costs a

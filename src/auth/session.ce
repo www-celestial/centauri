@@ -17,7 +17,7 @@ use std/value
 
 (** The name of the cookie of the sessions: __Host-sid over https, sid over plain http (dev on another machine of the
     network, where a browser refuses a __Host- cookie). *)
-CookieName(env) = if env.Https "__Host-sid" else "sid" end
+CookieName(env) = app.SessionCookie(env.Https)
 
 hashOf(secret, keys) = encode.Hex(crypto.Blake2b(secret, keys))   (* What the database keeps of a secret. *)
 

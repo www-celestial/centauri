@@ -178,6 +178,42 @@ defn isOtherSiteRefused()
   pre.Status == 204 and value.IsMissing(header("access-control-allow-credentials", pre)) and same.Status == 201
 end
 
+defn isCookieWithoutOriginRefused()
+  (* OWASP's fail-safe: a request that changes something, with the cookie of a session and neither Origin nor
+     Sec-Fetch-Site, is no evidence of a page of the app: 403 for every such method, whatever the who of the app *)
+  a = app()?
+  sid = {Name: "cookie", Value: "theme=dark; sid=12.$(text.Repeat(64, "a"))"}
+  bare = (method, headers = []) -> a.Handle({Method: method, Path: "/notes", Query: "", Headers: list.Concat([{Name: "host", Value: "shop.test"}, {Name: "x-as", Value: "5"},
+    {Name: "content-type", Value: "application/json"}], headers), Body: if method == "GET" or method == "HEAD" or method == "OPTIONS" "" else json.Text({Text: "x"}) end, Peer: "203.0.113.7"})
+  refused = [bare(m, headers = [sid]) for m in ["POST", "PUT", "PATCH", "DELETE", "post"]]
+  bug.Assert(value.Equal([r.Status for r in refused], [403, 403, 403, 403, 403]), "each method that changes something: $([r.Status for r in refused])")
+  bug.Assert(text.Contains("Sec-Fetch-Site", data(refused[1]).detail), "the answer says what to send: $(refused[1].Body)")
+  reads = [bare(m, headers = [sid]).Status for m in ["GET", "HEAD", "OPTIONS"]]
+  bug.Assert(not (403 in reads), "a read is no forgery: $reads")
+  fetch = bare("POST", headers = [sid, {Name: "sec-fetch-site", Value: "same-origin"}])
+  origin = bare("POST", headers = [sid, {Name: "origin", Value: "http://shop.test"}])
+  null = bare("POST", headers = [sid, {Name: "origin", Value: "null"}])
+  cross = bare("POST", headers = [sid, {Name: "sec-fetch-site", Value: "cross-site"}])
+  sibling = bare("POST", headers = [sid, {Name: "sec-fetch-site", Value: "same-site"}, {Name: "origin", Value: "http://blog.shop.test"}])
+  bug.Assert(fetch.Status == 201 and origin.Status == 201, "a page of the app: $(fetch.Status) $(origin.Status)")
+  bug.Assert(null.Status == 403 and cross.Status == 403 and sibling.Status == 403, "Origin null, another site, a sibling: $(null.Status) $(cross.Status) $(sibling.Status)")
+  key = bare("POST", headers = [sid, {Name: "authorization", Value: "Bearer 7.k"}])
+  basic = bare("POST", headers = [sid, {Name: "authorization", Value: "Basic eDp5"}])
+  bug.Assert(key.Status == 201 and basic.Status == 403, "a key of a program passes, Basic (sent by the browser) doesn't: $(key.Status) $(basic.Status)")
+  plain = bare("POST")
+  others = bare("POST", headers = [{Name: "cookie", Value: "theme=dark; sid="}])
+  bug.Assert(plain.Status == 201 and others.Status == 201, "no cookie of a session, or an empty one: as before: $(plain.Status) $(others.Status)")
+  old = app(given = {NoOrigin: "allow"})?
+  allowed = old.Handle({Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "shop.test"}, {Name: "x-as", Value: "5"}, sid,
+    {Name: "content-type", Value: "application/json"}], Body: json.Text({Text: "x"}), Peer: "203.0.113.7"})
+  bug.Assert(allowed.Status == 201, "APP_NO_ORIGIN=allow, as before: $(allowed.Status)")
+  bug.Assert(result.IsErr(Read(Core, {NoOrigin: "maybe"})), "a wrong value stops the start")
+  https = app(given = {Profile: "prod", Origin: "https://shop.test", Secret: text.Repeat(32, "s"), CepheusUrl: "cepheus://x"})?
+  post = (c) -> https.Handle({Method: "POST", Path: "/notes", Query: "", Headers: [{Name: "host", Value: "shop.test"}, {Name: "x-as", Value: "5"}, {Name: "cookie", Value: c},
+    {Name: "content-type", Value: "application/json"}], Body: json.Text({Text: "x"}), Peer: "203.0.113.7"}).Status
+  post("__Host-sid=12.ab") == 403 and post("sid=12.ab") != 403
+end
+
 defn isLimited()
   a = app(given = {LimitIp: "40"})?
   codes = [ask(a, "POST", "/hello", body = {Name: "x"}, as = "anyone").Status for k in 1..5]

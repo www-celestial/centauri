@@ -125,7 +125,8 @@ defn isUnpaidLiveOnEveryPage()
   first = json.Parse(fiber.Receive(c.Messages, timeout = 3)?)!
   bug.Assert(dict.Has("Rows", first[1]), "the answer: $first")
   bug.Assert(value.Len(first[1].Rows) == 1 and first[1].Rows[1].Number == 1, "the unpaid one: $first")
-  paid = http.Fetch("http://localhost:$(two.Port)/invoices/$(s.Invoice.Id)/pay", method = "POST", headers = [{Name: "host", Value: "localhost:$(two.Port)"}, {Name: "cookie", Value: cookie}])?
+  paid = http.Fetch("http://localhost:$(two.Port)/invoices/$(s.Invoice.Id)/pay", method = "POST", headers = [{Name: "host", Value: "localhost:$(two.Port)"}, {Name: "cookie", Value: cookie},
+    {Name: "sec-fetch-site", Value: "same-origin"}])?
   bug.Assert(paid.Status == 200, "paid on the other server: $(paid.Status)")
   change = json.Parse(fiber.Receive(c.Messages, timeout = 3)?)!
   ws.Close(c)

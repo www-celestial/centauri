@@ -35,8 +35,9 @@ end
 defn Upload(url, bytes, type, key = missing, headers = [], tries = 30, first = 0.25, most = 8)
   (** Sends a file, its bytes and its media type, to an upload endpoint of a Centauri app (api.Upload): an Ok of the
       app's answer, {Status, Headers, Body}, once it made the file (the same answer again if a reply was lost), or the
-      last answer or Err after tries. headers go with each request, as the cookie of a session or the Bearer key of a
-      program; key, the upload's Idempotency-Key, is made here unless given. A cut, an error of the server or a 429
+      last answer or Err after tries. headers go with each request, as the Bearer key of a program, or in a page the
+      cookie of its session, which the browser sends with its Origin (a program that sends a cookie sends Origin too,
+      or the app answers 403, APP_NO_ORIGIN); key, the upload's Idempotency-Key, is made here unless given. A cut, an error of the server or a 429
       waits (full jitter, first to most seconds), asks HEAD the bytes held, and sends the rest; any other answer is
       the app's word, given back.
 

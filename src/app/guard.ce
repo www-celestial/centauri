@@ -65,8 +65,10 @@ none = {Origin: missing, Fetch: missing, Auth: missing}   (* What Asked gives of
 
 (** Where a request comes from, for its rights: "same" (a page of the app, or no browser at all), "partner" (a page
     of an origin of the setting Cors), or "other" (a page of any other site). The browser's Sec-Fetch-Site decides
-    when it is there, else Origin. A request of another site never reads the session of its cookie, whatever the
-    browser sent; one that changes something is refused, unless it comes from a partner, who has no session. *)
+    when it is there, else Origin ("null" is no origin of the app). A request of another site never reads the session
+    of its cookie, whatever the browser sent; one that changes something is refused, unless it comes from a partner,
+    who has no session. The door counts with "other" a request that changes something with the cookie of a session
+    and neither header (Unproven). *)
 Site(request, origin, cors) = siteOf(Asked(request.Headers), origin, cors)
 
 defn siteOf(a, origin, cors)
@@ -84,6 +86,50 @@ end
 
 (** Does a request change something: any method but GET, HEAD and OPTIONS, or the opening of a WebSocket. *)
 Changes(request) = not (request.Method in ["GET", "HEAD", "OPTIONS"]) or value.IsText(http.HeaderValue("upgrade", request.Headers))
+
+(** The name of the cookie of a session: __Host-sid over https (the browser then insists on Secure, Path=/ and no
+    Domain, so no other subdomain can set it), sid over plain http (dev on another machine of the network, where a
+    browser refuses a __Host- cookie). The door reads it, and auth writes it.
+
+      SessionCookie(true) --> "__Host-sid" *)
+SessionCookie(https) = if https "__Host-sid" else "sid" end
+
+defn Unproven(request, a, https)
+  (** Does a request that changes something by its method (not GET, HEAD, OPTIONS) carry the cookie of a session (in
+      any of its Cookie headers) with nothing that says where it comes from: neither Sec-Fetch-Site nor Origin (a, as
+      Asked read them), and no key of a program (Authorization: Bearer, which no page of another site can add)? Every
+      browser sends Origin with such a request, and Sec-Fetch-Site since 2023: one that sends neither is an old one, or
+      a program that took a cookie, and OWASP's CSRF cheat sheet says that missing headers are no evidence of a request
+      of the same origin. The door counts it from another site (APP_NO_ORIGIN = refuse) or, as before, of the app
+      (allow). A cookie of the same name with no value carries no session.
+
+        Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "theme=dark; sid=12.ab"}]}, Asked([]), false) --> true
+        Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "theme=dark"}]}, Asked([]), false) --> false
+        Unproven({Method: "POST", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, Asked([]), true) --> false
+        Unproven({Method: "GET", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, Asked([]), false) --> false
+        Unproven({Method: "DELETE", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, {Origin: missing, Fetch: "same-origin", Auth: missing}, false) --> false
+        Unproven({Method: "PUT", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, {Origin: missing, Fetch: missing, Auth: "Bearer 7.k"}, false) --> false
+        Unproven({Method: "PATCH", Headers: [{Name: "cookie", Value: "sid=12.ab"}]}, {Origin: missing, Fetch: missing, Auth: "Basic eDp5"}, false) --> true *)
+  if request.Method in ["GET", "HEAD", "OPTIONS"] or not value.IsMissing(a.Origin) or not value.IsMissing(a.Fetch)
+    return false
+  end
+  auth = a.Auth
+  if value.IsText(auth) and text.ByteLength(auth) > 7 and text.Lower(text.ByteSlice(1, 7, auth)) == "bearer "
+    return false
+  end
+  name = "$(SessionCookie(https))="
+  for h in request.Headers
+    if h.Name == "cookie"
+      for part in text.Split(";", h.Value)
+        p = text.Trim(part)
+        if text.StartsWith(name, p) and text.ByteLength(p) > text.ByteLength(name)
+          return true
+        end
+      end
+    end
+  end
+  false
+end
 
 (** The headers of security, in the order they are added: its Content-Security-Policy (the setting Csp: no script but
     the app's own and its WebAssembly, no framing), no sniffing of types, no referrer to other sites, its own window

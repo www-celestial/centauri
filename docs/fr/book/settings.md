@@ -69,6 +69,7 @@ Les réglages de Centauri lui-même, à côté de ceux des comptes ([S'inscrire 
 | `APP_WEBTRANSPORT` | `off` | `on` : les écrans en direct prennent des sessions WebTransport (un canal entre la page et l'app, sur HTTP/3), que les pages mettent en course avec WebSocket (le même canal, sur TCP) ; demande `APP_HTTP3=on` sur `APP_PORT` |
 | `APP_CORS` | | les origines des partenaires (une origine : le début d'une adresse, son schéma, son hôte et son port), séparées par des virgules |
 | `APP_TRUST_PROXY` | false | l'adresse du client est la dernière de `X-Forwarded-For`, qu'écrit le proxy (un serveur intermédiaire) placé devant |
+| `APP_NO_ORIGIN` | `refuse` | une requête qui change quelque chose avec le cookie d'une session et ni `Origin` ni `Sec-Fetch-Site` : refusée (`403`), comme le veut la règle de sûreté de l'OWASP, ou permise (`allow`) comme venant de l'app, pour de vieux clients qui n'envoient aucun des deux, au risque d'une falsification par un autre site ([sécurité](security.md)) |
 | `APP_LIMIT_IP`, `APP_LIMIT_USER`, `APP_LIMIT_TENANT` | 600, 1 200, 6 000 | des requêtes par minute, avec des rafales d'un quart ; chaque requête compte, même une requête refusée à cause de son rôle |
 | `APP_MAX_BODY`, `APP_TIMEOUT` | 1 MiB, 60 s | le plus grand corps de requête ; le temps d'une requête, de son premier octet à sa réponse |
 | `APP_LOG_REQUESTS`, `APP_LOG_LINES` | true (false en test), 1 000 | une ligne de log par requête ; les lignes que garde l'administration |

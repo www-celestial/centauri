@@ -191,6 +191,18 @@ defn isOtherOriginRefused()
   forged.Status == 403 and value.Len(s.Ada.Call(e.Clients)?.Rows) == 2
 end
 
+defn isOldClientWithCookieRefused()
+  (* a program that kept Ada's cookie, or a browser too old to say where a request comes from, writes with neither Origin
+     nor Sec-Fetch-Site: 403 and nothing written (APP_NO_ORIGIN=refuse); with Origin, as every browser sends it, it
+     writes *)
+  s = office()?
+  post = (headers) -> s.T.Handle({Method: "POST", Path: "/clients", Query: "", Headers: list.Concat([{Name: "host", Value: "app.test"},
+    {Name: "cookie", Value: s.Ada.Cookie}, {Name: "content-type", Value: "application/json"}], headers), Body: "{\"Name\":\"Mallory\",\"Email\":\"m@evil.example\"}", Peer: "198.51.100.7"})
+  bare = post([])
+  bug.Assert(bare.Status == 403 and value.Len(s.Ada.Call(e.Clients)?.Rows) == 2, "no header: $(bare.Status)")
+  post([{Name: "origin", Value: "http://app.test"}]).Status == 201 and value.Len(s.Ada.Call(e.Clients)?.Rows) == 3
+end
+
 defn isSignInNeeded()
   s = office()?
   s.T.Anyone().Send(e.Invoices).Status == 401 and s.T.Anyone().Send(e.AddClient, {Name: "X", Email: "x@example.com"}).Status == 401

@@ -81,9 +81,14 @@ defn made(t)
 end
 
 defn raw(t, method, target, body, headers, cookie, ip)
-  (** A request as a page of the app sends it, and its response. *)
+  (** A request as a page of the app sends it, and its response: with Sec-Fetch-Site: same-origin, as every browser
+      sends it, unless headers give another (a page of another site); t.Handle sends a request as it is, as a program
+      without these headers does. *)
   parts = text.Split("?", target)
   h = list.Concat([{Name: "host", Value: "app.test"}, {Name: "user-agent", Value: "apptest"}], headers)
+  if value.IsMissing(http.HeaderValue("sec-fetch-site", headers))
+    h = list.Append({Name: "sec-fetch-site", Value: "same-origin"}, h)
+  end
   if not value.IsMissing(cookie)
     h = list.Append({Name: "cookie", Value: cookie}, h)
   end
