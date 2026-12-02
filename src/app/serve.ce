@@ -455,8 +455,8 @@ defn served(b, e, req, env, rid)
   if not reads and not value.IsMissing(user) and b.Module == env.WhoModule
     forget(env.State)   (* a write of the accounts by a signed-in user, as a sign-out or a role changed: read again *)
   end
-  streams = result.IsOk(got) and value.IsDict(got.Value) and dict.Has("CentauriRaw", got.Value) and dict.Has("Stream", got.Value.Response)
   if not value.IsMissing(before)
+    streams = result.IsOk(got) and value.IsDict(got.Value) and dict.Has("CentauriRaw", got.Value) and dict.Has("Stream", got.Value.Response)
     if streams
       got = result.Ok(closedAfter(got.Value, db))   (* a file read as it goes reads its fork to its end *)
     else
@@ -471,22 +471,24 @@ defn served(b, e, req, env, rid)
     return failed({Kind: "api", Status: 500, Message: "$(e.Name) wrote to the database: a GET only reads (A06)."}, rid, env, e, user = user)
   end
   v = if result.IsOk(got) got.Value else got end
-  if value.IsDict(v) and dict.Has("CentauriRaw", v)
-    out = v.Response
-    out.Route = e.Name
-    out.Done = true
-    if not value.IsMissing(user)
-      out.User = user.Id
-    end
-    metrics.Add("centauri_requests_total", labels = {route: e.Name, status: out.Status})
-    return out
-  end
   extra = []
   status = b.Status
-  if value.IsDict(v) and dict.Has("CentauriReply", v)
-    extra = v.Headers
-    status = if value.IsMissing(v.Status) status else v.Status end
-    v = v.Value
+  if value.IsDict(v)
+    if dict.Has("CentauriRaw", v)
+      out = v.Response
+      out.Route = e.Name
+      out.Done = true
+      if not value.IsMissing(user)
+        out.User = user.Id
+      end
+      metrics.Add("centauri_requests_total", labels = {route: e.Name, status: out.Status})
+      return out
+    end
+    if dict.Has("CentauriReply", v)
+      extra = v.Headers
+      status = if value.IsMissing(v.Status) status else v.Status end
+      v = v.Value
+    end
   end
   if not value.IsMissing(pageSize)
     rows = if value.IsArray(v) v else [] end
