@@ -1,5 +1,5 @@
 (* The dashboard, a board that watches the platform live: a strip of its state (the connection, requests, the times of
-   the requests, errors, jobs that failed, sessions, how long it has run), six graphs of this process that share a
+   the requests, errors, the issues new and regressed, jobs that failed, sessions, how long it has run), six graphs of this process that share a
    crosshair (requests, their times, errors, sign-ins, live pages, refusals at the door) over a range of 15 minutes, an
    hour, a day or a week, and the log as it is written, filtered by level, paused to read it. A fresh app shows its
    first steps above. Every number comes from the server: the points of admin.series (a second each, Step 1; a minute
@@ -29,6 +29,7 @@ defn Dashboard(p)
   points = web.Live("admin.series", p)
   logs = web.Live("admin.logs", p)
   stats = Call(api.AdminStats, {}, p)
+  issues = Call(api.AdminIssuesSummary, {}, p)
   range = web.Signal("15m")
   cross = web.Signal(missing)
   level = web.Signal("all")
@@ -44,7 +45,7 @@ defn Dashboard(p)
       actions = [web.Chips(range, [web.Chip(r[1], Say(r[2])) for r in ranges], label = Say("Range"))]),
     () -> firstSteps(OkOf(web.Get(stats)), p),
     () -> fetched(web.Get(range), web.Get(all), base, asked, p),
-    () -> strip(web.Get(all), OkOf(web.Get(stats)), p, web.Get(cols).N < 2),
+    () -> strip(web.Get(all), OkOf(web.Get(stats)), p, web.Get(cols).N < 2, issues = OkOf(web.Get(issues))),
     board(cols, cross),
     logCard(logs, level, paused, p),
   ], gap = 10)
@@ -178,9 +179,10 @@ defn clock(at, step)
   if step >= 600 "$day $(text.Slice(1, list.Min(5, value.Len(hm)), hm))" else if step >= 60 text.Slice(1, list.Min(5, value.Len(hm)), hm) else hm end
 end
 
-defn strip(points, s, p, waiting = false)
+defn strip(points, s, p, waiting = false, issues = missing)
   (** The state of the platform in a line: live or not, the requests of the last minute, the times of the last second,
-      the errors now, the jobs that failed, the sessions, how long the app has run. *)
+      the errors now, the issues new in the last 24 hours and those regressed, the jobs that failed, the sessions, how
+      long the app has run. *)
   ps = [x for x in points if stepOf(x) == 1]
   last = if value.IsEmpty(ps) missing else ps[value.Len(ps)] end
   minute = list.Skip(list.Max([0, value.Len(ps) - 60]), ps)
@@ -193,6 +195,8 @@ defn strip(points, s, p, waiting = false)
   cells = [live, stat(Num(list.Sum([x.Requests for x in minute])), Say("requests/min"), missing),
     web.Row([web.Text(Say("p50"), color = gray), web.Text(Say("{N} ms", {N: Num(tenth(last.P50))}), font = "strong"), web.Text(Say("· p99"), color = gray), web.Text(Say("{N} ms", {N: Num(tenth(last.P99))}), font = "strong")], gap = 5),
     stat(Num(errors), Say("errors in the last minute"), if errors > 0 red else missing end),
+    if value.IsDict(issues) web.Link(Say("{N} new issues", {N: Num(issues.New)}), "/issues") else missing end,
+    if value.IsDict(issues) and issues.Regressed > 0 web.Link(Say("{N} regressions", {N: Num(issues.Regressed)}), "/issues") else missing end,
     web.Link(Say("{N} jobs failed", {N: Num(last.Dead)}), "/jobs"),
     if value.IsDict(s) stat(Num(s.Sessions), Say("sessions"), missing) else missing end,
     if value.IsNumber(dict.Get("Cpu", last)) web.Row([web.Text(Say("CPU"), color = gray), web.Text(Say("{N} %", {N: Num(math.Round(last.Cpu))}), font = "strong")], gap = 5) else missing end,

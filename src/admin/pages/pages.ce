@@ -3,7 +3,7 @@
     called through the live screen of the page (the same door, rights and limits as any client), and sign in and out
     by HTTP, the session a cookie no script reads. Run starts them, in the app's entry of its admin; an app adds its own
     pages (Page), the columns of its kinds (Kind, Column) and its actions (Action) with a few lines: the book's chapter
-    The admin, and its tutorial, an admin page of the invoices. The pages: the dashboard, the users, the tenants and their members, the events, the log, the jobs, the webhooks, the
+    The admin, and its tutorial, an admin page of the invoices. The pages: the dashboard, the users, the tenants and their members, the events, the issues, the log, the jobs, the webhooks, the
     files, the settings, the data of each kind, the audit trail, the keys of programs, the feature flags. They speak
     the language the server speaks to the super-admin (his account's, else his browser's, among the app's languages,
     the setting Langs), English or French; an app's own texts come in its catalogue (Run's words, said by Say). *)
@@ -59,13 +59,14 @@ Action(label, endpoint, args = missing, confirm = true) = {Label: label, Endpoin
 
 (* The pages of the admin, in the order of its menu: title, path and view. *)
 own = [{Title: "Dashboard", Path: "/", View: Dashboard}, {Title: "Users", Path: "/users", View: Users}, {Title: "Tenants", Path: "/tenants", View: Tenants},
-  {Title: "Events", Path: "/events", View: Events}, {Title: "Log", Path: "/logs", View: Logs}, {Title: "Jobs", Path: "/jobs", View: Jobs},
+  {Title: "Events", Path: "/events", View: Events}, {Title: "Issues", Path: "/issues", View: Issues}, {Title: "Log", Path: "/logs", View: Logs}, {Title: "Jobs", Path: "/jobs", View: Jobs},
   {Title: "Webhooks", Path: "/hooks", View: Hooks}, {Title: "Files", Path: "/files", View: Files}, {Title: "Settings", Path: "/settings", View: Settings},
   {Title: "Data", Path: "/data", View: Data}, {Title: "Audit", Path: "/audit", View: Audit}, {Title: "Keys", Path: "/keys", View: Keys},
   {Title: "Flags", Path: "/flags", View: Flags}]
 
 (* The pages reached from another, not in the menu. *)
-inner = [{Path: "/users/:id", View: User}, {Path: "/tenants/:id", View: Tenant}, {Path: "/data/:kind", View: Data}, {Path: "/data/:kind/:id", View: Data}]
+inner = [{Path: "/users/:id", View: User}, {Path: "/tenants/:id", View: Tenant}, {Path: "/data/:kind", View: Data}, {Path: "/data/:kind/:id", View: Data},
+  {Path: "/issues/:id", View: Issues}]
 
 defn fetchJson(path, method = "GET", body = "")
   (** A request of HTTP to the app from the page, with its cookie: {Status, Data, Lang}, Data the JSON of its body or
@@ -173,7 +174,7 @@ defn rowOf(path)
 end
 
 (* The icon of each page, by its path, as the outliner and the center's tab show it. *)
-pageIcons = [["/", "layout-dashboard"], ["/users", "user"], ["/tenants", "building"], ["/events", "radio"], ["/logs", "logs"], ["/jobs", "wrench"],
+pageIcons = [["/", "layout-dashboard"], ["/users", "user"], ["/tenants", "building"], ["/events", "radio"], ["/issues", "bug"], ["/logs", "logs"], ["/jobs", "wrench"],
   ["/audit", "rotate-ccw-clock"], ["/data", "database"], ["/settings", "settings"], ["/hooks", "webhook"], ["/files", "files"], ["/keys", "key"], ["/flags", "flag"]]
 
 defn iconOf(path)
@@ -192,13 +193,14 @@ defn shell(p, page, site)
       counts; who is signed in and the connection at its foot; where one is at the top; the thing opened in a sheet. *)
   stats = Call(api.AdminStats, {}, p)
   kinds = Call(api.AdminKinds, {}, p)
+  issues = Call(api.AdminIssuesSummary, {}, p)
   points = web.Live("admin.series", p)
   (* what the side bar shows of the points, as numbers that change rarely: the nav and its foot are drawn again only
      when they change, not at each second *)
   dead = web.Memo(() -> newest(web.Get(points), "Dead"))
   p50 = web.Memo(() -> newest(web.Get(points), "P50"))
   web.Shell(p, page,
-    side = [() -> brand(site), web.Nav(() -> navGroups(p, site, OkOf(web.Get(stats)), OkOf(web.Get(kinds)), web.Get(dead)), label = Say("Pages")), web.Spacer(),
+    side = [() -> brand(site), web.Nav(() -> navGroups(p, site, OkOf(web.Get(stats)), OkOf(web.Get(kinds)), web.Get(dead), OkOf(web.Get(issues))), label = Say("Pages")), web.Spacer(),
       () -> liveLine(p, web.Get(p50)), meLine(site)],
     top = [() -> crumbs(web.Get(p.Nav), site, p)],
     sheet = () -> sheetOf(web.Get(site.Sheet)),
@@ -238,9 +240,10 @@ defn newest(points, field)
   if value.IsMissing(best) missing else tenth(dict.GetOr(field, 0, best)) end
 end
 
-defn navGroups(p, site, s, ks, dead0)
+defn navGroups(p, site, s, ks, dead0, issues = missing)
   (** The groups of the side bar: the dashboard; the data of the app's kinds (the platform's under All kinds); the
-      people with their counts; the activity, the jobs with those that failed; the setup; the app's own pages. *)
+      people with their counts; the activity, the issues open (in red with those regressed), the jobs with those that
+      failed; the setup; the app's own pages. *)
   known = if value.IsArray(ks) ks else [] end
   apps = [k for k in known if not text.StartsWith("centauri_", k.Name)]
   count = name -> if value.IsDict(s) Num(dict.Get(name, s)) else missing end
@@ -250,7 +253,7 @@ defn navGroups(p, site, s, ks, dead0)
     web.Group(Say("Data"), list.Append(web.Item(Say("All kinds"), icon = "database", to = "/data", key = "/data"),
       [web.Item(kindTitle(k.Name, p), icon = "box", to = "/data/$(k.Name)", key = "/data/$(k.Name)", count = if value.IsNumber(dict.Get("Count", k)) Num(k.Count) else missing end) for k in apps])),
     web.Group(Say("People"), [page("Users", "/users", count("Users")), page("Tenants", "/tenants", count("Tenants"))]),
-    web.Group(Say("Activity"), [page("Events", "/events", missing), page("Log", "/logs", missing),
+    web.Group(Say("Activity"), [page("Events", "/events", missing), issuesItem(issues), page("Log", "/logs", missing),
       web.Item(Say("Jobs"), icon = "wrench", to = "/jobs", key = "/jobs", count = if dead > 0 Say("{N} failed", {N: Num(dead)}) else missing end, tone = if dead > 0 "Danger" else missing end),
       page("Audit", "/audit", missing)]),
     web.Group(Say("Setup"), [page("Settings", "/settings", missing), page("Webhooks", "/hooks", missing), page("Files", "/files", missing), page("Keys", "/keys", missing),
@@ -259,6 +262,17 @@ defn navGroups(p, site, s, ks, dead0)
     return out
   end
   list.Append(web.Group(site.Title, [web.Item(Say(x.Title), icon = "file-text", to = x.Path, key = x.Path) for x in site.More]), out)
+end
+
+defn issuesItem(x)
+  (** The issues in the side bar: those open, and in red those regressed. *)
+  if not value.IsDict(x)
+    return web.Item(Say("Issues"), icon = "bug", to = "/issues", key = "/issues")
+  end
+  if x.Regressed > 0
+    return web.Item(Say("Issues"), icon = "bug", to = "/issues", key = "/issues", count = Say("{N} regressed", {N: Num(x.Regressed)}), tone = "Danger")
+  end
+  web.Item(Say("Issues"), icon = "bug", to = "/issues", key = "/issues", count = if x.Open > 0 Num(x.Open) else missing end)
 end
 
 defn liveLine(p, p50)
@@ -292,7 +306,7 @@ end
 
 defn groupOf(row)
   (** The group of the side bar a page is in, by its row. *)
-  if text.StartsWith("/data", row) "Data" else if row in ["/users", "/tenants"] "People" else if row in ["/events", "/logs", "/jobs", "/audit"] "Activity"
+  if text.StartsWith("/data", row) "Data" else if row in ["/users", "/tenants"] "People" else if row in ["/events", "/issues", "/logs", "/jobs", "/audit"] "Activity"
     else if row in ["/settings", "/hooks", "/files", "/keys", "/flags"] "Setup" else "" end
 end
 
@@ -391,7 +405,7 @@ defn outline(p, site, stats, kinds)
   count = name -> if value.IsDict(s) Num(dict.Get(name, s)) else missing end
   out = [web.Item(Say("Platform"), icon = "building", key = "platform", kids = [row("Dashboard", "/", missing), row("Users", "/users", count("Users")),
       row("Tenants", "/tenants", count("Tenants"))]),
-    web.Item(Say("Activity"), icon = "activity", key = "activity", kids = [row("Events", "/events", missing), row("Log", "/logs", missing), row("Jobs", "/jobs", missing),
+    web.Item(Say("Activity"), icon = "activity", key = "activity", kids = [row("Events", "/events", missing), row("Issues", "/issues", missing), row("Log", "/logs", missing), row("Jobs", "/jobs", missing),
       row("Audit", "/audit", missing)]),
     web.Item(Say("Data"), icon = "database", key = "/data", to = "/data", kids = data),
     web.Item(Say("Configuration"), icon = "settings", key = "configuration", kids = [row("Settings", "/settings", missing), row("Webhooks", "/hooks", missing),

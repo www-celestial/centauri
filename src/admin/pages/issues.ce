@@ -1,0 +1,318 @@
+(* The issues: the errors of the app grouped by their fingerprint, by state (chips with their counts: Open, Regressed,
+   Resolved, Ignored, All), searched with /, the last seen first; an issue opened in the sheet (/issues/:id): its
+   message, its stack, its events an hour with the starts of each version and the point it was resolved, the proof of
+   its fix, its versions, routes, browsers and systems, its samples with their traces, its notes; resolved now, in a
+   version or in the next, ignored for a time or until more events, reopened, assigned; several at once from the rows
+   checked. Every number comes from the server (api.AdminOfIssues). *)
+use deps/www-celestial/ceres/src/web
+use src/api
+use std/dict
+use std/json
+use std/list
+use std/math
+use std/plot
+use std/result
+use std/text
+use std/value
+
+(* The chips of the states, in their order. *)
+issueStates = [["open", "Unresolved"], ["regressed", "Regressed"], ["resolved", "Resolved"], ["ignored", "Ignored"], ["all", "All"]]
+
+(* How long an issue is ignored: the key of the choice, its label, and what IssueChange gets. *)
+ignores = [["1h", "for an hour", {Seconds: 3600}], ["24h", "for a day", {Seconds: 86400}], ["100", "until 100 more", {Count: 100}], ["ever", "for good", {}]]
+
+defn issuesOf(p)
+  (** What the page of the issues keeps from one address to the next (a list, an issue opened): the chip, the search,
+      the rows checked, the list read for each chip, and a tick that reads them again. *)
+  site = dict.Get("Site", p)
+  kept = if value.IsDict(site) and "Lists" in site peek(site.Lists) else dict.Dict() end
+  got = dict.Get("issues", kept)
+  if value.IsSome(got)
+    return got
+  end
+  made = {State: web.Signal("open"), Search: web.Signal(""), Checks: web.Signal(dict.Dict()), Lists: cell(dict.Dict()), Tick: web.Signal(0)}
+  if value.IsDict(site) and "Lists" in site
+    stash(dict.Put("issues", made, kept), site.Lists)
+  end
+  made
+end
+
+defn listed(b, state, tick, p)
+  (** The reply of the issues of a state, read once for each state and tick. *)
+  key = "$state $tick"
+  got = dict.Get(key, peek(b.Lists))
+  if value.IsSome(got)
+    return got
+  end
+  r = Call(api.AdminIssues, {State: state}, p)
+  stash(dict.Put(key, r, peek(b.Lists)), b.Lists)
+  r
+end
+
+again(b) = web.Set(b.Tick, web.Get(b.Tick) + 1)   (* The lists read again, after a change. *)
+
+defn Issues(p)
+  (** The page of the issues, and the one opened in the sheet (or the details of the dock). *)
+  b = issuesOf(p)
+  id = idOf(dict.GetOr("id", "", p.Params))
+  reply = web.Memo(() -> listed(b, web.Get(b.State), web.Get(b.Tick), p))
+  answer = web.Memo(() -> web.Get(web.Get(reply)))
+  rows = web.Memo(() -> matching(rowsOf(web.Get(answer)), web.Get(b.Search)))
+  asking = web.Signal(missing)
+  said = web.Signal(missing)
+  table = web.Table(rows, [
+    web.Column(Say("State"), i -> statePill(i), sort = "State", width = 110),
+    web.Column(Say("Issue"), i -> web.Stack([web.Text(i.Title, font = "strong"), web.Text("$(i.Kind) · $(i.Place)", size = "small", color = gray)], gap = 0)),
+    web.Column(Say("Events"), i -> i.Events, sort = "Events", width = 80),
+    web.Column(Say("Users"), i -> i.Users, sort = "Users", width = 70),
+    web.Column(Say("Version"), i -> i.Version, sort = "Version", width = 90),
+    web.Column(Say("Last seen"), i -> Local(i.Last), sort = "Last", width = 160),
+    web.Column(Say("First seen"), i -> Local(i.First), sort = "First", width = 160, card = false)],
+    height = missing, label = Say("Issues"), key = i -> i.Id, open = i -> web.Go("/issues/$(i.Id)", p), picked = web.Signal(id), checks = b.Checks, title = i -> i.Title)
+  if value.IsSome(id)
+    issueOpened(id, b, p)
+  end
+  web.Stack([
+    web.Header(Say("Issues"), summary = Say("The errors of the app, grouped; resolve one in a version and see the proof"),
+      actions = [web.Button(Say("Refresh"), () -> again(b), icon = "refresh-cw")]),
+    web.Spread(() -> chipsOfIssues(OkOf(web.Get(answer)), b), web.Input(b.Search, label = Say("Search"), placeholder = Say("Search the issues"), icon = "search", hint = "/", width = 260)),
+    web.Stack([web.Bulk(b.Checks, bulkActions(b, p, asking, said), say = t -> Say(t)), Question(asking), () -> said1(web.Get(said))], gap = 0),
+    table,
+    () -> shownReply(web.Get(answer), v -> web.Text(Say("{N} issues (1,000 at most, the last seen first).", {N: Num(value.Len(web.Get(rows)))}), color = gray), "…"),
+  ], gap = 10)
+end
+
+defn matching(rows, search)
+  (** The rows whose title, place, kind or fingerprint hold the search, any case. *)
+  s = text.Lower(text.Trim(search))
+  if s == "" rows else [i for i in rows if text.Contains(s, text.Lower("$(i.Title) $(i.Place) $(i.Kind) $(i.Fingerprint)"))] end
+end
+
+defn chipsOfIssues(v, b)
+  (** The chips of the states, with their counts. *)
+  c = if value.IsDict(v) v.Counts else {} end
+  count = k -> (if k == "all" (if value.IsDict(v) dict.GetOr("Open", 0, c) + dict.GetOr("Regressed", 0, c) + dict.GetOr("Resolved", 0, c) + dict.GetOr("Ignored", 0, c) else missing end)
+    else dict.Get(Capital(k), c) end)
+  web.Chips(b.State, [web.Chip(s[1], Say(s[2]), count = count(s[1])) for s in issueStates], label = Say("State"))
+end
+
+defn statePill(i)
+  (** The state of an issue as a pill: regressed in red, open (unresolved) in amber, resolved in green, ignored muted. *)
+  tone = if i.State == "regressed" "Danger" else if i.State == "open" "Warn" else if i.State == "resolved" "Ok" else "Muted" end
+  web.Pill(Capital(Say(if i.State == "open" "unresolved" else i.State end)), tone = tone)
+end
+
+defn bulkActions(b, p, asking, said)
+  (** What is done to the issues checked, at once (api.AdminIssuesBulk), each asked first. *)
+  n = () -> value.Len(web.Get(b.Checks))
+  run = defn (x)
+    web.Set(said, Call(api.AdminIssuesBulk, dict.Merge({Ids: dict.Keys(web.Get(b.Checks))}, x), p))
+    web.Set(b.Checks, dict.Dict())
+    again(b)
+  end
+  [Confirm(asking, Say("Resolve"), () -> run({Do: "resolve"}), question = Say("Resolve {N} issues", {N: Num(n())})),
+   Confirm(asking, Say("Ignore"), () -> run({Do: "ignore"}), question = Say("Ignore {N} issues for good", {N: Num(n())})),
+   Confirm(asking, Say("Reopen"), () -> run({Do: "reopen"}), question = Say("Reopen {N} issues", {N: Num(n())})),
+   Confirm(asking, Say("Assign to me"), () -> run({Do: "assign", User: p.Site.Me.User}), question = Say("Assign {N} issues to me", {N: Num(n())}))]
+end
+
+defn issueOpened(id, b, p)
+  (** An issue opened: its sheet in a web app, its details in the dock. *)
+  site = p.Site
+  one = web.Signal(Call(api.AdminIssue, {id: id}, p))
+  asking = web.Signal(missing)
+  said = web.Signal(missing)
+  reread = defn ()
+    web.Set(one, Call(api.AdminIssue, {id: id}, p))
+    again(b)
+  end
+  body = () -> shownReply(web.Get(web.Get(one)), x -> issueView(x, p, asking, said, reread), "…")
+  if dict.Get("Layout", site) == "dock"
+    web.Set(site.Detail, body)
+    return missing
+  end
+  x = () -> OkOf(web.Get(web.Get(one)))
+  web.Set(site.Sheet, {Title: () -> (if value.IsDict(x()) x().Issue.Title else Say("Issue {Id}", {Id: id}) end),
+    Kicker: "$(Say("Issue")) · $(Say("id {Id}", {Id: id}))", Tag: () -> (if value.IsDict(x()) statePill(x().Issue) else missing end),
+    Sub: () -> (if value.IsDict(x()) "$(x().Issue.Kind) · $(x().Issue.Place)" else missing end), Body: body, Close: () -> web.Go("/issues", p),
+    Tools: [web.IconButton("link", Say("Copy the link"), () -> web.CopyLink(p, done = Say("Link copied")))],
+    Foot: [web.Text(Say("Esc close"), size = "small", color = gray)]})
+end
+
+defn issueView(x, p, asking, said, reread)
+  (** An issue whole: what can be done to it, the proof of its fix, its numbers, its events an hour, its message and
+      stack, where it happened, its samples and its notes. *)
+  i = x.Issue
+  web.Stack([
+    actionsOf(i, p, asking, said, reread),
+    Question(asking),
+    () -> said1(web.Get(said)),
+    proofView(x),
+    web.Row([fact(Say("Events"), Num(i.Events)), fact(Say("Users"), Num(i.Users)), fact(Say("Tenants"), Num(i.Tenants)),
+      fact(Say("Version"), i.Version), fact(Say("First seen"), Local(i.First)), fact(Say("Last seen"), Local(i.Last))], gap = 16, wrap = true),
+    hoursPlot(x),
+    section(Say("Message")),
+    web.Text(x.Message),
+    if x.Stack != "" web.Text(x.Stack, font = "code", size = "small") else missing end,
+    web.Row([fact(Say("Kind"), i.Kind), fact(Say("Place"), i.Place), fact(Say("Sides"), i.Side), fact(Say("Fingerprint"), i.Fingerprint),
+      fact(Say("Assigned to"), if value.IsSome(i.Assignee) Say("user {Id}", {Id: i.Assignee}) else Say("nobody") end)], gap = 16, wrap = true),
+    if value.IsText(x.TraceLink) web.Stack([web.Text(Say("Its trace"), size = "small", color = gray), web.Text(x.TraceLink, font = "code", size = "small")], gap = 0) else missing end,
+    counted(Say("Versions"), [{Name: v.Version, Events: v.Events, Note: Say("since {Time}", {Time: Local(v.First)})} for v in x.Versions]),
+    counted(Say("Routes"), x.Routes),
+    counted(Say("Browsers"), x.Browsers),
+    counted(Say("Systems"), x.Oses),
+    section(Say("Samples")),
+    web.Stack([sampleView(s, x) for s in list.Take(20, x.Samples)], gap = 8),
+    section(Say("Notes")),
+    notesView(x, p, said, reread),
+  ], gap = 12)
+end
+
+defn fact(label, v)
+  (** A fact of an issue: its name over its value. *)
+  web.Stack([web.Text(label, size = "small", color = gray), web.Text(Cell(v), font = "strong")], gap = 0)
+end
+
+section(t) = web.Text(t, font = "strong")   (* The title of a part of the sheet. *)
+
+defn counted(title, xs)
+  (** Names with their counts in a line, the largest first: a route and its events. *)
+  if value.IsEmpty(xs)
+    return missing
+  end
+  web.Stack([section(title), web.Text(text.Join(" · ", ["$(x.Name) $(Num(x.Events))$(if value.IsText(dict.Get("Note", x)) " ($(x.Note))" else "" end)" for x in xs]), color = gray)], gap = 2)
+end
+
+defn actionsOf(i, p, asking, said, reread)
+  (** What can be done to the issue: resolved now, in the next version, in a version typed; ignored for a time or until
+      more events; reopened; assigned to me or to nobody. *)
+  version = web.Signal("")
+  ignore = web.Signal("24h")
+  change = defn (x)
+    web.Set(said, Call(api.AdminIssueState, dict.Merge({id: i.Id}, x), p))
+    reread()
+  end
+  assign = defn (u)
+    web.Set(said, Call(api.AdminIssueAssign, {id: i.Id, User: u}, p))
+    reread()
+  end
+  open = i.State in ["open", "regressed"]
+  web.Stack([
+    if open web.Row([web.Button(Say("Resolve"), () -> change({Do: "resolve"}), icon = "check", style = "primary"),
+      web.Button(Say("Resolve in the next version"), () -> change({Do: "resolveNext"}), icon = "tag"),
+      web.Input(version, label = Say("Version"), placeholder = "1.4", width = 90),
+      web.Button(Say("Resolve in this version"), () -> change({Do: "resolveIn", Version: text.Trim(web.Get(version))}), icon = "milestone")], gap = 6, wrap = true) else missing end,
+    web.Row([
+      if i.State != "ignored" web.Select(ignore, ignores, x -> x[1], x -> Say(x[2]), name = Say("Ignore"), width = 150) else missing end,
+      if i.State != "ignored" Confirm(asking, Say("Ignore"), () -> change(dict.Merge({Do: "ignore"}, list.FindFirst(x -> x[1] == web.Get(ignore), ignores)[3])),
+        question = Say("Ignore this issue")) else missing end,
+      if not open web.Button(Say("Reopen"), () -> change({Do: "reopen"}), icon = "rotate-ccw") else missing end,
+      if dict.Get("Assignee", i) == p.Site.Me.User web.Button(Say("Unassign"), () -> assign(missing), icon = "user")
+        else web.Button(Say("Assign to me"), () -> assign(p.Site.Me.User), icon = "user-plus") end], gap = 6, wrap = true),
+  ], gap = 6)
+end
+
+defn hoursPlot(x)
+  (** Its events an hour over the last week it was seen (the hours before its last event), a line at each start of a
+      version and one where it was resolved. *)
+  hours = x.Hours
+  if value.IsEmpty(hours)
+    return missing
+  end
+  last = hours[value.Len(hours)][1]
+  start = list.Max(hours[1][1], last - 167)
+  counts = dict.Dict([{Key: "$(h[1])", Value: h[2]} for h in hours])
+  xs = [k - last for k in start..last]
+  ys = [dict.GetOr("$k", 0, counts) for k in start..last]
+  rules = []
+  for d in x.Deploys
+    h = math.Div(math.Floor(Seconds(d.At)), 3600)
+    if h >= start and h <= last
+      rules = list.Append(plot.Rule(x = h - last, label = d.Version, dash = "dashed"), rules)
+    end
+  end
+  r = dict.Get("Resolve", x)
+  if value.IsDict(r)
+    h = math.Div(math.Floor(Seconds(r.At)), 3600)
+    if h >= start and h <= last
+      rules = list.Append(plot.Rule(x = h - last, label = Say("resolved"), color = "#1e8e3e"), rules)
+    end
+  end
+  web.Stack([section(Say("Events an hour")),
+    web.Plot(() -> plot.Of(list.Concat([plot.Area(xs, [0 for k in xs], ys, color = "#d64545"), plot.Line(xs, ys, color = "#d64545")], rules),
+      x = Say("hours before its last event"), y = Say("events"), legend = false), height = 220, label = Say("Events an hour"))], gap = 4)
+end
+
+defn proofView(x)
+  (** The proof of a fix, for an issue resolved; the first event of the version it came back in, for one regressed. *)
+  i = x.Issue
+  if i.State == "regressed" and value.IsText(dict.Get("RegressedIn", x))
+    return web.Stack([web.Text(Say("Regressed in {Version}, {Time}: resolved, it came back.", {Version: x.RegressedIn, Time: Local(x.RegressedAt)}), font = "strong", color = red),
+      web.Text(Say("Its first event of that version is the first sample of {Version} below.", {Version: x.RegressedIn}), color = gray)], gap = 2, pad = 10, fill = "Panel", border = red, radius = 4)
+  end
+  pr = dict.Get("Proof", x)
+  if not value.IsDict(pr)
+    return missing
+  end
+  what = if pr.Mode == "now" Say("since it was resolved") else Say("since {Version} started", {Version: pr.Version}) end
+  if value.IsMissing(dict.Get("Since", pr))
+    return web.Stack([web.Text(Say("Resolved in {Version}: the proof starts when {Version} starts.", {Version: pr.Version}), font = "strong")], pad = 10, fill = "Panel", border = "Edge", radius = 4)
+  end
+  head = Say("{N} events {What}, {Hours} h ago; {Requests} requests on its routes.", {N: Num(pr.Events), What: what, Hours: Num(dict.GetOr("Hours", 0, pr)), Requests: Num(pr.Requests)})
+  lines = [web.Text(head, font = "strong", color = if pr.Events == 0 green else red end)]
+  if value.IsNumber(dict.Get("Upper", pr))
+    lines = list.Append(web.Text(Say("None in {Requests} requests: its rate is under {Rate} per 1,000 requests, at 95 % (the rule of three).", {Requests: Num(pr.Requests),
+      Rate: Num(math.Round(pr.Upper * 1000 * 1000) / 1000)})), lines)
+  end
+  if value.IsNumber(dict.Get("Chance", pr))
+    lines = list.Append(web.Text(Say("Had nothing changed, no event in these requests had a chance of {P}.", {P: chanceOf(pr.Chance)})), lines)
+  end
+  if value.IsNumber(dict.Get("PerThousandBefore", pr))
+    lines = list.Append(web.Text(Say("Before: {Before} per 1,000 requests ({Hour} an hour); after: {After} per 1,000.", {Before: Num(round2(pr.PerThousandBefore)),
+      Hour: Num(round2(dict.GetOr("RateBefore", 0, pr))), After: Num(round2(dict.GetOr("PerThousandAfter", 0, pr)))}), color = gray), lines)
+  end
+  for r in pr.Routes
+    if value.IsNumber(dict.Get("Before", r)) and value.IsNumber(dict.Get("After", r))
+      lines = list.Append(web.Text(Say("{Route}: p99 {Before} ms before, {After} ms after.", {Route: r.Route, Before: Num(r.Before), After: Num(r.After)}), color = gray), lines)
+    end
+  end
+  web.Stack(lines, gap = 4, pad = 10, fill = "Panel", border = if pr.Events == 0 "Ok" else red end, radius = 4)
+end
+
+round2(v) = math.Round(v * 100) / 100   (* A number to the hundredth. *)
+
+defn chanceOf(c)
+  (** A chance as the proof says it: under one in a million, or one in so many. *)
+  if c < 0.000001 Say("under one in a million") else if c >= 0.5 "$(Num(math.Round(c * 100))) %" else Say("one in {N}", {N: Num(math.Round(1 / c))}) end
+end
+
+defn sampleView(s, x)
+  (** A sample of the issue: when, its version, its route, its side and browser, its message and stack, its trace. *)
+  got = json.Parse(s.Detail)
+  d = if result.IsOk(got) and value.IsDict(got.Value) got.Value else {} end
+  first = dict.Get("RegressedIn", x) == s.Version
+  web.Stack([
+    web.Row([web.Text(Local(s.At), font = "strong"), web.Pill(s.Version, tone = if first "Danger" else "Muted" end, dot = false), web.Text(dict.GetOr("Route", "", d), color = gray),
+      web.Text(text.Join(" · ", [value.Text(v) for v in [dict.Get("Side", d), dict.Get("Browser", d), dict.Get("Os", d)] if value.IsSome(v)]), size = "small", color = gray)], gap = 8, wrap = true),
+    web.Text(dict.GetOr("Message", "", d)),
+    if value.IsText(dict.Get("Stack", d)) and d.Stack != "" web.Text(d.Stack, font = "code", size = "small") else missing end,
+    if value.IsText(dict.Get("Trace", d)) web.Text(Say("trace {Id}", {Id: d.Trace}), size = "small", color = gray) else missing end,
+  ], gap = 2, pad = 8, border = "Edge", radius = 4)
+end
+
+defn notesView(x, p, said, reread)
+  (** The notes of the issue, the newest first, and one more. *)
+  typed = web.Signal("")
+  add = defn ()
+    t = text.Trim(web.Get(typed))
+    if t != ""
+      web.Set(said, Call(api.AdminIssueNote, {id: x.Issue.Id, Text: t}, p))
+      web.Set(typed, "")
+      reread()
+    end
+  end
+  web.Stack([
+    web.Row([web.Grow(web.Input(typed, label = Say("A note"), placeholder = Say("What was found, what was done"), onEnter = add)), web.Button(Say("Add"), add, icon = "sticky-note")], gap = 6),
+    web.Stack([web.Stack([web.Text(Say("{Time}, user {Id}", {Time: Local(n.At), Id: n.By}), size = "small", color = gray), web.Text(n.Text)], gap = 0) for n in x.Notes], gap = 8),
+  ], gap = 8)
+end
