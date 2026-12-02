@@ -3,10 +3,12 @@
     than the app keeps, personal data in messages and stacks, markup, a page that makes errors up, the issues of the
     platform asked by a tenant. *)
 use deps/www-celestial/cepheus/cesia/cepheus
+use src/admin
 use src/api
 use src/app
 use src/apptest
 use src/auth
+use src/hooks
 use std/bug
 use std/check
 use std/dict
@@ -267,4 +269,92 @@ defn isForTheSuperAdminsOnly()
   end
   bug.Assert(value.Len(wrong) == 0, "open to a tenant: $wrong")
   true
+end
+
+Watched = app.Of([auth.Module(), Notes, admin.Module()], name = "notes", version = "1.3")
+
+defn receiver()
+  (** A service on a free port, plain http, that answers 204 and puts each request it takes in Box: {Port, Box}. *)
+  l = net.Listen(0)!
+  box = fiber.Channel()
+  fiber.Spawn(() -> http.Serve(http.App() then http.AnyMethod("/*", defn (r)
+    fiber.Send(r, box)
+    {Status: 204, Body: ""}
+  end), listener = l, timeout = 5))
+  {Port: net.Port(l), Box: box}
+end
+
+defn isAlertedOnceByMailAndHook()
+  (** Two new issues and a regression in a round: one mail to the super-admin for the three, its subject their counts,
+      its text each with its link; a webhook each, signed by APP_ISSUES_HOOK_SECRET as Standard Webhooks writes it; an
+      event issue-alert each; the next round, nothing: they were claimed. *)
+  hook = receiver()
+  secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+  t = apptest.Start(Watched, settings = {IssuesHook: "http://localhost:$(hook.Port)/in", IssuesHookSecret: secret, CallAllow: "localhost", CallPlain: "allow"})?
+  boss = t.Super()?
+  _ = t.Raw("GET", "/boom/1")
+  _ = app.Report(t.Env, {Kind: "err:io", Message: "<b>another</b>", Place: "job report"})
+  first = issues(t)!.Rows
+  r = admin.IssueAlerts(t.Env)!
+  bug.Assert(r.Sent == 2 and r.Held == 0, "the first round: $r")
+  i = list.FindFirst(x -> x.Kind == "err:io" and x.Place == "GET /boom/:n", first)
+  _ = boss.Call(api.AdminIssueState, {id: i.Id, Do: "resolve"})?
+  t.Advance(60)
+  _ = t.Raw("GET", "/boom/2")
+  app.IssuesFlush(t.Env)
+  r2 = admin.IssueAlerts(t.Env)!
+  bug.Assert(r2.Sent == 1 and admin.IssueAlerts(t.Env)!.Sent == 0, "the regression, then nothing: $r2")
+  t.RunJobs()?
+  mails = [m for m in t.Mails() if text.Contains("issue", m.Subject)]
+  bug.Assert(value.Len(mails) == 2 and mails[1].Subject == "notes: 2 issues, 2 new" and mails[2].Subject == "notes: 1 issue, 1 regressed", "the mails: $mails")
+  bug.Assert(text.Contains("<b>another</b>", mails[1].Text) and text.Contains("http://app.test/admin/issues/", mails[1].Text), "a plain text with links: $(mails[1].Text)")
+  got = [fiber.Receive(hook.Box, timeout = 2)! for k in 1..3]
+  types = list.Sort([json.Parse(x.Body)!.type for x in got])
+  x = got[1]
+  sig = http.HeaderValue("webhook-signature", x.Headers)
+  bug.Assert(value.Equal(types, ["issue.new", "issue.new", "issue.regressed"]), "the webhooks: $types")
+  bug.Assert(sig == hooks.Sign(http.HeaderValue("webhook-id", x.Headers), text.Number(http.HeaderValue("webhook-timestamp", x.Headers)), x.Body, secret), "signed")
+  events = boss.Call(api.AdminEvents, {Kind: "issue-alert"})?
+  value.Len(events.Rows) == 3
+end
+
+defn isAlertsCappedAnHour()
+  (** Past APP_ISSUES_ALERTS_MOST in an hour, the alerts are held and counted, one event; an hour later they go again. *)
+  t = apptest.Start(Watched, settings = {IssuesAlertsMost: 2})?
+  boss = t.Super()?
+  for n in 1..5
+    _ = app.Report(t.Env, {Kind: "err:io", Message: "full", Place: "p$n"})
+  end
+  app.IssuesFlush(t.Env)
+  r = admin.IssueAlerts(t.Env)!
+  _ = app.Report(t.Env, {Kind: "err:io", Message: "full", Place: "p6"})
+  app.IssuesFlush(t.Env)
+  r2 = admin.IssueAlerts(t.Env)!
+  t.Advance(3601)
+  _ = app.Report(t.Env, {Kind: "err:io", Message: "full", Place: "p7"})
+  app.IssuesFlush(t.Env)
+  r3 = admin.IssueAlerts(t.Env)!
+  held = boss.Call(api.AdminEvents, {Kind: "issue-alert-held"})?
+  bug.Assert(r.Sent == 2 and r.Held == 3 and r2.Sent == 0 and r2.Held == 1 and r3.Sent == 1, "capped: $r $r2 $r3")
+  t.RunJobs()?
+  value.Len(held.Rows) == 2 and value.Len([m for m in t.Mails() if text.Contains("issue", m.Subject)]) == 2
+end
+
+defn isPagesOnlyIssueQuiet()
+  (** An issue only pages told (anybody can) alerts nothing, unless APP_ISSUES_CLIENT_ALERTS is on; an ignored one
+      neither; none with APP_ISSUES_ALERTS=none. *)
+  t = apptest.Start(Watched)?
+  _ = app.Report(t.Env, {Kind: "error", Side: "client", Untrusted: true, Message: "x is null", Stack: "at f (https://app.test/a.js:1:1)"})
+  app.IssuesFlush(t.Env)
+  quiet = admin.IssueAlerts(t.Env)!
+  on = apptest.Start(Watched, settings = {IssuesClientAlerts: "on"})?
+  _ = app.Report(on.Env, {Kind: "error", Side: "client", Untrusted: true, Message: "x is null", Stack: "at f (https://app.test/a.js:1:1)"})
+  app.IssuesFlush(on.Env)
+  told = admin.IssueAlerts(on.Env)!
+  none = apptest.Start(Watched, settings = {IssuesAlerts: "none"})?
+  _ = none.Raw("GET", "/boom/1")
+  app.IssuesFlush(none.Env)
+  nothing = admin.IssueAlerts(none.Env)!
+  bug.Assert(quiet.Sent == 0 and quiet.Quiet == 1 and told.Sent == 1 and nothing.Sent == 0 and nothing.Quiet == 1, "$quiet $told $nothing")
+  result.IsErr(apptest.Start(Watched, settings = {IssuesAlerts: "new,loud"})) and result.IsErr(apptest.Start(Watched, settings = {IssuesHook: "https://hooks.example/x"}))
 end

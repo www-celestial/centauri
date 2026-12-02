@@ -873,7 +873,9 @@ defn issueWritten(env, g, sample, st0)
   end
   fields = {State: state, Last: list.Max(old.Last, g.Last), Events: old.Events + g.Count, Users: u.Count, Tenants: t.Count, Side: text.Join(",", allSides),
     Version: newestOf(dict.GetOr("Version", "", old), newestVersion(g), st), Alert: alert, Hours: hoursText(hours, now, s.IssuesKeep), Detail: json.Text(d)}
-  ops = list.Concat([cepheus.Expect(id, Issue.Events, old.Events)], changes(Issue, id, old, fields))
+  (* an alert changed is expected as it was read: one claimed meanwhile by the alerts makes the write read it again *)
+  ops = list.Concat(if alert != dict.Get("Alert", old) [cepheus.Expect(id, Issue.Events, old.Events), cepheus.Expect(id, Issue.Alert, dict.Get("Alert", old))]
+    else [cepheus.Expect(id, Issue.Events, old.Events)] end, changes(Issue, id, old, fields))
   samples = samplesOf(g, dict.Dict([{Key: v, Value: true} for v in newVersions]), sample, false)
   ops = list.Concat(ops, sampleOps(id, samples, 2))
   if value.Len(samples) > 0

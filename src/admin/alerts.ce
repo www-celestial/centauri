@@ -1,0 +1,210 @@
+(* The alerts of the issues: a new issue, a regression, a spike, told to the super-admins by mail and to a service by a
+   webhook of Standard Webhooks, signed. The recorder of the issues (package app) marks an issue's Alert as it writes
+   it; every APP_ISSUES_ALERT_WAIT seconds this module's fiber claims every issue marked (each claim an Expect and a
+   Retract of its Alert: of two processes, one sends), and writes in the same group one mail for all of them, one job
+   of the webhook each, and an event issue-alert each, the admin's history. Past APP_ISSUES_ALERTS_MOST in an hour,
+   the alerts are held and counted (an event issue-alert-held): a flood of errors is one mail a minute at most, and a
+   few an hour. An issue that only pages told (Untrusted, anybody can send it) alerts nothing unless
+   APP_ISSUES_CLIENT_ALERTS is on. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/app
+use src/hooks
+use src/jobs
+use src/mail
+use std/check
+use std/crypto
+use std/dict
+use std/encode
+use std/json
+use std/list
+use std/log
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/value
+
+(** The settings of the alerts: which (new, regressed, spike, with commas; none for none), to whom by mail (addresses
+    with commas; the super-admins when none is given), the webhook (an https address and its secret, whsec_ and
+    base64, as Standard Webhooks writes it), the seconds the alerts of a moment are gathered in one mail, the most an
+    hour, and whether an issue only pages told alerts. *)
+AlertSettings = {
+  IssuesAlerts: check.Text(1, 100, optional = true, default = "new,regressed,spike"),
+  IssuesMail: check.Text(3, 2000, optional = true),
+  IssuesHook: check.Url(optional = true),
+  IssuesHookSecret: check.Secret(10, 200, optional = true),
+  IssuesAlertWait: check.Int(5, 3600, optional = true, default = 60),
+  IssuesAlertsMost: check.Int(1, 10000, optional = true, default = 20),
+  IssuesClientAlerts: check.OneOf(["on", "off"], optional = true, default = "off"),
+}
+
+(* The alerts there are. *)
+alertKinds = ["new", "regressed", "spike"]
+
+wordsOf(t) = [text.Trim(w) for w in text.Split(",", if value.IsText(t) t else "" end) if text.Trim(w) != ""]   (* A list with commas. *)
+
+defn alertsWrong(s)
+  (** What is wrong in the settings of the alerts, a line each. *)
+  wrong = []
+  words = wordsOf(dict.Get("IssuesAlerts", s))
+  if not (value.Equal(words, ["none"]) or list.All([w in alertKinds for w in words]))
+    wrong = list.Append("APP_ISSUES_ALERTS: new, regressed and spike with commas, or none.", wrong)
+  end
+  for a in wordsOf(dict.Get("IssuesMail", s))
+    if result.IsErr(mail.Address(a))
+      wrong = list.Append("APP_ISSUES_MAIL: an address with commas between them.", wrong)
+    end
+  end
+  if value.IsText(dict.Get("IssuesHook", s))
+    if not text.StartsWith("https://", s.IssuesHook) and dict.GetOr("CallPlain", "refuse", s) != "allow"
+      wrong = list.Append("APP_ISSUES_HOOK: an address that starts with https://.", wrong)
+    end
+    if not value.IsText(dict.Get("IssuesHookSecret", s))
+      wrong = list.Append("APP_ISSUES_HOOK needs APP_ISSUES_HOOK_SECRET, the secret that signs its messages (whsec_ and base64).", wrong)
+    end
+  end
+  list.Unique(wrong)
+end
+
+defn alerting(env)
+  (** The fiber of the alerts, for as long as the process runs: a round every APP_ISSUES_ALERT_WAIT seconds. A round
+      that fails is logged; the next one claims what it left. *)
+  while not sys.StopAsked()
+    sys.Sleep(env.Settings.IssuesAlertWait)
+    got = IssueAlerts(env)
+    if result.IsErr(got)
+      log.Warn("issues: the alerts of this round can't be sent; the next round tries again", {Error: dict.GetOr("Message", "", got.Error)})
+    end
+  end
+end
+
+defn recipients(env)
+  (** Who gets the alerts by mail: APP_ISSUES_MAIL, else the super-admins still enabled, 50 at most. *)
+  given = wordsOf(dict.Get("IssuesMail", env.Settings))
+  if value.Len(given) > 0
+    return list.Take(50, given)
+  end
+  users = list.FindFirst(k -> dict.Get("name", k) == "centauri_user", env.App.Kinds)
+  if value.IsMissing(users)
+    return []
+  end
+  got = cepheus.Find(3, (u, e, d) -> {Where: [[u, users.Super, true], [u, users.Email, e], cepheus.Optional([u, users.Disabled, d])], Give: {Email: e, Disabled: d},
+    Limit: 50}, env.Db)
+  if result.IsErr(got)
+    return []
+  end
+  [r.Email for r in got.Value if r.Disabled != true]
+end
+
+defn IssueAlerts(env)
+  (** A round of the alerts: every issue whose Alert is set claimed, and those to tell told, in one group of Cepheus:
+      one mail to the recipients for all of them, a job of the webhook each when APP_ISSUES_HOOK is set, an event
+      issue-alert each; past APP_ISSUES_ALERTS_MOST in the last hour, held, and counted in an event issue-alert-held.
+      An Ok of {Sent, Held, Quiet}, Quiet those claimed and told to none (an alert turned off, an issue ignored or only
+      the pages' word). *)
+  s = env.Settings
+  db = env.Db
+  rows = cepheus.Find(3, (i, al, st) -> {Where: [[i, app.Issue.Alert, al], [i, app.Issue.State, st]], Give: {Id: i, Alert: al, State: st}, Limit: 200}, db)?
+  if value.Len(rows) == 0
+    return result.Ok({Sent: 0, Held: 0, Quiet: 0})
+  end
+  wanted = wordsOf(s.IssuesAlerts)
+  ops = []
+  told = []
+  for r in rows
+    ops = list.Concat(ops, [cepheus.Expect(r.Id, app.Issue.Alert, r.Alert), cepheus.Retract(r.Id, app.Issue.Alert, r.Alert)])
+    i = cepheus.Get(app.Issue, r.Id, db)?
+    pages = dict.Get("Side", i) == "client"
+    if r.Alert in wanted and r.State != "ignored" and (not pages or s.IssuesClientAlerts == "on")
+      told = list.Append(dict.Merge(i, {Id: r.Id, Alert: r.Alert}), told)
+    end
+  end
+  now = env.Now()
+  past = cepheus.Find(2, (e, at) -> {Where: [[e, app.Event.Kind, "issue-alert"], [e, app.Event.At, at], cepheus.Above(at, now - 3600)], Give: {N: cepheus.Count()}}, db)?
+  sent = if value.Len(past) > 0 past[1].N else 0 end
+  room = list.Max(0, s.IssuesAlertsMost - sent)
+  out = list.Take(room, told)
+  held = value.Len(told) - value.Len(out)
+  k = 1
+  for i in out
+    ops = list.Concat(ops, app.Facts(app.Event, cepheus.New(k), {At: now, Kind: "issue-alert", Ip: "", Route: "", Detail: "$(i.Alert): $(i.Title) [$(i.Fingerprint)]"}))
+    k += 1
+  end
+  if held > 0
+    ops = list.Concat(ops, app.Facts(app.Event, cepheus.New(k), {At: now, Kind: "issue-alert-held", Ip: "", Route: "",
+      Detail: "$held held: more than APP_ISSUES_ALERTS_MOST ($(s.IssuesAlertsMost)) in an hour"}))
+  end
+  if value.Len(out) > 0
+    to = recipients(env)
+    if value.Len(to) > 0
+      ops = list.Concat(ops, mail.Later(alertMail(env, out, held, to)))
+    end
+    if value.IsText(dict.Get("IssuesHook", s))
+      n = 0
+      for i in out
+        id = "msg_$(encode.Hex(crypto.Random(16, env.Keys)))"
+        ops = list.Concat(ops, jobs.Later(AlertHook, {Id: id, Type: "issue.$(i.Alert)", Data: json.Text(alertData(env, i))}, thing = 1000002 + n))
+        n += 1
+      end
+    end
+  end
+  cepheus.Write(ops, db, why = "issue alerts")?
+  result.Ok({Sent: value.Len(out), Held: held, Quiet: value.Len(rows) - value.Len(told)})
+end
+
+defn linkOf(env, id)
+  (** The address of an issue in the admin pages. *)
+  path = dict.GetOr("AdminPath", "/admin", env.Settings)
+  "$(env.Settings.Origin)$(if path == "off" "/admin" else path end)/issues/$id"
+end
+
+defn alertData(env, i)
+  (** What the webhook tells of an issue. *)
+  {id: i.Id, fingerprint: i.Fingerprint, alert: i.Alert, state: i.State, title: dict.GetOr("Title", "", i), kind: dict.GetOr("Kind", "", i),
+    place: dict.GetOr("Place", "", i), side: dict.GetOr("Side", "", i), events: i.Events, users: dict.GetOr("Users", 0, i), version: dict.GetOr("Version", "", i),
+    first: hooks.Stamp(i.First), last: hooks.Stamp(i.Last), url: linkOf(env, i.Id)}
+end
+
+defn alertMail(env, told, held, to)
+  (** The mail of a round: its subject names the counts (no title of an error: a header holds no text of a client),
+      its text each issue, plain text, with its link. *)
+  counts = [text.Join(" ", ["$(value.Len([i for i in told if i.Alert == a]))", a]) for a in alertKinds if list.Any([i.Alert == a for i in told])]
+  n = value.Len(told)
+  subject = "$(env.App.Name): $n $(if n == 1 "issue" else "issues" end), $(text.Join(", ", counts))"
+  said = {new: "New", regressed: "Regressed", spike: "Spike"}
+  parts = []
+  for i in told
+    d = result.UnwrapOr({}, json.Parse(dict.GetOr("Detail", "{}", i)))
+    why = if i.Alert == "regressed" and value.IsText(dict.Get("RegressedIn", d)) " in $(d.RegressedIn)" else "" end
+    parts = list.Append("$(said[i.Alert])$why: $(dict.GetOr("Title", "", i))\n  $(dict.GetOr("Kind", "", i)) at $(dict.GetOr("Place", "", i)), $(i.Events) $(if i.Events == 1 "event" else "events" end), version $(dict.GetOr("Version", "", i))\n  $(linkOf(env, i.Id))", parts)
+  end
+  foot = if held > 0 "\n\n$held more held: more than APP_ISSUES_ALERTS_MOST in an hour. The admin's Issues page shows them all." else "" end
+  {To: to, Subject: if text.ByteLength(subject) > 300 text.ByteSlice(1, 300, subject) else subject end, Text: "$(text.Join("\n\n", parts))$foot\n"}
+end
+
+(** The job that sends an alert to APP_ISSUES_HOOK, signed by APP_ISSUES_HOOK_SECRET as Standard Webhooks writes it
+    (webhook-id, webhook-timestamp, webhook-signature): tried again after a backoff, dead after its tries, never to an
+    address of this machine or a private network (app.Call). *)
+AlertHook = jobs.Kind("centauri.issues.hook", check.Record({Id: check.Text(1, 100), Type: check.Text(1, 200), Data: check.Text(0, 100000, lines = true)}),
+  (job, env) -> hooked(job, env), tries = 8, lease = 120)
+
+defn hooked(job, env)
+  (** Sends an alert to the webhook of the settings; done on a 2xx, tried again else; nothing when it is unset since. *)
+  s = env.Settings
+  if not value.IsText(dict.Get("IssuesHook", s)) or not value.IsText(dict.Get("IssuesHookSecret", s))
+    return result.Ok(missing)
+  end
+  now = math.Floor(env.Now())
+  body = "{\"type\":$(json.Text(job.Type)),\"timestamp\":$(json.Text(hooks.Stamp(now))),\"data\":$(job.Data)}"
+  headers = [{Name: "content-type", Value: "application/json"}, {Name: "webhook-id", Value: job.Id}, {Name: "webhook-timestamp", Value: "$now"},
+    {Name: "webhook-signature", Value: hooks.Sign(job.Id, now, body, s.IssuesHookSecret, keys = env.Keys)}, {Name: "user-agent", Value: "Centauri-Webhooks/1"}]
+  got = app.Call(s.IssuesHook, env, method = "POST", body = body, headers = headers, timeout = dict.GetOr("HookTimeout", 15, s), tries = 1, most = 65536)
+  if result.IsErr(got)
+    if got.Error.Code == "refused"
+      return jobs.Stop(got.Error.Message)
+    end
+    return got
+  end
+  status = got.Value.Status
+  if status >= 200 and status < 300 result.Ok(missing) else result.Err({Kind: "hook", Message: "The webhook of the issues answered $status."}) end
+end

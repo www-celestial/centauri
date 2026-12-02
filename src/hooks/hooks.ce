@@ -106,8 +106,10 @@ defn Later(type, data, r, thing = 1000002)
   result.Ok(ops)
 end
 
-defn iso(t)
-  (** An instant in ISO 8601, in UTC, to the second. *)
+defn Stamp(t)
+  (** An instant in ISO 8601, in UTC, to the second: the timestamp of a message's body.
+
+        Stamp(1674087231) --> "2023-01-19T00:13:51Z" *)
   d = jobs.Stamp(t, jobs.Utc)
   "$(text.ByteSlice(1, 16, d)):$(two(math.Mod(math.Floor(t), 60)))Z"
 end
@@ -125,7 +127,7 @@ defn sending(job, env)
     return jobs.Stop("The secret of the endpoint $(job.Endpoint) can't be unsealed: was APP_SECRET changed?")
   end
   now = math.Floor(env.Now())
-  body = "{\"type\":$(json.Text(job.Type)),\"timestamp\":$(json.Text(iso(now))),\"data\":$(job.Data)}"
+  body = "{\"type\":$(json.Text(job.Type)),\"timestamp\":$(json.Text(Stamp(now))),\"data\":$(job.Data)}"
   headers = [{Name: "content-type", Value: "application/json"}, {Name: "webhook-id", Value: job.Id}, {Name: "webhook-timestamp", Value: "$now"},
     {Name: "webhook-signature", Value: Sign(job.Id, now, body, secret.Value, keys = env.Keys)}, {Name: "user-agent", Value: "Centauri-Webhooks/1"}]
   got = app.Call(e.Url, env, method = "POST", body = body, headers = headers, timeout = env.Settings.HookTimeout, tries = 1, most = 65536)

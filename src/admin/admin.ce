@@ -60,13 +60,18 @@ defn Module(folder = "admin", entry = "page", title = missing)
   (** The module of the admin pages: folder holds the build of the app's entry (entry.wasm, entry.js and the glue
       beside them, from cesia build --target wasm folder/entry.ce), served at AdminPath with its index.html; title
       names the browser's tab, the app's name by default. *)
-  app.Module("admin", settings = Settings, serve = [app.Live(api.AdminSeries, series), app.Live(api.AdminTail, tail),
+  app.Module("admin", settings = dict.Merge(Settings, AlertSettings), serve = [app.Live(api.AdminSeries, series), app.Live(api.AdminTail, tail),
     app.Live(api.AdminLogTail, logTail), app.Serve(api.AdminSeriesData, seriesData)], pages = env -> pagesOf(env, folder, entry, title), verify = env -> built(env, folder, entry),
-    start = started)
+    start = started, jobs = [AlertHook])
 end
 
 defn built(env, folder, entry)
-  (** The start goes on without the build of the pages, with a warning: the pages answer that they are to build. *)
+  (** The start goes on without the build of the pages, with a warning: the pages answer that they are to build. The
+      settings of the alerts of the issues, wrong, stop it. *)
+  wrong = alertsWrong(env.Settings)
+  if value.Len(wrong) > 0
+    return result.Err(wrong)
+  end
   if not off(env) and not sys.Exists("$folder/$entry.wasm")
     log.Warn("the admin pages are not built: cesia build --target wasm $folder/$entry.ce", {Folder: folder})
   end
@@ -281,7 +286,11 @@ end
 
 defn started(env)
   (** At the start of the app, its sampler, so that the dashboard has the hours before it was opened; with the pages
-      off, at the first screen that asks for the points. *)
+      off, at the first screen that asks for the points. And the fiber of the alerts of the issues, unless
+      APP_ISSUES is off. *)
+  if dict.GetOr("Issues", "on", env.Settings) == "on"
+    fiber.Spawn(() -> alerting(env))
+  end
   if not off(env)
     _ = sampler(env)
   end
