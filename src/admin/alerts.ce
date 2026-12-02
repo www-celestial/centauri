@@ -153,9 +153,9 @@ defn IssueAlerts(env)
 end
 
 defn linkOf(env, id)
-  (** The address of an issue in the admin pages. *)
+  (** The address of an issue in the admin pages, the page after its #, as the pages route. *)
   path = dict.GetOr("AdminPath", "/admin", env.Settings)
-  "$(env.Settings.Origin)$(if path == "off" "/admin" else path end)/issues/$id"
+  "$(env.Settings.Origin)$(if path == "off" "/admin" else path end)/#/issues/$id"
 end
 
 defn alertData(env, i)
