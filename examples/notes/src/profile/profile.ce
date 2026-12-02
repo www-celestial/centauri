@@ -1,0 +1,56 @@
+(** The profile photo of each member: sent, shown at the sizes of a page, replaced, deleted. The module an app lists
+    with the images module, which makes the variants and serves them, as app.Of([auth.Module(), images.Module(kinds =
+    [profile.Photos]), profile.Module]) (tests/profile.test.ce). A photo sent is kept as it came, private; its variants (160 to 1280 pixels wide, AVIF, WebP and JPEG, upright,
+    without the phone's place) are made by a job a moment later, and served at signed addresses cached for a year. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/images
+use src/profile/api as e
+use std/dict
+use std/result
+use std/value
+
+defn profileOf(user, r)
+  (** The profile of a member of the tenant of the session, with its Id, or missing. *)
+  rows = cepheus.Find(1, p -> {Where: [[p, Profile.Key, "$user"], [p, Profile.Tenant, r.User.Tenant]], Give: {Id: p}}, r.Db)?
+  if value.Len(rows) == 0
+    return result.Ok(missing)
+  end
+  result.Ok(dict.Put("Id", rows[1].Id, cepheus.Get(Profile, rows[1].Id, r.Db)?))
+end
+
+defn shown(p, r)
+  (** The photo of a profile as a page shows it, 96 pixels wide (the browser picks the variant for its screen). *)
+  if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
+    return app.Missing("There is no photo.")
+  end
+  images.Picture(images.Own(Photos, p.Photo, r)?, r.Env, sizes = "96px")
+end
+
+defn set(r, file)
+  (** POST /me/photo: the photo kept and linked to the profile in one group, with the job of its variants; the photo
+      it replaces deleted in the same group, its variants by a job after. *)
+  p = profileOf(r.User.Id, r)?
+  old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
+  ops = if value.IsMissing(p) app.Facts(Profile, cepheus.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: cepheus.New(1)})
+    else [cepheus.Expect(p.Id, Profile.Photo, old), cepheus.Add(p.Id, Profile.Photo, cepheus.New(1))] end
+  id = images.Store(Photos, file, r, ops = ops, replaces = old)?
+  images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
+end
+
+mine(r) = shown(profileOf(r.User.Id, r)?, r)   (* GET /me/photo. *)
+
+theirs(r) = shown(profileOf(r.Params.id, r)?, r)   (* GET /people/:id/photo: a member of another tenant has none. *)
+
+defn drop(r)
+  (** DELETE /me/photo: its addresses answer 404 at once; a job takes its variants and its bytes away. *)
+  p = profileOf(r.User.Id, r)?
+  if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
+    return app.Missing("You have no photo.")
+  end
+  images.Delete(Photos, p.Photo, r, ops = [cepheus.Expect(p.Id, Profile.Photo, p.Photo), cepheus.Retract(p.Id, Profile.Photo, p.Photo)])
+end
+
+(** The module of the profiles. *)
+Module = app.Module("profile", kinds = [Photos, Profile], serve = [app.Serve(e.SetPhoto, set), app.Serve(e.MyPhoto, mine), app.Serve(e.DropPhoto, drop),
+  app.Serve(e.PhotoOf, theirs)])

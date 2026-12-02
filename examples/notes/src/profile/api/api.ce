@@ -1,0 +1,17 @@
+(** The contract of the profile photos: the endpoints, read by the server and by the pages. A photo is given as
+    endpoints.Picture: its sources for srcset in AVIF, WebP and JPEG, its size, its BlurHash, its state. *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/images/endpoints as ie
+
+(** Sends the photo of who is signed in, its bytes as the body: JPEG, PNG, WebP, AVIF, HEIC, JPEG XL, GIF or TIFF, 10 MB
+    at most; the photo it replaces is deleted with its variants. *)
+SetPhoto = ie.ImageUpload("/me/photo", most = 10485760, out = ie.Picture, role = "member", about = "Sends my photo.")
+
+(** The photo of who is signed in. *)
+MyPhoto = api.Get("/me/photo", out = ie.Picture, role = "member", about = "My photo.")
+
+(** The photo of who is signed in deleted, its variants with it. *)
+DropPhoto = api.Delete("/me/photo", role = "member", about = "Deletes my photo.")
+
+(** The photo of a member of the tenant of the session, by the id of the member. *)
+PhotoOf = api.Get("/people/:id/photo", out = ie.Picture, role = "member", about = "The photo of a member.")

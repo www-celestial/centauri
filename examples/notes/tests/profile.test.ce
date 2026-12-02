@@ -1,0 +1,76 @@
+(** The profile photo from end to end: sent, its variants made by the job, its placeholder, its srcset served with the
+    headers of a file that never changes, replaced, deleted with its variants; another tenant sees none of it; and the
+    three tests Centauri makes of every app. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/apptest
+use deps/www-celestial/centauri/src/auth
+use deps/www-celestial/centauri/src/images
+use src/profile
+use src/profile/api as e
+use std/bug
+use std/dict
+use std/http
+use std/image
+use std/list
+use std/text
+use std/value
+
+App = app.Of([auth.Module(), images.Module(kinds = [profile.Photos]), profile.Module], name = "profile")
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "correct horse 34", Name: "Bo"}
+
+(* A photo as a phone sends it, 1600 x 1200, and another, square, as a PNG. *)
+photo = image.Encode("jpeg", image.Compose(image.Text("Ana", font = "sans 160", color = "#ffffff"), image.New(1600, 1200, "#3366cc")), quality = 85)!
+square = image.Encode("png", image.New(800, 800, "#cc6633"))!
+
+sent(c, body, type = "image/jpeg") = apptest.Answer(c.Raw("POST", "/me/photo?name=me", body = body, headers = [{Name: "content-type", Value: type}]))   (* As a page sends it. *)
+
+idOf(c) = if value.IsDict(c.User) c.User.Id else c.User end   (* The id of the member of a client. *)
+
+got(t, url) = t.Anyone().Raw("GET", url)   (* A variant as a browser asks it. *)
+
+variants(t, id) = value.Len(cepheus.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!)   (* How many variants of a photo. *)
+
+defn urls(p)
+  (** The addresses of every variant of a picture, from its srcset of each format. *)
+  sets = list.Append(p.Srcset, [s.Srcset for s in p.Sources])
+  list.Flatten([[text.Split(" ", text.Trim(one))[1] for one in text.Split(",", s)] for s in sets])
+end
+
+defn isSentShownReplacedDeleted()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  first = sent(a, photo)?
+  bug.Assert(first.State == "waiting" and first.Width == 1600, "kept, waiting for its variants: $first")
+  t.RunJobs()?
+  p = a.Call(e.MyPhoto)?
+  bug.Assert(p.State == "ready" and value.IsText(p.BlurHash) and text.Contains(" 1280w", p.Srcset) and value.Len(urls(p)) == 12, "ready: $p")
+  for u in urls(p)
+    out = got(t, u)
+    bug.Assert(out.Status == 200 and http.HeaderValue("cache-control", out.Headers) == "public, max-age=31536000, immutable", "$u served")
+  end
+  html = images.Html(p, "Ana")
+  bug.Assert(text.StartsWith("<picture><source type=\"image/avif\"", html) and text.Contains("data-blurhash=", html), html)
+  second = sent(a, square, type = "image/png")?
+  bug.Assert(got(t, first.Src).Status == 404 and a.Call(e.MyPhoto)?.Id == second.Id, "replaced at once")
+  t.RunJobs()?
+  bug.Assert(variants(t, first.Id) == 0 and variants(t, second.Id) == 12, "the old variants gone, the new made")
+  a.Call(e.DropPhoto)?
+  bug.Assert(got(t, second.Src).Status == 404 and a.Call(e.MyPhoto).Error.Status == 404, "deleted at once")
+  t.RunJobs()?
+  variants(t, second.Id) == 0
+end
+
+defn isOtherTenantBlind()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  sent(a, photo)?
+  b.Call(e.PhotoOf, {id: idOf(a)}).Error.Status == 404 and a.Call(e.PhotoOf, {id: idOf(a)})?.Width == 1600 and
+    sent(b, "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>", type = "image/png").Error.Status == 415
+end
+
+isIsolated() = apptest.Isolated(App)?
+isFuzzed() = apptest.Fuzz(App, cases = 2)?
