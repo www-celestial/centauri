@@ -1,0 +1,731 @@
+(** Images: a photo uploaded, its type read from its bytes and its size from its header before a pixel is decoded,
+    kept as it came, private and sealed as every file of the app (app.Files); the variants a page shows (sizes x
+    formats, for srcset) made from it by a background job, without its metadata, upright, never enlarged, and kept as
+    files too; its placeholder (a BlurHash, or the image 16 pixels wide); and the variants served at addresses the
+    server signs, cached for a year by every cache, a new version of the image having new addresses. A size the app
+    never gave is made at the first request of a signed address and kept as a variant: nobody can ask for 10,000
+    sizes. Decoding runs in std/image's worker, walled in by a sandbox. An app lists Module, with its kinds of images,
+    as app.Of([auth.Module(), images.Module(kinds = [Photos]), people.Module]); the chapter Images of the book shows a
+    profile photo from its upload to its deletion.
+
+      Photos = Kind("photo")
+      Module(kinds = [Photos]).Name --> "images" *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/app
+use src/images/endpoints as ie
+use src/jobs
+use std/bug
+use std/check
+use std/crypto
+use std/dict
+use std/encode
+use std/image
+use std/list
+use std/math
+use std/result
+use std/text
+use std/value
+
+(** The settings of images, APP_IMAGE_* (each in the chapter Settings): the widths and formats of the variants made
+    for each image, the quality of each format and the effort of the encoders, the most pixels and seconds of an image,
+    SVG refused or drawn, animations kept or their first frame, the placeholder, who may read the variants, sizes on
+    demand by signed addresses or not, the sizes allowed on demand, their largest side, and how many are made at once. *)
+Settings = {
+  ImageWidths: check.Text(1, 200, optional = true, default = "160,320,640,1280"),
+  ImageFormats: check.Text(1, 100, optional = true, default = "avif,webp,jpeg"),
+  ImageJpegQuality: check.Int(1, 100, optional = true, default = 80),
+  ImageWebpQuality: check.Int(1, 100, optional = true, default = 80),
+  ImageAvifQuality: check.Int(1, 100, optional = true, default = 50),
+  ImageEffort: check.Int(0, 10, optional = true, default = 0),
+  ImagePixels: check.Int(1, 1000000000, optional = true, default = 50000000),
+  ImageSeconds: check.Int(1, 600, optional = true, default = 30),
+  ImageSvg: check.OneOf(["refuse", "raster"], optional = true, default = "refuse"),
+  ImageAnimated: check.OneOf(["first", "keep"], optional = true, default = "first"),
+  ImagePlaceholder: check.OneOf(["blurhash", "lqip", "both", "none"], optional = true, default = "blurhash"),
+  ImageAccess: check.OneOf(["public", "tenant"], optional = true, default = "public"),
+  ImageResize: check.OneOf(["signed", "off"], optional = true, default = "signed"),
+  ImageSizes: check.Text(0, 4000, optional = true, default = ""),
+  ImageMaxSide: check.Int(16, 16384, optional = true, default = 4096),
+  ImagesAtOnce: check.Int(1, 1000, optional = true, default = 4),
+}
+
+(* The formats a variant may be written in, the fits of a variant, and what each fit asks of image.Resize. *)
+writable = ["avif", "webp", "jpeg", "png", "jxl", "gif"]
+fits = {inside: {Fit: "inside", Position: "center"}, cover: {Fit: "cover", Position: "center"}, attention: {Fit: "cover", Position: "attention"},
+  entropy: {Fit: "cover", Position: "entropy"}, contain: {Fit: "contain", Position: "center"}, fill: {Fit: "fill", Position: "center"}}
+
+defn Kind(name)
+  (** A kind of images of the app, as members' photos: a kind of files (app.Files), each thing an upload kept as it
+      came, private, sealed for its tenant, with what std/image read of it when it came: Width and Height (upright, as
+      shown), Format, Frames, Alpha (it has transparency), Hash (of its bytes: the version that its addresses sign),
+      State ("waiting" for its variants, "ready", "failed", "gone" once deleted), and its placeholders, BlurHash and
+      Lqip, as ImagePlaceholder asks.
+
+        Kind("photo")["name"] --> "photo"
+        dict.Has("BlurHash", Kind("photo")) --> true *)
+  app.Files(name, more = {Width: cepheus.Int(), Height: cepheus.Int(), Format: cepheus.Text(), Frames: cepheus.Int(), Alpha: cepheus.Bool(),
+    Hash: cepheus.Text(), State: cepheus.Text(), BlurHash: cepheus.Text(), Lqip: cepheus.Text()})
+end
+
+(** The variants of every image, files too: the image they were made from, their key (unique: the image, the version
+    of its bytes and the variant, so that a job run twice, or two requests at once, keep one), their width, height and
+    format. *)
+Variant = app.Files("centauri_image_variant", more = {Image: cepheus.Link(), Key: cepheus.Text(unique = true), Width: cepheus.Int(),
+  Height: cepheus.Int(), Format: cepheus.Text()})
+
+isImageKind(k) = dict.Has("Hash", k) and dict.Has("State", k) and dict.Has("Parts", k) and dict.Has("BlurHash", k)   (* A kind made by Kind? *)
+
+imageKinds(env) = [k for k in env.App.Kinds if isImageKind(k)]   (* The kinds of images of the app. *)
+
+defn kindNamed(name, env)
+  (** The kind of images of the app of this name, or missing. *)
+  for k in imageKinds(env)
+    if dict.Get("name", k) == name
+      return k
+    end
+  end
+  missing
+end
+
+(* Settings read: the lists of widths, formats and sizes. *)
+
+digits(s) = text.ByteLength(s) > 0 and text.ByteLength(s) <= 12 and value.IsMissing(text.ByteFindAny("0123456789", 1, s, not = true))   (* Only digits? *)
+
+numberOf(s) = if digits(s) and (s == "0" or not text.StartsWith("0", s)) text.Number(s) else missing end   (* A number written without a 0 in front, or missing. *)
+
+defn Widths(setting)
+  (** The widths of ImageWidths, "160,320,640,1280": an Ok of them, smallest first, or an Err that says what is wrong.
+
+        Widths("640, 160,320") --> result.Ok([160, 320, 640])
+        Widths("160,big") then result.IsErr() --> true *)
+  out = []
+  for w in text.Split(",", setting)
+    n = numberOf(text.Trim(w))
+    if value.IsMissing(n) or n < 1 or n > 16384
+      return result.Err("$(text.Trim(w)) is no width from 1 to 16384 pixels")
+    end
+    out = list.Append(n, out)
+  end
+  result.Ok(list.Sort(list.Unique(out)))
+end
+
+defn Formats(setting)
+  (** The formats of ImageFormats, "avif,webp,jpeg": an Ok of them, the first the smallest files a browser may take,
+      the last the one every browser shows (the img of a picture), or an Err that says what is wrong.
+
+        Formats("avif, webp,JPEG") --> result.Ok(["avif", "webp", "jpeg"])
+        Formats("bmp") then result.IsErr() --> true *)
+  out = []
+  for f in text.Split(",", setting)
+    t = text.Lower(text.Trim(f))
+    if not (t in writable)
+      return result.Err("$t is no format a variant is written in: $(text.Join(", ", writable))")
+    end
+    if not (t in out)
+      out = list.Append(t, out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn Sizes(setting)
+  (** The sizes of ImageSizes that an address may ask on demand, "200x200,64x64,800x0" (0 for the side that follows
+      the proportions): an Ok of {Width, Height} for each, none for an empty setting (any size up to ImageMaxSide), or
+      an Err.
+
+        Sizes("200x200, 800x0") --> result.Ok([{Width: 200, Height: 200}, {Width: 800, Height: 0}])
+        Sizes("") --> result.Ok([])
+        Sizes("200") then result.IsErr() --> true *)
+  out = []
+  for one in text.Split(",", setting)
+    t = text.Trim(one)
+    if t != ""
+      wh = text.Split("x", t)
+      w = if value.Len(wh) == 2 numberOf(wh[1]) else missing end
+      h = if value.Len(wh) == 2 numberOf(wh[2]) else missing end
+      if value.IsMissing(w) or value.IsMissing(h) or (w == 0 and h == 0)
+        return result.Err("$t is no size: write WIDTHxHEIGHT, 0 for the side that follows")
+      end
+      out = list.Append({Width: w, Height: h}, out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn verified(env)
+  (** The settings of images checked at the start: each list readable, or the start stops with what is wrong. *)
+  s = env.Settings
+  wrong = []
+  for c in [{Name: "APP_IMAGE_WIDTHS", Got: Widths(s.ImageWidths)}, {Name: "APP_IMAGE_FORMATS", Got: Formats(s.ImageFormats)},
+      {Name: "APP_IMAGE_SIZES", Got: Sizes(s.ImageSizes)}]
+    if result.IsErr(c.Got)
+      wrong = list.Append("$(c.Name): $(c.Got.Error).", wrong)
+    end
+  end
+  if value.Len(wrong) > 0 result.Err(wrong) else result.Ok(missing) end
+end
+
+(* The variants of an image: their widths, formats and keys. *)
+
+tenantOf(img) = if value.IsMissing(dict.Get("Tenant", img)) 0 else img.Tenant end   (* An image's tenant, 0 for none. *)
+
+kept(img, s) = s.ImageAnimated == "keep" and numberIn("Frames", img) > 1   (* Are an image's frames kept in its variants? *)
+
+numberIn(name, x) = if value.IsNumber(dict.Get(name, x)) x[name] else 0 end   (* A field of numbers, 0 without a value. *)
+
+defn shownWidths(img, s)
+  (** The widths of the variants of an image: those of ImageWidths under its width, then its own when it is narrower
+      than the widest: it is never made larger. *)
+  ws = Widths(s.ImageWidths)
+  ws = if result.IsOk(ws) ws.Value else [160, 320, 640, 1280] end
+  under = [w for w in ws if w < img.Width]
+  if value.Len(under) < value.Len(ws) list.Append(img.Width, under) else under end
+end
+
+defn shownFormats(img, s)
+  (** The formats of the variants of an image: those of ImageFormats; PNG for JPEG when it has transparency; for an
+      animation kept, WebP and GIF only (AVIF and JPEG would stop it), GIF last. *)
+  fs = Formats(s.ImageFormats)
+  fs = if result.IsOk(fs) fs.Value else ["avif", "webp", "jpeg"] end
+  if kept(img, s)
+    moving = [f for f in fs if f == "webp"]
+    return list.Append("gif", moving)
+  end
+  if dict.Get("Alpha", img) == true
+    return list.Unique([if f == "jpeg" "png" else f end for f in fs])
+  end
+  fs
+end
+
+defn Spec(given)
+  (** The variant that an address asks, from its last part, WIDTHxHEIGHT-FIT.FORMAT, with -e and an instant before the
+      format for one that expires: {Width, Height, Fit, Format, Expires}; or missing for a part written any other way
+      than SpecText writes it (a zero in front of a number, a fit or a format unknown, both sides 0, a fit that needs
+      both sides without them): one variant, one address.
+
+        Spec("640x0-inside.webp") --> {Width: 640, Height: 0, Fit: "inside", Format: "webp", Expires: missing}
+        Spec("200x200-attention-e1798000000.avif").Expires --> 1798000000
+        Spec("0640x0-inside.webp") --> missing
+        Spec("200x0-cover.webp") --> missing *)
+  if not value.IsText(given) or text.ByteLength(given) > 64
+    return missing
+  end
+  dot = text.Split(".", given)
+  if value.Len(dot) != 2 or not (dot[2] in writable)
+    return missing
+  end
+  words = text.Split("-", dot[1])
+  if value.Len(words) < 2 or value.Len(words) > 3 or not dict.Has(words[2], fits)
+    return missing
+  end
+  wh = text.Split("x", words[1])
+  w = if value.Len(wh) == 2 numberOf(wh[1]) else missing end
+  h = if value.Len(wh) == 2 numberOf(wh[2]) else missing end
+  if value.IsMissing(w) or value.IsMissing(h) or (w == 0 and h == 0) or (words[2] != "inside" and (w == 0 or h == 0))
+    return missing
+  end
+  ends = missing
+  if value.Len(words) == 3
+    ends = if text.StartsWith("e", words[3]) numberOf(text.ByteSlice(2, text.ByteLength(words[3]), words[3])) else missing end
+    if value.IsMissing(ends) or ends < 1
+      return missing
+    end
+  end
+  out = {Width: w, Height: h, Fit: words[2], Format: dot[2], Expires: ends}
+  if SpecText(out) == given out else missing end
+end
+
+(** The last part of the address of a variant, as Spec reads it.
+
+      SpecText({Width: 200, Height: 200, Fit: "cover", Format: "avif", Expires: missing}) --> "200x200-cover.avif" *)
+SpecText(v) = "$(v.Width)x$(v.Height)-$(v.Fit)$(if value.IsMissing(v.Expires) "" else "-e$(v.Expires)" end).$(v.Format)"
+
+keyOf(img, spec) = "$(img.Id)/$(text.ByteSlice(1, 16, img.Hash))/$(SpecText(dict.Put("Expires", missing, spec)))"   (* The key of a variant. *)
+
+defn Sign(tenant, id, hash, spec, env)
+  (** The signature of the address of a variant: the HMAC-SHA-256, under the app's key (from APP_SECRET, so that every
+      process and server signs alike), of its tenant, its image, the version of the image's bytes and the variant (its
+      size, fit, format and expiry), as 32 hexadecimal digits: 128 bits. *)
+  text.ByteSlice(1, 32, encode.Hex(crypto.HmacSha256(env.Key, "centauri image\n$tenant\n$id\n$hash\n$spec", env.Keys)))
+end
+
+prefix = text.Split(":sig", ie.ImageFile.Path)[1]   (* "/_images/": where the variants are served. *)
+
+defn Url(img, env, width = 0, height = 0, fit = "inside", format = "webp", expires = missing, origin = false)
+  (** The signed address of a variant of an image, img as images.Own gives it: width and height in pixels (0 for the
+      side that follows the proportions), fit as image.Resize's ("inside", "cover", "contain", "fill") or a cover that
+      keeps what matters ("attention": what a person looks at; "entropy": the most detail), a format of a variant, and
+      expires, an instant (seconds since 1970) past which the address answers 404. Its path, or with origin the whole
+      address (APP_ORIGIN first), as a mail needs. A size outside ImageWidths is made at its first request, if
+      ImageResize and ImageSizes allow it. A wrong argument is a bug of the program. *)
+  v = {Width: width, Height: height, Fit: fit, Format: format, Expires: if value.IsMissing(expires) missing else math.Floor(expires) end}
+  t = SpecText(v)
+  bug.Assert(not value.IsMissing(Spec(t)), "images.Url: $t is no variant: width and height from 0 (not both), a fit of $(text.Join(", ", dict.Keys(fits))) (all but inside need both sides), a format of $(text.Join(", ", writable)).")
+  path = "$prefix$(Sign(tenantOf(img), img.Id, img.Hash, t, env))/$(img.Id)/$t"
+  if origin "$(env.Settings.Origin)$path" else path end
+end
+
+defn Picture(img, env, sizes = "100vw")
+  (** What a page needs to show an image, img as images.Own gives it, as endpoints.Picture's shape: its width and height
+      (upright, so that the page keeps its place before it loads), the srcset of each format, the address of its
+      fallback, sizes (how wide it is shown, as the sizes of HTML: "(max-width: 600px) 100vw, 50vw"; "64px" for an
+      avatar), its placeholder and its state. Its addresses are signed and never change while the image doesn't: a
+      page may keep them. *)
+  s = env.Settings
+  ws = shownWidths(img, s)
+  fs = shownFormats(img, s)
+  srcset = f -> text.Join(", ", ["$(Url(img, env, width = w, format = f)) $(w)w" for w in ws])
+  fallback = fs[value.Len(fs)]
+  under = [w for w in ws if w <= 640]
+  mid = if value.Len(under) > 0 under[value.Len(under)] else ws[1] end
+  {Id: img.Id, Width: img.Width, Height: img.Height, Src: Url(img, env, width = mid, format = fallback), Srcset: srcset(fallback), Sizes: sizes,
+    Sources: [{Type: image.Mime(f), Srcset: srcset(f)} for f in fs if f != fallback], BlurHash: dict.Get("BlurHash", img), Lqip: dict.Get("Lqip", img),
+    State: if img.State in ["ready", "failed"] img.State else "waiting" end}
+end
+
+defn escaped(s)
+  (** A text as an attribute of HTML holds it: & < > " ' written as entities. *)
+  out = text.Replace("&", "&amp;", s)
+  out = text.Replace("<", "&lt;", out)
+  out = text.Replace(">", "&gt;", out)
+  out = text.Replace("\"", "&quot;", out)
+  text.Replace("'", "&#39;", out)
+end
+
+defn Html(p, alt, class = missing, loading = "lazy")
+  (** The HTML of a picture element of p, as Picture gives it: a source for each format but the fallback, then an img
+      with its srcset, sizes, width and height (the page keeps its place as it loads), alt (what it shows, for those
+      who can't see it; "" for a decoration), loading ("lazy", or "eager" for the image at the top of a page), and its
+      BlurHash in data-blurhash for the page's script to draw while it loads. Every value is escaped. *)
+  img = "<img src=\"$(escaped(p.Src))\" srcset=\"$(escaped(p.Srcset))\" sizes=\"$(escaped(p.Sizes))\" width=\"$(p.Width)\" height=\"$(p.Height)\" alt=\"$(escaped(alt))\" loading=\"$(escaped(loading))\" decoding=\"async\""
+  img = if value.IsText(class) "$img class=\"$(escaped(class))\"" else img end
+  img = if value.IsText(dict.Get("BlurHash", p)) "$img data-blurhash=\"$(escaped(p.BlurHash))\"" else img end
+  sources = text.Join("", ["<source type=\"$(escaped(x.Type))\" srcset=\"$(escaped(x.Srcset))\" sizes=\"$(escaped(p.Sizes))\">" for x in p.Sources])
+  "<picture>$sources$img></picture>"
+end
+
+(* Uploads *)
+
+defn refused(e)
+  (** The answer to an image that std/image refused: 413 past the pixels or frames allowed, 415 for bytes of no image
+      or a damaged one, 422 for one that took too long or too much memory to read, the error itself else. *)
+  code = if value.IsDict(e) dict.Get("Code", e) else missing end
+  if code in ["pixels", "frames"]
+    return app.Fail(413, "This image is too large: $(dict.GetOr("Message", "", e))")
+  end
+  if code in ["format", "decode"]
+    return app.Fail(415, "These bytes are no image this app can read.")
+  end
+  if code in ["time", "crash", "memory"]
+    return app.Fail(422, "This image can't be read: it takes too long or too much memory.")
+  end
+  result.Err(e)
+end
+
+defn dropping(kind, img, by)
+  (** The operations that delete an image: its version taken away, so that no variant is written after, its state
+      "gone", so that its addresses answer 404 at once, and the job that takes its variants and its bytes away. *)
+  ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash), cepheus.Retract(img.Id, kind.Hash, img.Hash), cepheus.Add(img.Id, kind.State, "gone")]
+  list.Concat(ops, jobs.Later(Drop, {Image: img.Id, Kind: dict.Get("name", kind)}, thing = by))
+end
+
+defn Own(kind, id, r)
+  (** An image of a kind of the tenant of who asks, with its Id: an Ok, or a 404 when there is none, it is another
+      tenant's, or it was deleted. *)
+  img = app.Own(kind, id, r)?
+  if not value.IsText(dict.Get("Hash", img))
+    return app.Missing()
+  end
+  result.Ok(img)
+end
+
+defn Store(kind, file, r, fields = {}, ops = [], replaces = missing)
+  (** Keeps an uploaded image (file as an endpoint of ImageUpload gives it to its handler) as a thing of a kind of Kind, in the
+      tenant of who asks, and asks for its variants, in one group: an Ok of its id. Its format is read from its bytes,
+      never from its name or the type its client sent; its size from its header, before a pixel is decoded, against
+      ImagePixels: a 415 for bytes of no image the app reads (an SVG unless ImageSvg is "raster"), a 413 past the
+      pixels or frames allowed, a 422 for one that can't be read in ImageSeconds. fields are more fields of the kind,
+      ops more operations of the group (the link of a profile to cepheus.New(1), the new image); replaces, the id of
+      an image of the tenant that this one replaces: deleted in the same group, its variants after. *)
+  s = r.Settings
+  g = app.Gather(file, r)?
+  bytes = g.Bytes
+  format = image.Type(bytes)
+  if value.IsMissing(format)
+    return app.Fail(415, "These bytes are no image of a format this app reads: JPEG, PNG, WebP, AVIF, HEIC, JPEG XL, GIF or TIFF.")
+  end
+  if format == "svg" and s.ImageSvg != "raster"
+    return app.Fail(415, "This app takes no SVG drawing as an image.")
+  end
+  animated = s.ImageAnimated == "keep" and format in ["gif", "webp"]
+  info = image.Read(bytes, animated = animated, pixels = s.ImagePixels, seconds = s.ImageSeconds) then result.AndThen(image.Info)
+  if result.IsErr(info)
+    return refused(info.Error)
+  end
+  i = info.Value
+  gone = []
+  if value.IsSome(replaces)
+    old = Own(kind, replaces, r)?
+    gone = dropping(kind, old, 1000001)
+  end
+  more = {Width: i.Width, Height: i.Height, Format: format, Frames: if animated i.Frames else 1 end, Alpha: i.Alpha,
+    Hash: encode.Hex(crypto.Blake2b(bytes, r.Keys)), State: "waiting"}
+  later = jobs.Later(Make, {Image: cepheus.New(1), Kind: dict.Get("name", kind)})
+  app.Store(kind, dict.Put("Type", image.Mime(format), g.File), r, fields = dict.Merge(fields, more), ops = list.Concat(list.Concat(later, gone), ops))
+end
+
+defn Delete(kind, id, r, ops = [])
+  (** Deletes an image of the tenant of who asks, with ops in the same group (the link of a profile taken away): its
+      addresses answer 404 at once, and a job takes its variants and its bytes away. An Ok, or a 404. *)
+  img = Own(kind, id, r)?
+  cepheus.Write(list.Concat(dropping(kind, img, 1000000), ops), r.Db, by = r.User.Id, why = r.Why)?
+  result.Ok(missing)
+end
+
+(* The jobs: the variants made, an image deleted. *)
+
+defn asJob(env, tenant, why)
+  (** What the files API needs of a request, for a job or a variant made on demand: the app's own database (never a
+      fork of a GET), the image's tenant, why. *)
+  {Env: env, Db: env.Db, User: {Id: 0, Tenant: tenant}, Why: why, Settings: env.Settings, Now: env.Now(), Keys: env.Keys, Headers: []}
+end
+
+defn findVariant(key, db)
+  (** The variant of a key, with its Id, or missing. *)
+  rows = cepheus.Find(1, v -> {Where: [[v, Variant.Key, key]], Give: {Id: v}}, db)?
+  if value.Len(rows) == 0
+    return result.Ok(missing)
+  end
+  v = cepheus.Get(Variant, rows[1].Id, db)?
+  result.Ok(if value.IsMissing(v) missing else dict.Put("Id", rows[1].Id, v) end)
+end
+
+defn quality(format, s)
+  (** The quality a format is written at. *)
+  if format == "jpeg"
+    s.ImageJpegQuality
+  else if format == "webp"
+    s.ImageWebpQuality
+  else if format == "avif"
+    s.ImageAvifQuality
+  else
+    missing
+  end
+end
+
+defn encoded(format, img, s)
+  (** An Ok of the bytes of a variant: no metadata at all (the pixels are sRGB already, the colour profile goes too),
+      a JPEG progressive. *)
+  image.Encode(format, img, quality = quality(format, s), effort = if s.ImageEffort == 0 missing else s.ImageEffort end,
+    progressive = format == "jpeg", keep = [])
+end
+
+defn variant(kind, img, spec, made, r)
+  (** The variant of an image at spec: an Ok of its id, found by its key, or made (made(), an Ok of the image to
+      encode) and kept as a file of Variant, in the group that expects the image's version: a variant is never written
+      for an image deleted meanwhile. Two that make it at once keep one. *)
+  key = keyOf(img, spec)
+  found = findVariant(key, r.Db)?
+  if value.IsSome(found)
+    return result.Ok(found.Id)
+  end
+  one = made()?
+  i = image.Info(one)?
+  bytes = encoded(spec.Format, one, r.Settings)?
+  stem = text.Split(".", img.Name)[1]
+  file = app.FileOf(bytes, name = "$stem-$(SpecText(dict.Put("Expires", missing, spec)))", type = image.Mime(spec.Format))
+  got = app.Store(Variant, file, r, owner = img.Owner, fields = {Image: img.Id, Key: key, Width: i.Width, Height: i.Height, Format: spec.Format},
+    ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash)])
+  if result.IsErr(got) and value.IsDict(got.Error) and dict.Get("Code", got.Error) == "unique"
+    again = findVariant(key, r.Db)?
+    return if value.IsSome(again) result.Ok(again.Id) else got end
+  end
+  got
+end
+
+defn components(img)
+  (** The components of a BlurHash for an image's proportions: 4 along its longer side. *)
+  if img.Width >= img.Height
+    [4, list.Max([1, list.Min([9, math.Div(4 * img.Height + math.Div(img.Width, 2), img.Width)])])]
+  else
+    [list.Max([1, list.Min([9, math.Div(4 * img.Width + math.Div(img.Height, 2), img.Height)])]), 4]
+  end
+end
+
+defn placeholders(base, img, s)
+  (** An Ok of the placeholders ImagePlaceholder asks: {BlurHash, Lqip}, Lqip the image 16 pixels on its longer side as
+      a WebP in a data: address. *)
+  p = s.ImagePlaceholder
+  c = components(img)
+  hash = if p in ["blurhash", "both"] image.BlurHash(base, x = c[1], y = c[2])? else missing end
+  lqip = missing
+  if p in ["lqip", "both"]
+    tiny = image.Encode("webp", image.Resize(base, width = 16, height = 16), quality = 40, keep = [])?
+    lqip = "data:image/webp;base64,$(encode.Base64(tiny))"
+  end
+  result.Ok({BlurHash: hash, Lqip: lqip})
+end
+
+defn failed(kind, img, message, env)
+  (** An image that no variant can be made of: its state "failed" (the admin makes them again from its page), and the
+      job given up. *)
+  _ = cepheus.Write([cepheus.Expect(img.Id, kind.State, "waiting"), cepheus.Add(img.Id, kind.State, "failed")], env.Db, why = dict.GetOr("Why", "images", env))
+  jobs.Stop(message)
+end
+
+(** The job that makes the variants of an image: each width of shownWidths in each format of shownFormats, then its
+    placeholder, then its state "ready". The image is decoded once: its pixels at the largest width, upright and in
+    sRGB, from which every variant is made; an animation kept is made from its frames. Run twice, it makes only what
+    is missing: each variant is found by its key first. *)
+Make = jobs.Kind("centauri.images", check.Record({Image: check.Id(), Kind: check.Text(1, 100)}), (job, env) -> made(job, env), lease = 120, most = 900)
+
+(** The job that takes away the variants and the bytes of an image deleted. *)
+Drop = jobs.Kind("centauri.images.drop", check.Record({Image: check.Id(), Kind: check.Text(1, 100)}), (job, env) -> dropped(job, env))
+
+defn made(job, env)
+  (** The run of Make. *)
+  kind = kindNamed(job.Kind, env)
+  if value.IsMissing(kind)
+    return jobs.Stop("This app has no kind of images $(job.Kind).")
+  end
+  img = cepheus.Get(kind, job.Image, env.Db)?
+  if value.IsMissing(img) or not value.IsText(dict.Get("Hash", img)) or img.State != "waiting"
+    return result.Ok(missing)   (* deleted, or made already *)
+  end
+  img.Id = job.Image
+  s = env.Settings
+  why = dict.GetOr("Why", "images", env)
+  r = asJob(env, tenantOf(img), why)
+  bytes = app.Contents(img, r)?
+  src = image.Read(bytes, animated = kept(img, s), pixels = s.ImagePixels, seconds = s.ImageSeconds)
+  if result.IsErr(src)
+    return failed(kind, img, "Its bytes are no image std/image reads.", env)
+  end
+  ws = shownWidths(img, s)
+  fs = shownFormats(img, s)
+  base = src.Value
+  if not kept(img, s)
+    px = image.Pixels(image.Srgb(image.Resize(base, width = ws[value.Len(ws)])))
+    if result.IsErr(px)
+      code = dict.Get("Code", px.Error)
+      last = dict.GetOr("Try", 1, dict.GetOr("Job", {}, env)) >= Make.Tries
+      return if code in ["format", "decode", "pixels", "frames"] or last failed(kind, img, "It can't be decoded: $(dict.GetOr("Message", code, px.Error))", env) else px end
+    end
+    base = image.FromPixels(px.Value)
+  end
+  for w in ws
+    one = if w == ws[value.Len(ws)] base else image.Resize(base, width = w) end
+    for f in fs
+      variant(kind, img, {Width: w, Height: 0, Fit: "inside", Format: f, Expires: missing}, () -> result.Ok(one), r)?
+    end
+  end
+  marks = placeholders(base, img, s)?
+  ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash), cepheus.Expect(img.Id, kind.State, "waiting"), cepheus.Add(img.Id, kind.State, "ready")]
+  ops = list.Concat(ops, app.Facts(kind, img.Id, marks))
+  done = cepheus.Write(ops, env.Db, why = why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) == "conflict"
+    return result.Ok(missing)   (* deleted meanwhile: its own job takes the variants away *)
+  end
+  done
+end
+
+defn dropped(job, env)
+  (** The run of Drop: the variants of an image deleted, then its bytes and its thing. *)
+  kind = kindNamed(job.Kind, env)
+  if value.IsMissing(kind)
+    return jobs.Stop("This app has no kind of images $(job.Kind).")
+  end
+  img = cepheus.Get(kind, job.Image, env.Db)?
+  if value.IsSome(img) and img.State != "gone"
+    return jobs.Stop("Image $(job.Image) was not deleted.")
+  end
+  r = asJob(env, if value.IsMissing(img) 0 else tenantOf(img) end, dict.GetOr("Why", "images", env))
+  while true
+    rows = cepheus.Find(1, v -> {Where: [[v, Variant.Image, job.Image]], Give: {Id: v}, Limit: 100}, env.Db)?
+    if value.Len(rows) == 0
+      break
+    end
+    for row in rows
+      app.Remove(Variant, row.Id, r)?
+    end
+  end
+  if value.IsSome(img)
+    app.Remove(kind, job.Image, r, ops = [cepheus.Expect(job.Image, kind.State, "gone")])?
+  end
+  result.Ok(missing)
+end
+
+(* Serving the variants *)
+
+defn imageOf(id, db, env)
+  (** The image of an id among the kinds of images of the app: an Ok of {Kind, Image}, or of missing (none, or
+      deleted). *)
+  for k in imageKinds(env)
+    t = cepheus.Get(k, id, db)?
+    if value.IsSome(t) and value.IsText(dict.Get("Hash", t))
+      t.Id = id
+      return result.Ok({Kind: k, Image: t})
+    end
+  end
+  result.Ok(missing)
+end
+
+defn allowed(img, spec, s)
+  (** May this variant be made: one of the image's own (a width of shownWidths, a format of shownFormats, inside,
+      never expiring) always; another only with ImageResize "signed", sides within ImageMaxSide, a format of
+      ImageFormats or of the image's own, and a size of ImageSizes when it names some. *)
+  if spec.Height == 0 and spec.Fit == "inside" and value.IsMissing(spec.Expires) and spec.Width in shownWidths(img, s) and spec.Format in shownFormats(img, s)
+    return true
+  end
+  if s.ImageResize != "signed" or spec.Width > s.ImageMaxSide or spec.Height > s.ImageMaxSide
+    return false
+  end
+  fs = Formats(s.ImageFormats)
+  if not (spec.Format in list.Concat(if result.IsOk(fs) fs.Value else [] end, shownFormats(img, s)))
+    return false
+  end
+  sizes = Sizes(s.ImageSizes)
+  sizes = if result.IsOk(sizes) sizes.Value else [] end
+  value.Len(sizes) == 0 or list.Any([z.Width == spec.Width and z.Height == spec.Height for z in sizes])
+end
+
+defn headersOf(type, s)
+  (** The headers of a variant: its type, as stored; cached a year and never asked again (immutable: a new version of
+      the image has new addresses), by every cache when ImageAccess is "public", by the browser alone when "tenant";
+      never sniffed; no script if it is opened as a page; readable by other sites when public (a CDN, a mail). *)
+  public = s.ImageAccess == "public"
+  [{Name: "content-type", Value: type}, {Name: "cache-control", Value: if public "public, max-age=31536000, immutable" else "private, max-age=31536000, immutable" end},
+    {Name: "x-content-type-options", Value: "nosniff"}, {Name: "content-security-policy", Value: "default-src 'none'; sandbox"},
+    {Name: "cross-origin-resource-policy", Value: if public "cross-origin" else "same-origin" end}, {Name: "accept-ranges", Value: "bytes"}]
+end
+
+defn served(r)
+  (** GET /_images/:sig/:id/:spec: a variant, at an address the server signed. 404 for an address of no variant, a
+      signature that isn't the one of this image, tenant, version and variant (compared in a constant time), an
+      address expired, an image deleted, another tenant's when ImageAccess is "tenant", or a size not allowed; 503
+      when ImagesAtOnce are being made. A variant not made yet is made, kept, then sent. *)
+  s = r.Settings
+  env = r.Env
+  spec = Spec(r.Params.spec)
+  id = app.IdOf(r.Params.id)
+  sig = r.Params.sig
+  if value.IsMissing(spec) or value.IsMissing(id) or "$id" != r.Params.id or not value.IsText(sig) or text.ByteLength(sig) != 32
+    return app.Missing()
+  end
+  if value.IsSome(spec.Expires) and spec.Expires < env.Now()
+    return app.Missing()
+  end
+  found = imageOf(id, r.Db, env)?
+  if value.IsMissing(found)
+    return app.Missing()
+  end
+  img = found.Image
+  if not crypto.IsSame(sig, Sign(tenantOf(img), id, img.Hash, r.Params.spec, env), env.Keys)
+    return app.Missing()
+  end
+  if s.ImageAccess == "tenant" and (value.IsMissing(r.User) or not value.Equal(dict.Get("Tenant", r.User), dict.Get("Tenant", img)))
+    return app.Missing()
+  end
+  v = findVariant(keyOf(img, spec), r.Db)?
+  if value.IsSome(v)
+    return app.Sent(v, v.Id, r, headersOf(v.Type, s), fresh = true)
+  end
+  if not allowed(img, spec, s)
+    return app.Missing()
+  end
+  if not app.Take("image", s.ImagesAtOnce, env.State)
+    return app.Fail(503, "Too many images are being made at once: ask again in a moment.")
+  end
+  rr = asJob(env, tenantOf(img), r.Why)
+  made = variant(found.Kind, img, spec, () -> resized(img, spec, rr, s), rr)
+  app.Give("image", env.State)
+  if result.IsErr(made)
+    return if value.IsDict(made.Error) and dict.Get("Code", made.Error) == "conflict" app.Missing() else refused(made.Error) end
+  end
+  v = cepheus.Get(Variant, made.Value, env.Db)?
+  app.Sent(v, made.Value, dict.Put("Db", env.Db, r), headersOf(v.Type, s), fresh = true)
+end
+
+defn resized(img, spec, r, s)
+  (** An Ok of the image of a variant made on demand: the image's bytes read, made the size and fit spec asks (a
+      resize as the first step: the decoder gives a smaller image, shrink-on-load), in sRGB. *)
+  bytes = app.Contents(img, r)?
+  src = image.Read(bytes, animated = kept(img, s), pixels = s.ImagePixels, seconds = s.ImageSeconds)?
+  how = fits[spec.Fit]
+  result.Ok(image.Srgb(image.Resize(src, width = if spec.Width == 0 missing else spec.Width end, height = if spec.Height == 0 missing else spec.Height end,
+    fit = how.Fit, position = how.Position)))
+end
+
+(* The admin *)
+
+defn row(kind, id, img, env)
+  (** An image as the admin sees it. *)
+  n = cepheus.Find(1, v -> {Where: [[v, Variant.Image, id]], Give: {N: cepheus.Count()}}, env.Db)
+  shown = dict.Put("Id", id, img)
+  link = if value.IsText(dict.Get("Hash", img)) and numberIn("Width", img) > 0 Url(shown, env, width = list.Last(shownWidths(shown, env.Settings)), format = "webp") else "" end
+  textIn = name -> if value.IsText(dict.Get(name, img)) img[name] else "" end
+  {Id: id, Kind: dict.Get("name", kind), Tenant: dict.Get("Tenant", img), Name: textIn("Name"), Width: numberIn("Width", img),
+    Height: numberIn("Height", img), Format: textIn("Format"), Size: numberIn("Size", img), State: textIn("State"),
+    Variants: if result.IsOk(n) and value.Len(n.Value) > 0 n.Value[1].N else 0 end, BlurHash: textIn("BlurHash"), Link: link}
+end
+
+defn adminImages(r, q)
+  (** GET /admin/images: the images, the latest first, of a kind and a state when given. *)
+  out = []
+  for k in imageKinds(r.Env)
+    if value.IsMissing(q.Kind) or dict.Get("name", k) == q.Kind
+      rows = cepheus.Find(2, (i, st) -> {Where: if value.IsMissing(q.State) [[i, k.State, st]] else [[i, k.State, st], [i, k.State, q.State]] end,
+        Give: {Id: i}, Sort: [cepheus.Desc(i)], Limit: 200}, r.Db)?
+      for one in rows
+        img = cepheus.Get(k, one.Id, r.Db)?
+        if value.IsSome(img)
+          out = list.Append(row(k, one.Id, img, r.Env), out)
+        end
+      end
+    end
+  end
+  list.Take(200, list.SortBy(x -> -x.Id, out))
+end
+
+defn adminFound(r)
+  (** The image an admin's path names, of any tenant: an Ok of {Kind, Image}, or a 404. *)
+  id = app.IdOf(r.Params.id)
+  if value.IsMissing(id)
+    return app.Missing()
+  end
+  found = imageOf(id, r.Env.Db, r.Env)?
+  if value.IsMissing(found) app.Missing() else result.Ok(found) end
+end
+
+defn adminAgain(r)
+  (** POST /admin/images/:id/again: its variants taken away and made again by a job, its state "waiting" until then. *)
+  f = adminFound(r)?
+  img = f.Image
+  rr = asJob(r.Env, tenantOf(img), r.Why)
+  rows = cepheus.Find(1, v -> {Where: [[v, Variant.Image, img.Id]], Give: {Id: v}}, r.Env.Db)?
+  for one in rows
+    app.Remove(Variant, one.Id, rr)?
+  end
+  cepheus.Write(list.Concat([cepheus.Expect(img.Id, f.Kind.Hash, img.Hash), cepheus.Add(img.Id, f.Kind.State, "waiting")],
+    jobs.Later(Make, {Image: img.Id, Kind: dict.Get("name", f.Kind)})), r.Env.Db, by = r.User.Id, why = r.Why)?
+  _ = app.Note(r.Env, "image-again", "The variants of image $(img.Id) made again.", user = r.User.Id, ip = r.Ip, route = r.Route)
+  result.Ok(missing)
+end
+
+defn adminDelete(r)
+  (** DELETE /admin/images/:id: an image of any tenant deleted, its variants too. *)
+  f = adminFound(r)?
+  cepheus.Write(dropping(f.Kind, f.Image, 1000000), r.Env.Db, by = r.User.Id, why = r.Why)?
+  _ = app.Note(r.Env, "image-deleted", "Image $(f.Image.Id) deleted by a super-admin.", user = r.User.Id, ip = r.Ip, route = r.Route)
+  result.Ok(missing)
+end
+
+defn Module(kinds = [])
+  (** The module of images, with the app's kinds of images (Kind): the kind of their variants, the settings
+      APP_IMAGE_*, the jobs that make the variants and take them away, the address of the variants (ImageFile of
+      package images/endpoints), and the admin's endpoints (AdminImages, AdminImageAgain, AdminImageDelete). The jobs run as every
+      job of the app (jobs.Module, or the one auth brings). *)
+  app.Module("images", kinds = list.Concat([Variant], kinds), settings = Settings, jobs = [Make, Drop], verify = verified,
+    serve = [app.Serve(ie.ImageFile, served), app.Serve(ie.AdminImages, adminImages), app.Serve(ie.AdminImageAgain, adminAgain),
+      app.Serve(ie.AdminImageDelete, adminDelete)])
+end

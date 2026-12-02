@@ -1,0 +1,481 @@
+(** Images: a member's photo uploaded, its variants made by the job, served at signed addresses with the headers of
+    a file that never changes, its placeholder, replaced and deleted, its variants with it. And what an attacker tries:
+    bytes of no image, or of another image than they say (an SVG or a page of HTML named .png), a polyglot (a JPEG
+    followed by a script and a zip, a GIF that is also JavaScript), a decompression bomb, a photo's place left in its
+    variants, a name that climbs out of a folder, an address signed for another size, image, format, fit or tenant,
+    expired, cut or missing, a job run twice, another tenant's photo. In memory (apptest), and over the network for an
+    upload cut and gone on with. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use src/images
+use src/images/endpoints as ie
+use src/jobs
+use std/bug
+use std/check
+use std/crypto
+use std/dict
+use std/encode
+use std/fiber
+use std/http
+use std/image
+use std/json
+use std/list
+use std/net
+use std/result
+use std/sys
+use std/text
+use std/value
+
+(* The app of the tests: each member has a profile, which links his photo. *)
+Photos = images.Kind("photo")
+Profile = app.Kind("profile", {Tenant: cepheus.Link(), User: cepheus.Link(), Key: cepheus.Text(unique = true), Photo: cepheus.Link()})
+SetPhoto = ie.ImageUpload("/me/photo", most = 3000000, out = ie.Picture, role = "member")
+MyPhoto = api.Get("/me/photo", out = ie.Picture, role = "member")
+DropPhoto = api.Delete("/me/photo", role = "member")
+PhotoOf = api.Get("/photos/:id", out = ie.Picture, role = "member")
+Original = api.Get("/photos/:id/original", out = api.File(), role = "member")
+AddPhoto = ie.ImageUpload("/photos", out = ie.Picture, role = "member")
+
+defn profileOf(r)
+  (** The profile of who asks, with its Id, or missing. *)
+  rows = cepheus.Find(1, p -> {Where: [[p, Profile.Key, "$(r.User.Id)"]], Give: {Id: p}}, r.Db)?
+  if value.Len(rows) == 0
+    return result.Ok(missing)
+  end
+  p = cepheus.Get(Profile, rows[1].Id, r.Db)?
+  result.Ok(dict.Put("Id", rows[1].Id, p))
+end
+
+defn setPhoto(r, file)
+  (** PUT of a photo: the new one kept, linked to the profile in the same group, the old one deleted with it. *)
+  p = profileOf(r)?
+  old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
+  ops = if value.IsMissing(p) app.Facts(Profile, cepheus.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: cepheus.New(1)})
+    else [cepheus.Expect(p.Id, Profile.Photo, old), cepheus.Add(p.Id, Profile.Photo, cepheus.New(1))] end
+  id = images.Store(Photos, file, r, ops = ops, replaces = old)?
+  images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
+end
+
+defn myPhoto(r)
+  p = profileOf(r)?
+  if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
+    return app.Missing("You have no photo.")
+  end
+  images.Picture(images.Own(Photos, p.Photo, r)?, r.Env, sizes = "96px")
+end
+
+defn dropPhoto(r)
+  p = profileOf(r)?
+  if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
+    return app.Missing("You have no photo.")
+  end
+  images.Delete(Photos, p.Photo, r, ops = [cepheus.Expect(p.Id, Profile.Photo, p.Photo), cepheus.Retract(p.Id, Profile.Photo, p.Photo)])
+end
+
+Module = app.Module("people", kinds = [Photos, Profile], serve = [app.Serve(SetPhoto, setPhoto), app.Serve(MyPhoto, myPhoto), app.Serve(DropPhoto, dropPhoto),
+  app.Serve(PhotoOf, r -> images.Picture(images.Own(Photos, r.Params.id, r)?, r.Env)), app.Serve(Original, r -> app.Download(Photos, r.Params.id, r)),
+  app.Serve(AddPhoto, (r, file) -> images.Picture(images.Own(Photos, images.Store(Photos, file, r)?, r)?, r.Env))])
+App = app.Of([auth.Module(), images.Module(kinds = [Photos]), Module], name = "photos")
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "another long secret", Name: "Bo"}
+
+(* Files to send: made by std/image, or the bytes of the files of std/image's own threats. *)
+photo = image.Encode("jpeg", image.Compose(image.Text("Ana", font = "sans 120", color = "#ffffff"), image.New(1600, 1200, "#3366cc")), quality = 90)!
+small = image.Encode("png", image.New(500, 400, "#cc6633"))!
+(* A photo of a phone: Exif with its maker and its place (GPS), XMP with the place again, a comment with a script. *)
+phone = encode.Unhex("ffd8ffe000104a46494600010100000100010000ffe100b44578696600004d4d002a000000080004010f0002000000080000003e011000020000000358310000011200030000000100060000882500040000000100000046000000005465737443616d00000400010002000000024e00000000020005000000030000007c00030002000000024500000000040005000000030000009400000000000000300000000100000033000000010000001d00000001000000020000000100000011000000010000002800000001ffe10156687474703a2f2f6e732e61646f62652e636f6d2f7861702f312e302f003c3f787061636b657420626567696e3d22222069643d2257354d304d7043656869487a7265537a4e54637a6b633964223f3e3c783a786d706d65746120786d6c6e733a783d2261646f62653a6e733a6d6574612f223e3c7264663a52444620786d6c6e733a7264663d22687474703a2f2f7777772e77332e6f72672f313939392f30322f32322d7264662d73796e7461782d6e7323223e3c7264663a4465736372697074696f6e20786d6c6e733a657869663d22687474703a2f2f6e732e61646f62652e636f6d2f657869662f312e302f2220657869663a4750534c617469747564653d2234382c35312e34384e2220657869663a4750534c6f6e6769747564653d22322c31372e363745222f3e3c2f7264663a5244463e3c2f783a786d706d6574613e3c3f787061636b657420656e643d2277223f3efffe001b3c7363726970743e616c6572742831293c2f7363726970743effdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb00430103040405040509050509140d0b0d1414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414ffc00011080030004003012200021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9faffda000c03010002110311003f00fcf7b4d13a7cb5b569a274f96ba5b4d13fd9ad9b4d13a7cb5fbe56c7f99e0e5b99eda9cd5a689d3e5ad9b4d13a7cb5d35a689d3e5ad9b4d13a7cb5e156c7f99fab65b99eda9cd5a689d3e5adab4d13a7cb5d2da689d3e5ad9b4d13fd9af0ab63fccfd572dccf6d4e6ad344ff0066b6ad344e9f2d74b69a274f96b66d344ff66bc3ad8ff33f55cb733db53c2ed344e9f2d6d5a689fecd74b69a27fb35b569a274f96bbeb63fccff0029b2dccf6d4e66d344e9f2d6d5a689d3e5ae96d344e9f2d6d5a689d3e5af0ab63fccfd572dccf6d4e66d344e9f2d6d5a689d3e5ae96d344e9f2d6d5a689d3e5af0eb63fccfd5b2dccf6d4e6ad344ff0066b66d344e9f2d74b69a274f96b6ad344ff66bc2ad8ff33f55cb733db53c2ed344e9f2d6cda689fecd74b69a27fb35b569a274f96bd0ad8ff33fca6cb733db539ab4d13a7cb5b369a274f96ba5b4d13a7cb5b569a274f96bc2ad8ff33f55cb733db539ab4d13a7cb5b369a274f96ba5b4d13a7cb5b569a274f96bc2ad8ff0033f55cb733db539ab4d13a7cb5b369a274f96ba5b4d13a7cb5b569a27fb35e156c7f99fab65b99eda9ffd9")!
+(* A PNG of 69 bytes that says it holds 100,000 x 100,000 pixels: 30 GB once decoded. *)
+bomb = encode.Unhex("89504e470d0a1a0a0000000d49484452000186a0000186a008000000008d3954140000000c49444154789c6360a00c000000400001b7347cef0000000049454e44ae426082")!
+(* A GIF of one pixel that is also a script: ;alert(document.domain);// after its end. *)
+gifScript = encode.Unhex("474946383761010001008000000000000000002c000000000100010000080400010404003b0a3b616c65727428646f63756d656e742e646f6d61696e293b2f2f")!
+svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><script>alert(1)</script><rect width=\"64\" height=\"64\" fill=\"#0a0\"/></svg>"
+
+defn up(c, body, type = "image/jpeg", name = "me.jpg")
+  (** An upload of a photo as a page sends it, and its answer. *)
+  apptest.Answer(c.Raw("POST", "/me/photo?name=$name", body = body, headers = [{Name: "content-type", Value: type}]))
+end
+
+added(c, body, type = "image/jpeg") = apptest.Answer(c.Raw("POST", "/photos?name=one", body = body, headers = [{Name: "content-type", Value: type}]))   (* A photo of an album. *)
+
+got(t, url, headers = []) = t.Anyone().Raw("GET", url, headers = headers)   (* A variant as a browser asks it, signed in or not. *)
+
+header(name, out) = http.HeaderValue(name, out.Headers)
+
+defn urls(p)
+  (** Every address of a picture: its srcset of each format. *)
+  sets = list.Append(p.Srcset, [s.Srcset for s in p.Sources])
+  list.Flatten([[text.Split(" ", text.Trim(one))[1] for one in text.Split(",", s)] for s in sets])
+end
+
+imageOf(t, id) = dict.Put("Id", id, cepheus.Get(Photos, id, t.Db)!)   (* An image as images.Own gives it. *)
+
+variantsOf(t, id) = cepheus.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!   (* The variants of an image. *)
+
+defn isMadeByTheJobAndServed()
+  (** A photo of 1600 x 1200: its 4 widths in AVIF, WebP and JPEG made by the job, then each served with its type, read
+      from the bytes, and its size. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  bug.Assert(p.State == "waiting" and p.Width == 1600 and p.Height == 1200 and value.Len(p.Sources) == 2, "waiting for its variants: $p")
+  bug.Assert(t.RunJobs()? >= 1, "the job ran")
+  q = a.Call(MyPhoto)?
+  bug.Assert(q.State == "ready" and value.IsText(q.BlurHash) and value.IsMissing(dict.Get("Lqip", q)), "ready, its BlurHash: $q")
+  bug.Assert(text.Contains(" 160w", q.Srcset) and text.Contains(" 1280w", q.Srcset) and q.Sources[1].Type == "image/avif" and q.Sources[2].Type == "image/webp", "srcset: $(q.Srcset)")
+  all = urls(q)
+  bug.Assert(value.Len(all) == 12 and value.Len(variantsOf(t, q.Id)) == 12, "12 variants: $(value.Len(all))")
+  for u in all
+    out = got(t, u)
+    body = apptest.Drained(out)
+    format = text.Split(".", u)[value.Len(text.Split(".", u))]
+    bug.Assert(out.Status == 200 and image.Type(body) == format and header("content-type", out) == image.Mime(format), "$u: $(out.Status) $(header("content-type", out))")
+  end
+  w160 = image.Info(image.Read(apptest.Drained(got(t, all[1])))!)!
+  w160.Width == 160 and w160.Height == 120
+end
+
+defn isNeverEnlarged()
+  (** An image of 500 pixels: variants of 160, 320 and its own 500, none larger. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  up(a, small, type = "image/png", name = "me.png")?
+  t.RunJobs()?
+  q = a.Call(MyPhoto)?
+  bug.Assert(text.Contains(" 500w", q.Srcset) and not text.Contains(" 640w", q.Srcset), "up to 500: $(q.Srcset)")
+  largest = [u for u in urls(q) if text.Contains("/500x0-inside.webp", u)][1]
+  image.Info(image.Read(apptest.Drained(got(t, largest)))!)!.Width == 500
+end
+
+defn isPhonePlaceLeftOut()
+  (** A photo from a phone, with its place in Exif and in XMP and its maker: no variant keeps any of it, and each is
+      upright. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  m = image.Metadata(image.Read(phone)!)!
+  bug.Assert(value.IsSome(m.Gps) and value.IsText(m.Xmp), "the phone's photo has a place: $(m.Gps)")
+  up(a, phone)?
+  t.RunJobs()?
+  q = a.Call(MyPhoto)?
+  for u in urls(q)
+    body = apptest.Drained(got(t, u))
+    v = image.Metadata(image.Read(body)!)!
+    exif = if value.IsDict(v.Exif) dict.Keys(v.Exif) else [] end
+    bug.Assert(value.IsMissing(v.Gps) and value.IsMissing(v.Xmp) and not ("Make" in exif) and not ("Model" in exif) and not list.Any([text.StartsWith("GPS", k) for k in exif]) and
+      not text.Contains("script", body), "$u keeps $(v)")
+  end
+  true
+end
+
+defn isTypeReadFromTheBytes()
+  (** The type a client says is no proof: a page of HTML or an SVG sent as a PNG are refused; an SVG sent as one is
+      refused too, unless ImageSvg is "raster", and then only drawn as a raster; a JPEG sent as bytes of no type is a
+      JPEG. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  html = up(a, "<html><script>alert(document.cookie)</script></html>", type = "image/png", name = "me.png")
+  asPng = up(a, svg, type = "image/png", name = "me.png")
+  asSvg = up(a, svg, type = "image/svg+xml", name = "me.svg")
+  asBytes = up(a, svg, type = "application/octet-stream", name = "me.png")
+  page = up(a, "<html><body>hi</body></html>", type = "application/octet-stream")
+  bug.Assert(html.Error.Status == 415 and asPng.Error.Status == 415 and asSvg.Error.Status == 415 and asBytes.Error.Status == 415 and page.Error.Status == 415,
+    "refused: $(html) $(asPng) $(asSvg) $(asBytes) $(page)")
+  jpeg = up(a, photo, type = "application/octet-stream", name = "me.png")?
+  f = cepheus.Get(Photos, jpeg.Id, t.Db)?
+  bug.Assert(f.Type == "image/jpeg" and f.Format == "jpeg", "a JPEG: $(f.Type)")
+  r = apptest.Start(App, settings = {ImageSvg: "raster"})?
+  c = r.SignUp(ana)?
+  drawn = up(c, svg, type = "image/svg+xml", name = "me.svg")?
+  r.RunJobs()?
+  q = c.Call(MyPhoto)?
+  for u in urls(q)
+    body = apptest.Drained(got(r, u))
+    bug.Assert(image.Type(body) != "svg" and not text.Contains("script", body), "a raster: $u")
+  end
+  drawn.Width == 64
+end
+
+defn isPolyglotDefused()
+  (** A JPEG followed by a script and a zip, a GIF that is also a script: kept as they came, private (an attachment,
+      sandboxed, for its tenant only), and nothing after the image reaches a variant. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  zip = text.FromBytes([80, 75, 3, 4, 20, 0, 0, 0, 8, 0])
+  mixed = "$photo<html><script>alert(document.cookie)</script></html>$(zip)evil.sh"
+  p = up(a, mixed)?
+  t.RunJobs()?
+  for u in urls(a.Call(MyPhoto)?)
+    body = apptest.Drained(got(t, u))
+    bug.Assert(not text.Contains("<script>", body) and not text.Contains(zip, body), "$u carries the polyglot")
+  end
+  original = a.Raw("GET", "/photos/$(p.Id)/original")
+  bug.Assert(original.Status == 200 and text.StartsWith("attachment", header("content-disposition", original)) and
+    text.StartsWith("sandbox", header("content-security-policy", original)) and header("cache-control", original) == "private, no-store", "the original, private")
+  bug.Assert(t.Anyone().Raw("GET", "/photos/$(p.Id)/original").Status == 401, "never public")
+  g = up(a, gifScript, type = "image/gif", name = "me.gif")?
+  t.RunJobs()?
+  for u in urls(a.Call(MyPhoto)?)
+    bug.Assert(not text.Contains("alert", apptest.Drained(got(t, u))), "$u carries the script")
+  end
+  g.Width == 1
+end
+
+defn isBombRefusedBeforeDecoding()
+  (** A PNG of 69 bytes that says it holds 100,000 x 100,000 pixels is a 413 from its header, before a pixel is
+      decoded, and leaves nothing; a photo past ImagePixels too. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = up(a, bomb, type = "image/png", name = "bomb.png")
+  bug.Assert(b.Error.Status == 413, "a bomb: $b")
+  left = cepheus.Find(2, (f, n) -> {Where: [[f, Photos.Name, n]], Give: {N: n}}, t.Db)?
+  parts = cepheus.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
+  bug.Assert(value.Len(left) == 0 and value.Len(parts) == 0, "nothing kept: $(value.Len(left)) $(value.Len(parts))")
+  r = apptest.Start(App, settings = {ImagePixels: 1000000})?
+  c = r.SignUp(ana)?
+  up(c, photo).Error.Status == 413
+end
+
+defn isNameKeptHarmless()
+  (** A name that climbs out of a folder is kept as its last part: no path is ever made of it (the bytes are in the
+      database), and the variants are named after it. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  p = up(a, photo, name = "..%2F..%2Fetc%2Fpasswd.jpg")?
+  t.RunJobs()?
+  f = cepheus.Get(Photos, p.Id, t.Db)?
+  v = cepheus.Get(images.Variant, variantsOf(t, p.Id)[1].Id, t.Db)?
+  f.Name == "passwd.jpg" and text.StartsWith("passwd-", v.Name) and not text.Contains("/", v.Name)
+end
+
+defn swap(url, part, by)
+  (** An address with one of its parts, counted from the end (1 the last), changed. *)
+  parts = text.Split("/", url)
+  parts[value.Len(parts) + 1 - part] = by
+  text.Join("/", parts)
+end
+
+defn isSignedAddressTamperProof()
+  (** Every part of an address is signed: a width, an image, a format or a fit changed, a signature taken to another
+      image or another tenant's, an address expired, a signature cut or missing, a part written another way: 404. A
+      size the app never gave is made once at the first request of its signed address, then kept; one past
+      ImageMaxSide is never made. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  p = up(a, photo)?
+  other = added(a, small, type = "image/png")?
+  theirs = up(b, photo)?
+  t.RunJobs()?
+  u = [x for x in urls(p) if text.Contains("/640x0-inside.webp", x)][1]
+  sig = text.Split("/", u)[3]
+  bug.Assert(got(t, u).Status == 200, "the address given")
+  img = imageOf(t, p.Id)
+  square = images.Url(img, t.Env, width = 200, height = 200, fit = "cover", format = "avif")
+  soon = images.Url(img, t.Env, width = 100, format = "webp", expires = apptest.Epoch + 60)
+  bad = [swap(u, 1, "320x0-inside.webp"), swap(u, 1, "640x0-inside.jpeg"), swap(u, 2, "$(other.Id)"), swap(u, 2, "$(theirs.Id)"),
+    swap(square, 1, "200x200-attention.avif"), swap(square, 1, "200x200-fill.avif"), swap(u, 3, text.ByteSlice(1, 31, sig)), swap(u, 3, ""),
+    swap(u, 3, text.Repeat(32, "0")), swap(u, 1, "0640x0-inside.webp"), "/_images/$(p.Id)/640x0-inside.webp", swap(u, 2, "0$(p.Id)")]
+  for x in bad
+    bug.Assert(got(t, x).Status == 404, "tampered, yet served: $x")
+  end
+  before = value.Len(variantsOf(t, p.Id))
+  first = got(t, square)
+  bug.Assert(first.Status == 200 and image.Type(apptest.Drained(first)) == "avif" and value.Len(variantsOf(t, p.Id)) == before + 1, "made on demand: $(first.Status)")
+  bug.Assert(got(t, square).Status == 200 and value.Len(variantsOf(t, p.Id)) == before + 1, "kept, not made again")
+  sq = image.Info(image.Read(apptest.Drained(got(t, square)))!)!
+  bug.Assert(sq.Width == 200 and sq.Height == 200, "200 x 200")
+  bug.Assert(got(t, soon).Status == 200, "before it expires")
+  t.Advance(120)
+  bug.Assert(got(t, soon).Status == 404, "expired")
+  huge = images.Url(img, t.Env, width = 5000, height = 5000, fit = "fill", format = "webp")
+  got(t, huge).Status == 404 and value.Len(variantsOf(t, p.Id)) == before + 2   (* the square, and the one that expired *)
+end
+
+defn isOnDemandBounded()
+  (** ImageSizes names the sizes an address may ask; ImageResize "off" serves only the widths of the app. *)
+  t = apptest.Start(App, settings = {ImageSizes: "200x200, 64x64"})?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  img = imageOf(t, p.Id)
+  listed = got(t, images.Url(img, t.Env, width = 64, height = 64, fit = "attention", format = "webp"))
+  unlisted = got(t, images.Url(img, t.Env, width = 300, height = 300, fit = "attention", format = "webp"))
+  bug.Assert(listed.Status == 200 and unlisted.Status == 404, "only the sizes named: $(listed.Status) $(unlisted.Status)")
+  r = apptest.Start(App, settings = {ImageResize: "off"})?
+  c = r.SignUp(ana)?
+  q = up(c, photo)?
+  mine = imageOf(r, q.Id)
+  got(r, images.Url(mine, r.Env, width = 64, height = 64, fit = "cover", format = "webp")).Status == 404 and got(r, q.Src).Status == 200
+end
+
+defn isCachedForAYear()
+  (** A variant has the headers of a file that never changes: its type, public for a year and immutable, a strong ETag
+      (a 304 when a cache asks again), never sniffed, no script; Range works. With ImageAccess "tenant", only the
+      browser keeps it, and only the tenant reads it. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  t.RunJobs()?
+  out = got(t, p.Src)
+  tag = header("etag", out)
+  bug.Assert(header("cache-control", out) == "public, max-age=31536000, immutable" and value.IsText(tag) and header("x-content-type-options", out) == "nosniff" and
+    text.Contains("sandbox", header("content-security-policy", out)) and header("content-type", out) == "image/jpeg", "headers: $(out.Headers)")
+  again = got(t, p.Src, headers = [{Name: "if-none-match", Value: tag}])
+  bug.Assert(again.Status == 304 and apptest.Drained(again) == "" and header("etag", again) == tag, "a 304: $(again.Status)")
+  part = got(t, p.Src, headers = [{Name: "range", Value: "bytes=0-1"}])
+  bug.Assert(part.Status == 206 and value.Equal(text.Bytes(apptest.Drained(part)), [255, 216]), "a range")
+  r = apptest.Start(App, settings = {ImageAccess: "tenant"})?
+  c = r.SignUp(ana)?
+  d = r.SignUp(bo)?
+  q = up(c, photo)?
+  r.RunJobs()?
+  own = c.Raw("GET", q.Src)
+  own.Status == 200 and header("cache-control", own) == "private, max-age=31536000, immutable" and r.Anyone().Raw("GET", q.Src).Status == 404 and d.Raw("GET", q.Src).Status == 404
+end
+
+defn isJobRunTwiceKeptOnce()
+  (** A job is run at least once: run again, as after a crash before its end, it finds each variant by its key and
+      makes only what is missing. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  t.RunJobs()?
+  bug.Assert(value.Len(variantsOf(t, p.Id)) == 12, "12 variants")
+  one = variantsOf(t, p.Id)[1].Id
+  app.Remove(images.Variant, one, {Env: t.Env, Db: t.Db, User: missing, Why: "test"})!
+  cepheus.Write(list.Concat([cepheus.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
+  t.RunJobs()?
+  bug.Assert(value.Len(variantsOf(t, p.Id)) == 12 and a.Call(MyPhoto)?.State == "ready", "12 again, none twice: $(value.Len(variantsOf(t, p.Id)))")
+  cepheus.Write(list.Concat([cepheus.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
+  t.RunJobs()?
+  value.Len(variantsOf(t, p.Id)) == 12
+end
+
+remake(id) = jobs.Later(images.Make, {Image: id, Kind: "photo"})   (* The facts of one more job of the variants of an image. *)
+
+defn isOtherTenantsPhotoHidden()
+  (** Bo reads none of Ana's photo: neither its picture nor its original, by its id. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  p = up(a, photo)?
+  b.Raw("GET", "/photos/$(p.Id)").Status == 404 and b.Raw("GET", "/photos/$(p.Id)/original").Status == 404 and b.Call(MyPhoto).Error.Status == 404
+end
+
+defn isReplacedThenDeleted()
+  (** A new photo replaces the old one in the group that keeps it: the old one's addresses answer 404 at once, and its
+      variants and bytes go with its job. Deleted, the new one's too. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  first = up(a, photo)?
+  t.RunJobs()?
+  second = up(a, small, type = "image/png", name = "new.png")?
+  bug.Assert(got(t, first.Src).Status == 404 and a.Call(MyPhoto)?.Id == second.Id, "the old one gone at once")
+  t.RunJobs()?
+  bug.Assert(value.Len(variantsOf(t, first.Id)) == 0 and value.IsMissing(cepheus.Get(Photos, first.Id, t.Db)?), "its variants and bytes gone")
+  bug.Assert(got(t, a.Call(MyPhoto)?.Src).Status == 200, "the new one served")
+  a.Call(DropPhoto)?
+  bug.Assert(got(t, second.Src).Status == 404 and a.Call(MyPhoto).Error.Status == 404, "deleted at once")
+  t.RunJobs()?
+  parts = cepheus.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
+  value.Len(variantsOf(t, second.Id)) == 0 and value.IsMissing(cepheus.Get(Photos, second.Id, t.Db)?) and value.Len(parts) == 0
+end
+
+defn isAnimationKept()
+  (** With ImageAnimated "keep", an animated GIF stays one in WebP and GIF; by default its first frame only. *)
+  frames = image.Encode("gif", image.Animate([image.New(300, 200, "#ff0000"), image.New(300, 200, "#0000ff")], delay = 200))!
+  t = apptest.Start(App, settings = {ImageAnimated: "keep"})?
+  a = t.SignUp(ana)?
+  up(a, frames, type = "image/gif", name = "me.gif")?
+  t.RunJobs()?
+  q = a.Call(MyPhoto)?
+  webp = [u for u in urls(q) if text.EndsWith(".webp", u)][1]
+  bug.Assert(value.Len(q.Sources) == 1 and q.Sources[1].Type == "image/webp" and text.EndsWith(".gif", q.Src), "WebP and GIF: $q")
+  bug.Assert(image.Info(image.Read(apptest.Drained(got(t, webp)), animated = true)!)!.Frames == 2, "two frames")
+  r = apptest.Start(App)?
+  c = r.SignUp(ana)?
+  still = up(c, frames, type = "image/gif", name = "me.gif")?
+  r.RunJobs()?
+  value.Len(still.Sources) == 2 and image.Info(image.Read(apptest.Drained(got(r, still.Src)), animated = true)!)!.Frames == 1
+end
+
+defn isPlaceholderAsSet()
+  (** ImagePlaceholder: BlurHash by default; "lqip", the image 16 pixels on its longer side as a WebP in a data:
+      address; "both"; "none". *)
+  t = apptest.Start(App, settings = {ImagePlaceholder: "both"})?
+  a = t.SignUp(ana)?
+  up(a, photo)?
+  t.RunJobs()?
+  q = a.Call(MyPhoto)?
+  bug.Assert(value.IsText(q.BlurHash) and text.StartsWith("data:image/webp;base64,", q.Lqip), "both: $q")
+  tiny = encode.Unbase64(text.ByteSlice(24, text.ByteLength(q.Lqip), q.Lqip))!
+  i = image.Info(image.Read(tiny)!)!
+  bug.Assert(i.Width == 16 and i.Height == 12, "16 x 12: $(i.Width) x $(i.Height)")
+  r = apptest.Start(App, settings = {ImagePlaceholder: "none"})?
+  c = r.SignUp(ana)?
+  up(c, photo)?
+  r.RunJobs()?
+  n = c.Call(MyPhoto)?
+  value.IsMissing(dict.Get("BlurHash", n)) and value.IsMissing(dict.Get("Lqip", n)) and n.State == "ready"
+end
+
+defn isHtmlEscaped()
+  (** The picture element of a picture: its sources, its img with its size, its text escaped. *)
+  p = {Id: 1, Width: 640, Height: 480, Src: "/_images/a/1/640x0-inside.jpeg", Srcset: "/x 160w", Sizes: "50vw", BlurHash: "LEHV6nWB2yk8",
+    Sources: [{Type: "image/avif", Srcset: "/y 160w"}], State: "ready"}
+  h = images.Html(p, "Ana \"<script>\" & co")
+  text.StartsWith("<picture><source type=\"image/avif\" srcset=\"/y 160w\" sizes=\"50vw\"><img src=", h) and text.Contains("alt=\"Ana &quot;&lt;script&gt;&quot; &amp; co\"", h) and
+    text.Contains("width=\"640\" height=\"480\"", h) and text.Contains("data-blurhash=\"LEHV6nWB2yk8\"", h) and text.EndsWith("></picture>", h)
+end
+
+defn isAdminShown()
+  (** The admin sees each image, its variants, its BlurHash and a link to open it; makes its variants again; deletes it. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  t.RunJobs()?
+  s = t.Super()?
+  rows = s.Call(ie.AdminImages)?
+  bug.Assert(value.Len(rows) == 1 and rows[1].Variants == 12 and rows[1].State == "ready" and got(t, rows[1].Link).Status == 200, "the admin's row: $rows")
+  s.Call(ie.AdminImageAgain, {id: p.Id})?
+  bug.Assert(s.Call(ie.AdminImages)?[1].State == "waiting", "waiting again")
+  t.RunJobs()?
+  bug.Assert(value.Len(variantsOf(t, p.Id)) == 12, "made again")
+  s.Call(ie.AdminImageDelete, {id: p.Id})?
+  t.RunJobs()?
+  value.Len(s.Call(ie.AdminImages)?) == 0
+end
+
+defn isUploadCutThenGoneOn()
+  (** Over the network: a photo cut halfway, sent with an Idempotency-Key, keeps its whole parts; HEAD tells where to
+      go on; the rest sent from there makes the whole photo, decoded and kept. *)
+  db = cepheus.Fork(cepheus.Empty, App.Kinds)?
+  s = app.Read(App.Fields, {Profile: "test", Origin: "http://localhost", Pow: "off", UploadPart: 65536}, defaults = App.Defaults)?
+  env = app.Start(App, s, db)?
+  l = net.Listen(0)?
+  port = net.Port(l)
+  fiber.Spawn(() -> http.Serve(app.App(env), listener = l, maxBody = 65536, timeout = 2))
+  hostH = {Name: "host", Value: "localhost:$port"}
+  signed = http.Fetch("http://localhost:$port/auth/signup", method = "POST", body = json.Text(ana), headers = [hostH, {Name: "content-type", Value: "application/json"}])?
+  cookie = text.Split(";", http.HeaderValue("set-cookie", signed.Headers))[1]
+  noise = crypto.Random(180000, crypto.Open()!)
+  big = image.Encode("png", image.FromPixels({Width: 300, Height: 200, Bands: 3, Bytes: noise}))!
+  n = text.ByteLength(big)
+  bug.Assert(n > 140000, "a photo of $n bytes")
+  c = net.Connect("127.0.0.1", port)?
+  net.Write(c, "POST /me/photo?name=me.png HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nContent-Type: image/png\r\nIdempotency-Key: photo-1\r\nContent-Length: $n\r\n\r\n")?
+  net.Write(c, text.ByteSlice(1, 140000, big))?
+  sys.Sleep(3)
+  net.Close(c)
+  head = http.Fetch("http://localhost:$port/me/photo", method = "HEAD", headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "idempotency-key", Value: "photo-1"}])?
+  held = text.Number(http.HeaderValue("upload-offset", head.Headers))
+  bug.Assert(held == 131072, "two parts held: $held")
+  rest = http.Fetch("http://localhost:$port/me/photo?name=me.png", method = "POST", body = text.ByteSlice(held + 1, n, big), headers = [hostH, {Name: "cookie", Value: cookie},
+    {Name: "content-type", Value: "image/png"}, {Name: "idempotency-key", Value: "photo-1"}, {Name: "upload-offset", Value: "$held"}, {Name: "upload-length", Value: "$n"}])?
+  bug.Assert(rest.Status == 201, "kept whole: $(rest.Status) $(rest.Body)")
+  p = json.Parse(rest.Body)!
+  p.Width == 300 and p.Height == 200
+end
+
+isFuzzed() = apptest.Fuzz(App, cases = 2)?

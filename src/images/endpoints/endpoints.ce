@@ -1,0 +1,54 @@
+(* The contracts of images (package images): an upload of a photo, what a page needs to show one (its sources for
+   srcset, its size, its placeholder), the address of its variants, and the admin's view of them. Data only: the
+   pages that read these contracts, compiled to WebAssembly, never load the decoders; and a package of its own, so
+   that an app without images loads none of it. *)
+use src/api
+use std/check
+
+(** The media types an upload of an image may declare: those of the formats std/image reads, and
+    application/octet-stream for a client that doesn't know. The type is never believed: the server reads it from the
+    first bytes (image.Type), and the settings choose the formats an app takes (ImageSvg for SVG). *)
+ImageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/heic", "image/heif", "image/jxl", "image/gif",
+  "image/tiff", "image/svg+xml", "application/octet-stream"]
+
+(** An endpoint that takes an image as its body (a POST, as Upload), of most bytes (20 MiB by default: a photo of a
+    phone is 2 to 8), its name in the query (?name=me.jpg); images.Store keeps it.
+
+      ImageUpload("/me/photo").Most --> 20971520 *)
+ImageUpload(path, most = 20971520, out = missing, role = api.Signed, name = missing, limit = missing, about = missing) = api.Upload(path, ImageTypes, most = most,
+  out = out, role = role, name = name, limit = limit, about = about)
+
+(** A source of a picture: a media type and its srcset, an address and its width for each size made. *)
+PictureSource = check.Record({Type: check.Text(1, 40), Srcset: check.Text(0, 20000)})
+
+(** What a page needs to show an image (images.Picture): its id, its width and height (upright, for the page to keep
+    its place before it loads), the address of its fallback (Src) and the srcset of its fallback format, the sizes it
+    is shown at, the sources of the other formats (AVIF, WebP) for a picture element, its placeholder (BlurHash, a
+    blur of its colours in about 28 characters that a script draws, and Lqip, the image 16 pixels wide as a data:
+    address), and its state ("waiting" while its variants are made, "ready", "failed"). *)
+Picture = check.Record({Id: check.Id(), Width: check.Int(1), Height: check.Int(1), Src: check.Text(1, 2000), Srcset: check.Text(0, 20000),
+  Sizes: check.Text(0, 1000), Sources: check.List(PictureSource, 0, 10), BlurHash: check.Text(0, 100, optional = true),
+  Lqip: check.Text(0, 4000, optional = true), State: check.OneOf(["waiting", "ready", "failed"])})
+
+(** A variant of an image: a size of it in a format, at an address that the server signs (its id, size, fit, format,
+    and the version of its bytes), so that nobody asks a size the app never gave; spec is WxH-fit.format, with -e and
+    an instant (in seconds) before the format for an address that expires: 640x0-inside.webp,
+    200x200-attention-e1798000000.avif. Its answer is cached for a year by every cache (immutable): a new version of
+    the image has new addresses. *)
+ImageFile = api.Get("/_images/:sig/:id/:spec", out = api.File(), role = api.Public, about = "A variant of an image, at a signed address.")
+
+(** An image as the admin sees it: its kind, tenant, name, size and format, its state, the variants made, its
+    BlurHash, and Link, the address of its largest WebP to open it. *)
+ImageRow = check.Record({Id: check.Id(), Kind: check.Text(1, 100), Tenant: check.Id(optional = true), Name: check.Text(0, 300),
+  Width: check.Int(0), Height: check.Int(0), Format: check.Text(0, 10), Size: check.Int(0), State: check.Text(0, 20),
+  Variants: check.Int(0), BlurHash: check.Text(0, 100), Link: check.Text(0, 2000)})
+
+(** The images of the app, the latest first, of a kind or a state when given. *)
+AdminImages = api.Get("/admin/images", query = check.Record({Kind: check.Text(1, 100, optional = true), State: check.Text(1, 20, optional = true)}),
+  out = check.List(ImageRow, 0, 200), role = api.Super, about = "The images and their variants.")
+
+(** An image's variants made again (after a change of ImageWidths or ImageFormats, or a job that died). *)
+AdminImageAgain = api.Post("/admin/images/:id/again", role = api.Super, about = "Makes the variants of an image again.")
+
+(** An image deleted, its variants too. *)
+AdminImageDelete = api.Delete("/admin/images/:id", role = api.Super, about = "Deletes an image and its variants.")

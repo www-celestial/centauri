@@ -21,15 +21,17 @@ use std/result
 use std/text
 use std/value
 
-defn Files(name)
+defn Files(name, more = {})
   (** A kind of files of the app, as scans of invoices: each thing a file, with its tenant, its name, its size, its
       media type (checked by its first bytes), its parts (their ids, in order, and the size of each but the last), its
-      owner (the thing whose key seals its bytes: the tenant, unless the handler says otherwise) and when it came.
-      Erasing the owner's key (cepheus.Erase) makes every file of his unreadable, everywhere.
+      owner (the thing whose key seals its bytes: the tenant, unless the handler says otherwise) and when it came; and
+      the fields of more, a kind's own (an image's width and height). Erasing the owner's key (cepheus.Erase) makes
+      every file of his unreadable, everywhere.
 
-        Files("scan")["name"] --> "scan" *)
-  Kind(name, {Tenant: cepheus.Link(), Name: cepheus.Text(), Size: cepheus.Int(), Type: cepheus.Text(), Parts: cepheus.Text(),
-    PartSize: cepheus.Int(), Owner: cepheus.Link(), Created: cepheus.Date()})
+        Files("scan")["name"] --> "scan"
+        dict.Has("Width", Files("photo", more = {Width: cepheus.Int()})) --> true *)
+  Kind(name, dict.Merge({Tenant: cepheus.Link(), Name: cepheus.Text(), Size: cepheus.Int(), Type: cepheus.Text(), Parts: cepheus.Text(),
+    PartSize: cepheus.Int(), Owner: cepheus.Link(), Created: cepheus.Date()}, more))
 end
 
 (* The first bytes of the types an upload may declare, as their formats define them: a declared type is believed only
@@ -42,6 +44,13 @@ magic = {"application/pdf": ["%PDF-"], "image/png": [text.FromBytes([137, 80, 78
 
 (* The types whose content is text: believed when the first bytes are UTF-8 without a NUL. *)
 textual = ["text/plain", "text/csv", "application/json", "text/markdown"]
+
+(* The images of the web beyond magic's: JPEG XL (a bare codestream, or its container), TIFF (either byte order), and
+   the brands of the first box (ftyp) of an ISO base media file that say AVIF, or HEIC and the other HEIF images. *)
+imageMagic = {"image/jxl": [text.FromBytes([255, 10]), text.FromBytes([0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10])],
+  "image/tiff": [text.FromBytes([73, 73, 42, 0]), text.FromBytes([77, 77, 0, 42])]}
+heifBrands = {"image/avif": ["avif", "avis"], "image/heic": ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"],
+  "image/heif": ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"]}
 
 defn baseType(t)
   (** A media type without its parameters, in small letters: "text/csv; charset=utf-8" is text/csv. *)
@@ -65,11 +74,40 @@ defn Sniffed(declared, first)
   if t == "image/webp"
     return text.ByteLength(first) >= 12 and text.StartsWith("RIFF", first) and text.ByteSlice(9, 12, first) == "WEBP"
   end
-  if t in textual
+  if dict.Has(t, imageMagic)
+    return list.Any([text.StartsWith(m, first) for m in imageMagic[t]])
+  end
+  if dict.Has(t, heifBrands)
+    return list.Any([b in heifBrands[t] for b in Brands(first)])
+  end
+  if t in textual or t == "image/svg+xml"
     cut = text.ByteSlice(1, list.Min([text.ByteLength(first), 4096]), first)
-    return text.IsUtf8(validPrefix(cut)) and not text.Contains(text.FromBytes([0]), cut)
+    plain = text.IsUtf8(validPrefix(cut)) and not text.Contains(text.FromBytes([0]), cut)
+    return plain and (t != "image/svg+xml" or text.Contains("<svg", text.Lower(cut)))
   end
   t == "application/octet-stream"
+end
+
+defn Brands(first)
+  (** The brands of the first box of an ISO base media file (ftyp), as HEIF images (AVIF, HEIC) and MP4 begin: its
+      major brand, then its compatible ones; none for other bytes. What the first bytes of an AVIF or a HEIC say.
+
+        Brands("$(text.FromBytes([0, 0, 0, 24]))ftypavif$(text.FromBytes([0, 0, 0, 0]))avifmif1") --> ["avif", "avif", "mif1"]
+        Brands("%PDF-1.7") --> [] *)
+  n = text.ByteLength(first)
+  if n < 16 or text.ByteSlice(5, 8, first) != "ftyp"
+    return []
+  end
+  b = text.Bytes(text.ByteSlice(1, 4, first))
+  size = ((b[1] * 256 + b[2]) * 256 + b[3]) * 256 + b[4]
+  last = list.Min([size, n, 256])
+  out = [text.ByteSlice(9, 12, first)]
+  k = 17
+  while k + 3 <= last
+    out = list.Append(text.ByteSlice(k, k + 3, first), out)
+    k += 4
+  end
+  out
 end
 
 defn validPrefix(s)
@@ -223,6 +261,43 @@ defn upload(e, req, env)
   result.Ok({Name: name, Type: declared, Size: length, Read: pieces(first, read), Resume: resume})
 end
 
+defn Gather(file, r)
+  (** An upload whole in memory, for a handler that needs it whole before it keeps it (an image's decoder): an Ok of
+      {Bytes, File}, Bytes the whole file, those the server holds from before a cut included (an upload that went on),
+      and File the same upload, to give Store, which reads it again from memory. A 400 for a body cut short; with an
+      Idempotency-Key, its whole parts are kept as Store keeps them, and the 400 says where to go on from. The size is
+      the endpoint's most at most, checked before the body came. *)
+  rest = []
+  while true
+    p = file.Read()
+    if result.IsErr(p) and value.IsSome(dict.Get("Resume", file))
+      (* a cut of an upload that may go on: Store keeps its whole parts and tells the client where to go on from *)
+      return Store(Bytes, dict.Put("Read", pieces(text.Join("", rest), () -> p), file), r)
+    end
+    if result.IsErr(p)
+      return Fail(400, "The file was cut short.")
+    end
+    if p.Value == ""
+      break
+    end
+    rest = list.Append(p.Value, rest)
+  end
+  tail = text.Join("", rest)
+  resume = dict.Get("Resume", file)
+  held = []
+  if value.IsSome(resume) and value.Len(resume.Ids) > 0
+    size = partSizeOf(resume, r)
+    for id in resume.Ids
+      held = list.Append(readPart(id, 0, size, r)?, held)
+    end
+  end
+  bytes = if value.Len(held) == 0 tail else "$(text.Join("", held))$tail" end
+  if text.ByteLength(bytes) != file.Size
+    return Fail(400, "The file was cut short: $(text.ByteLength(bytes)) of its $(file.Size) bytes came.")
+  end
+  result.Ok({Bytes: bytes, File: dict.Put("Read", whole(tail), file)})
+end
+
 defn putPart(bytes, n, owner, r)
   (** A part of a file: an Ok of its id, a file of the vault, or a fact of a fork. *)
   if r.Env.Forked
@@ -231,11 +306,22 @@ defn putPart(bytes, n, owner, r)
   cepheus.Put(Parts, "$n", bytes, r.Db, owner = owner, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
 end
 
-defn Store(kind, file, r, owner = missing, fields = {})
+defn FileOf(bytes, name = "file", type = "application/octet-stream")
+  (** A file of bytes the program holds, as an upload gives it to its handler, {Name, Type, Size, Read}: what Store
+      keeps when the server made the file itself (a picture made smaller, a report). Its name is kept as FileName
+      keeps one.
+
+        FileOf("%PDF-1.7", name = "../a.pdf", type = "application/pdf") then [it.Name, it.Size] --> ["a.pdf", 8] *)
+  {Name: FileName(name), Type: type, Size: text.ByteLength(bytes), Read: whole(bytes)}
+end
+
+defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
   (** Stores an uploaded file, as it comes, by parts of UploadPart bytes, then its thing of a kind of Files, in the
       tenant of who asks, sealed under the key of owner (the tenant unless given), with more fields of the kind if
-      given: an Ok of its id. The file is never whole in memory: one part at most. A file cut short, or a part the
-      database refuses, leaves no file (its parts written are deleted). *)
+      given: an Ok of its id. ops are more operations written in the group that makes the thing (cepheus.New(1)): an
+      Expect that the group is refused without, a link to it, the facts of a job (jobs.Later) that exists if and only
+      if the file does. The file is never whole in memory: one part at most. A file cut short, or a part or a group
+      the database refuses, leaves no file (its parts written are deleted). *)
   resume = dict.Get("Resume", file)
   size = if value.IsSome(resume) and value.Len(resume.Ids) > 0 partSizeOf(resume, r) else r.Settings.UploadPart end
   key = if value.IsMissing(owner) dict.GetOr("Tenant", 0, if value.IsMissing(r.User) {} else r.User end) else owner end
@@ -293,7 +379,7 @@ defn Store(kind, file, r, owner = missing, fields = {})
   end
   data = dict.Merge(fields, {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
     Parts: text.Join(" ", ["$i" for i in ids]), PartSize: size, Owner: key, Created: r.Now})
-  made = cepheus.Write(Facts(kind, cepheus.New(1), data), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
+  made = cepheus.Write(list.Concat(Facts(kind, cepheus.New(1), data), ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
   made = if result.IsOk(made) result.Ok(made.Value.Things[1]) else made end
   if result.IsErr(made)
     dropParts(ids, r)
@@ -413,16 +499,29 @@ defn Download(kind, id, r)
       origin), its type never sniffed by the browser, under a policy that forbids scripts if it is opened anyway. An
       Ok of the answer, or a 404 for another tenant's file. *)
   f = Own(kind, id, r)?
+  Sent(f, id, r, [{Name: "content-type", Value: f.Type}, {Name: "content-disposition", Value: disposition(f.Name)},
+    {Name: "x-content-type-options", Value: "nosniff"}, {Name: "content-security-policy", Value: "sandbox; default-src 'none'"},
+    {Name: "accept-ranges", Value: "bytes"}, {Name: "cache-control", Value: "private, no-store"}])
+end
+
+defn Sent(f, id, r, headers, fresh = false)
+  (** The answer that sends a file, f its fields as cepheus.Get gives them and id its id, with these headers and then
+      its strong ETag, whole or the range its Range header asks (206; If-Range of another version gets the whole file),
+      read part by part as it goes: never whole in memory. With fresh, a request whose If-None-Match names its ETag
+      gets a 304 without a body, as a cache asks again of a file that never changes. It checks no right: the caller
+      read f through Own, or through an address it checked (a signed one). *)
   size = f.Size
   tag = "\"$id.$size.$(math.Div(math.Round(dict.GetOr("Created", 0, f) * 1000), 1))\""
+  if fresh and Matches(http.HeaderValue("if-none-match", r.Headers), tag)
+    kept = [h for h in headers if h.Name in ["cache-control", "vary", "content-location", "expires"]]
+    return result.Ok(Raw({Status: 304, Body: "", Headers: list.Append({Name: "etag", Value: tag}, kept)}))
+  end
+  headers = list.Append({Name: "etag", Value: tag}, headers)
   asked = Range(http.HeaderValue("range", r.Headers), size)
   given = http.HeaderValue("if-range", r.Headers)
   if value.IsSome(asked) and value.IsText(given) and given != tag
     asked = missing   (* a resume of another version of the file: the whole of this one, never a mix (RFC 9110 13.1.5) *)
   end
-  headers = [{Name: "content-type", Value: f.Type}, {Name: "content-disposition", Value: disposition(f.Name)},
-    {Name: "x-content-type-options", Value: "nosniff"}, {Name: "content-security-policy", Value: "sandbox; default-src 'none'"},
-    {Name: "accept-ranges", Value: "bytes"}, {Name: "cache-control", Value: "private, no-store"}, {Name: "etag", Value: tag}]
   if not value.IsMissing(asked) and dict.Has("Unsatisfied", asked)
     return result.Ok(Raw({Status: 416, Body: "", Headers: list.Append({Name: "content-range", Value: "bytes */$size"}, headers)}))
   end
@@ -432,9 +531,61 @@ defn Download(kind, id, r)
   if status == 206
     headers = list.Append({Name: "content-range", Value: "bytes $from-$to/$size"}, headers)
   end
-  ids = [text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", f)) if x != ""]
+  ids = partIds(f)
   part = f.PartSize
   result.Ok(Raw(http.Stream(send -> sending(send, ids, part, from, to, r), status = status, headers = headers)))
+end
+
+defn Matches(header, tag)
+  (** Does an If-None-Match header name this entity tag: "*", or one of its tags, weak or strong (RFC 9110 13.1.2
+      compares them weakly).
+
+        Matches("\"a\", W/\"b\"", "\"b\"") --> true
+        Matches("*", "\"b\"") --> true
+        Matches("\"a\"", "\"b\"") --> false *)
+  if not value.IsText(header)
+    return false
+  end
+  for one in text.Split(",", header)
+    t = text.Trim(one)
+    if t == "*" or t == tag or (text.StartsWith("W/", t) and text.ByteSlice(3, text.ByteLength(t), t) == tag)
+      return true
+    end
+  end
+  false
+end
+
+partIds(f) = [text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", f)) if x != ""]   (* The ids of a file's parts, in order. *)
+
+defn Contents(f, r, most = missing)
+  (** An Ok of the whole bytes of a file, f its fields as cepheus.Get gives them: for a program that needs a file whole,
+      as an image's decoder does; a 413 past most bytes, before a part is read. It checks no right: the caller read f
+      through Own, or a job through the thing that names it. *)
+  if value.IsSome(most) and f.Size > most
+    return Fail(413, "This file is larger than $most bytes.")
+  end
+  ids = partIds(f)
+  part = f.PartSize
+  out = []
+  for k in 1..value.Len(ids)
+    n = list.Min([part, f.Size - (k - 1) * part])
+    out = list.Append(readPart(ids[k], 0, n, r)?, out)
+  end
+  result.Ok(text.Join("", out))
+end
+
+defn Remove(kind, id, r, ops = [])
+  (** Deletes a file of a kind of Files: its thing, with ops in the same group (an Expect, a link taken away, a job),
+      then its parts. An Ok, or the Err of the group, and then nothing is deleted. It checks no right: the caller read
+      the file through Own, or a job through the thing that names it. *)
+  f = cepheus.Get(kind, id, r.Db)?
+  if value.IsMissing(f)
+    return result.Ok(missing)
+  end
+  gone = Gone(kind, id, r.Db)?
+  cepheus.Write(list.Concat(gone, ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
+  dropParts(partIds(f), r)
+  result.Ok(missing)
 end
 
 defn sending(send, ids, part, from, to, r)
