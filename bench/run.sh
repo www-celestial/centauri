@@ -7,6 +7,8 @@
 #   load: http_load, 256 kept connections, 4 threads, 2 s a measure, on /hello, std/http then Centauri, alternated
 #         (the limit of an address raised: the load comes from one);
 #         servers on cores 0,1,4,5, the client on 2,3,6,7.
+#   workers: the same with cesia run --workers 4, std/http and Centauri, and Go's net/http (bench/hello.go) when GO
+#         names its binary (go build -o hello bench/hello.go); the CPU each server took over its measure, in cores.
 set -u
 cd "$(dirname "$0")/.."
 B=${CESIA:-cesia}
@@ -47,6 +49,27 @@ load)
       got=$(taskset -c 2,3,6,7 $L --port $port --connections 256 --threads 4 --seconds 2 --path /hello 2>&1 | tr '\n' ' ')
       rss=$(${RSS:?RSS: a program "rss PID" that prints the RSS of a tree in KB} $([ $port = 18193 ] && echo $p1 || echo $p2))
       note load "\"Server\":\"$name\",\"Round\":$r,\"RssKb\":$rss,\"Out\":\"$(echo "$got" | tr -d '"')\""
+    done
+  done
+  ;;
+workers)
+  ulimit -n 100000
+  (PORT=18195 exec setsid taskset -c 0,1,4,5 $B run --workers 4 --allow native=cepheus,ffi=sodium,env,net=:18195 bench/plain.ce > /dev/null 2>&1) & p1=$!
+  (APP_PORT=18196 APP_LOG_REQUESTS=false APP_LIMIT_IP=1000000 APP_GET_DB=same exec setsid taskset -c 0,1,4,5 $B run --workers 4 --allow native=cepheus,ffi=sodium,env,net=:18196 bench/serve.ce > /dev/null 2>&1) & p2=$!
+  p3=""
+  if [ -n "${GO:-}" ]; then (PORT=18197 exec setsid taskset -c 0,1,4,5 "$GO" > /dev/null 2>&1) & p3=$!; fi
+  trap 'kill -TERM -- -$p1 -$p2 ${p3:+-$p3} 2>/dev/null' EXIT
+  sleep 3
+  ports="18195 18196${p3:+ 18197}"
+  ticks() { local t=0 v; for p in $(pgrep -g "$1") $(for c in $(pgrep -g "$1"); do pgrep -P "$c"; done); do v=$(awk '{print $14 + $15}' /proc/$p/stat 2>/dev/null); t=$((t + ${v:-0})); done; echo $t; }
+  for r in $(seq "$rounds"); do
+    for port in $(if [ $(( r % 2 )) = 0 ]; then echo $ports | tr ' ' '\n' | tac; else echo $ports; fi); do
+      case $port in 18195) name=plain; g=$p1 ;; 18196) name=centauri; g=$p2 ;; *) name=go; g=$p3 ;; esac
+      taskset -c 2,3,6,7 $L --port $port --connections 256 --threads 4 --seconds 1 --path /hello > /dev/null 2>&1
+      a=$(ticks $g); t0=$(date +%s.%N)
+      got=$(taskset -c 2,3,6,7 $L --port $port --connections 256 --threads 4 --seconds 2 --path /hello 2>&1 | tr '\n' ' ')
+      b=$(ticks $g); t1=$(date +%s.%N)
+      note workers "\"Server\":\"$name\",\"Round\":$r,\"Cores\":$(awk -v a=$a -v b=$b -v s=$t0 -v e=$t1 'BEGIN { printf "%.2f", (b - a) / 100 / (e - s) }'),\"Out\":\"$(echo "$got" | tr -d '"')\""
     done
   done
   ;;
