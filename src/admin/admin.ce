@@ -132,54 +132,6 @@ defn quantile(sorted, q)
   if n == 0 0 else sorted[list.Max([1, math.Ceil(q * n)])] end
 end
 
-(* The sketch of the times of a minute's requests, DDSketch (Masson, Rim and Lee, PVLDB 12(12), 2019): a time x, in
-   milliseconds, counts in the bucket k = ceil(log x / log gamma), of the times in (gamma^(k-1), gamma^k], whose value
-   2 gamma^k / (gamma + 1) is within alpha of each of them. A quantile of the minute is then within alpha of the exact
-   one, its rank exact, whatever the number of times, in at most 1,383 buckets: the times are clamped to [0.001, 1e9]. *)
-alpha = 0.01
-gamma = (1 + alpha) / (1 - alpha)
-lnGamma = math.Log(gamma)
-
-defn sketched(sk, ms)
-  (** A sketch with the times ms counted in. Sorted, as a second's are, a run of times of one bucket costs one look up. *)
-  k = 0
-  low = 0
-  top = -1
-  n = 0
-  for x in ms
-    if x > top or x <= low
-      if n > 0
-        sk[k] = dict.GetOr(k, 0, sk) + n
-      end
-      k = math.Ceil(math.Log(if x < 0.001 0.001 else if x > 1e9 1e9 else x end) / lnGamma)
-      low = if k <= (-345) (-1e300) else gamma ^ (k - 1) end
-      top = if k >= 1037 1e300 else gamma ^ k end
-      n = 0
-    end
-    n += 1
-  end
-  if n > 0
-    sk[k] = dict.GetOr(k, 0, sk) + n
-  end
-  sk
-end
-
-defn sketchQuantile(sk, n, q)
-  (** The q-quantile of the n times a sketch counts, at the rank quantile takes, to the microsecond: 0 for none. *)
-  if n == 0
-    return 0
-  end
-  rank = list.Max([1, math.Ceil(q * n)])
-  seen = 0
-  for k in list.Sort(dict.Keys(sk))
-    seen += sk[k]
-    if seen >= rank
-      return math.Round(2 * gamma ^ k / (gamma + 1) * 1000) / 1000
-    end
-  end
-  0
-end
-
 defn jobCounts(env)
   (** The jobs ready, running and dead, when the app runs jobs: each a Count of Cepheus. *)
   out = {Ready: 0, Running: 0, Dead: 0}
@@ -230,7 +182,7 @@ end
 defn folded(m, p, ms)
   (** A minute with a point of its seconds counted in, and the times ms of its requests. *)
   m = summedIn(m, p)
-  m.Sketch = sketched(m.Sketch, ms)
+  m.Sketch = app.Sketched(m.Sketch, ms)
   m.Times += value.Len(ms)
   m
 end
@@ -239,17 +191,9 @@ defn joined(t, minute, p)
   (** Ten minutes with a minute of them counted in, p its point: the sketches of their times merged, the buckets of
       one added to those of the other, so that the quantiles of the ten minutes are those of all their requests. *)
   t = summedIn(t, p)
-  t.Sketch = merged(t.Sketch, minute.Sketch)
+  t.Sketch = app.SketchMerged(t.Sketch, minute.Sketch)
   t.Times += minute.Times
   t
-end
-
-defn merged(sk, other)
-  (** A sketch with the counts of another added, bucket by bucket: DDSketch merges with no loss. *)
-  for k in dict.Keys(other)
-    sk[k] = dict.GetOr(k, 0, sk) + other[k]
-  end
-  sk
 end
 
 defn closed(m, step = 60)
@@ -257,7 +201,7 @@ defn closed(m, step = 60)
       machine, and the quantiles of the times of all its requests. *)
   l = m.Last
   out = {At: m.At, Requests: m.Requests, Errors: m.Errors, Origin: m.Origin, Limit: m.Limit, Signin: m.Signin, Role: m.Role, Failures: l.Failures,
-    P50: sketchQuantile(m.Sketch, m.Times, 0.5), P99: sketchQuantile(m.Sketch, m.Times, 0.99), Ready: l.Ready, Running: l.Running, Dead: l.Dead,
+    P50: app.SketchQuantile(m.Sketch, m.Times, 0.5), P99: app.SketchQuantile(m.Sketch, m.Times, 0.99), Ready: l.Ready, Running: l.Running, Dead: l.Dead,
     Step: step, Screens: l.Screens, SignedIn: m.SignedIn, FailedSignIns: m.FailedSignIns}
   for f in used
     if dict.Has(f, l)

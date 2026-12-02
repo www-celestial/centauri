@@ -339,6 +339,7 @@ defn RunOne(id, kinds, env, beat = true)
   started = sys.Now()
   task = fiber.Spawn(() -> kind.Run(args.Value, jobEnv))
   outcome = missing
+  bugged = missing
   while value.IsMissing(outcome)
     w = fiber.Wait(task, timeout = if beat lease / 3 else missing end)
     if result.IsOk(w)
@@ -356,9 +357,17 @@ defn RunOne(id, kinds, env, beat = true)
       end
     else
       outcome = result.Err({Kind: "job", Message: "It stopped: $(messageOf(w.Error))"})
+      bugged = w.Error
     end
   end
   metrics.Observe("job_seconds", sys.Now() - started)
+  if result.IsErr(outcome)
+    (* each failed try is an event of its issue: a bug by its file, as in a request; an Err by the job's kind *)
+    e = if value.IsDict(bugged) bugged else outcome.Error end
+    _ = app.Report(env, {Kind: if value.IsDict(bugged) "cesia" else "err:$(if value.IsDict(e) dict.GetOr("Kind", "job", e) else "job" end)" end,
+      Message: messageOf(e), File: if value.IsDict(bugged) dict.Get("File", bugged) else missing end, Line: if value.IsDict(bugged) dict.Get("Line", bugged) else missing end,
+      Place: if value.IsDict(bugged) missing else "job $(kind.Name)" end, Route: "job $(kind.Name)", Side: "job"})
+  end
   done = finish(id, kind.Name, tries, kind.Tries, outcome, until, env)
   otel.End(span, failed = result.IsErr(outcome), message = if result.IsErr(outcome) messageOf(outcome.Error) else "" end)
   done

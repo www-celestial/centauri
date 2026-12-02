@@ -64,7 +64,28 @@ ClientAction = Kind("centauri_client_action", {View: cepheus.Text(), Session: ce
 ClientError = Kind("centauri_client_error", {View: cepheus.Text(), Session: cepheus.Text(), Route: cepheus.Text(), At: cepheus.Date(), Type: cepheus.Text(),
   Message: cepheus.Text(), Count: cepheus.Int(), Browser: cepheus.Text(), Os: cepheus.Text(), Untrusted: cepheus.Bool(), Detail: cepheus.Text()})
 
-Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError]
+(* The issues (issues.ce): as the pages' telemetry, what is sorted and counted by is a field, the rest in Detail. *)
+(** An issue: the errors of one fingerprint, unique; its state (open, resolved, ignored, regressed), its title (the first
+    line of its message, masked), its kind (cesia for a bug, err:… for an Err, a page's type of error), its place (a
+    file of the app, a route, a job, a page's frames), its sides (server, client, job), its first and last event, its
+    events (exact), its users and tenants (exact up to 64, a HyperLogLog past them), its newest version, the admin
+    assigned, the alert that waits (new, regressed, spike), its counts an hour ("hour:count," the last
+    APP_ISSUES_KEEP days), and in Detail its versions, routes, browsers, systems, the sets of its users and tenants,
+    its first message and stack, its resolve, its ignore, its regressions and its notes. *)
+Issue = Kind("centauri_issue", {Fingerprint: cepheus.Text(unique = true), State: cepheus.Text(), Title: cepheus.Text(), Kind: cepheus.Text(),
+  Place: cepheus.Text(), Side: cepheus.Text(), First: cepheus.Date(), Last: cepheus.Date(), Events: cepheus.Int(), Users: cepheus.Int(),
+  Tenants: cepheus.Int(), Version: cepheus.Text(), Assignee: cepheus.Link(), Alert: cepheus.Text(), Hours: cepheus.Text(), Detail: cepheus.Text()},
+  title = "Title")
+
+(** An event of an issue kept as its sample: the first of each version, and the newest few; in Detail its message,
+    stack, route, trace, side, browser, system, user, tenant and request, masked. *)
+IssueEvent = Kind("centauri_issue_event", {Issue: cepheus.Link(), At: cepheus.Date(), Version: cepheus.Text(), Detail: cepheus.Text()})
+
+(** The requests of a route in an hour, in one process: Key "route|hour|process", unique; in Detail its route, its
+    requests, its 5xx, the sketch of their times (DDSketch) and the version: what the proof of an issue reads. *)
+RouteHour = Kind("centauri_route_hour", {Key: cepheus.Text(unique = true), Hour: cepheus.Int(), Detail: cepheus.Text()})
+
+Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour]
 
 defn IdOf(x)
   (** An id from outside, as a parameter of a path: an Int above 0 from a whole number or its digits, else missing.

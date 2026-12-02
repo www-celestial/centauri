@@ -26,7 +26,7 @@ end
 
 defn adminApp(r)
   a = r.Env.App
-  {Name: a.Name, Version: a.Version, Profile: r.Settings.Profile, Started: r.Env.Started, Uptime: sys.Now() - r.Env.Started,
+  {Name: a.Name, Version: VersionOf(r.Env), Profile: r.Settings.Profile, Started: r.Env.Started, Uptime: sys.Now() - r.Env.Started,
     Modules: [m.Name for m in a.Modules], Endpoints: value.Len(r.Env.Served), Kinds: value.Len(a.Kinds)}
 end
 

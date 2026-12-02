@@ -1,0 +1,267 @@
+(** The issues: errors of every side grouped by their fingerprint, their states (resolved now, in a version, in the next;
+    ignored; regressed), the proof of a fix; and what an attacker or a mistake tries: a flood of one error, more groups
+    than the app keeps, personal data in messages and stacks, markup, a page that makes errors up, the issues of the
+    platform asked by a tenant. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/check
+use std/dict
+use std/fiber
+use std/http
+use std/json
+use std/list
+use std/net
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Note = app.Kind("note", {Text: cepheus.Text()})
+Boom = api.Get("/boom/:n", out = check.Record({Id: check.Id()}), role = api.Public)
+Crash = api.Get("/crash", out = check.Record({Id: check.Id()}), role = api.Public)
+Paid = api.Post("/pay", out = check.Record({Id: check.Id()}), role = api.Signed)
+Fine = api.Get("/fine", out = check.Record({Id: check.Id()}), role = api.Public)
+Notes = app.Module("notes", kinds = [Note], serve = [
+  app.Serve(Boom, r -> result.Err({Kind: "io", Message: "The disk is full at block $(r.Params.n) (0x7ffe$(r.Params.n)ab)."})),
+  app.Serve(Crash, r -> {Id: {}.Missing}),
+  app.Serve(Paid, r -> result.Err({Kind: "gateway", Message: "card 4111111111111111 of ana@example.com refused", Fingerprint: "payments"})),
+  app.Serve(Fine, r -> {Id: 1})])
+App = app.Of([auth.Module(), Notes], name = "notes", version = "1.3")
+
+defn issues(t, state = "all")
+  (** The issues of the test as the admin lists them, once the recorder wrote what it held. *)
+  app.IssuesFlush(t.Env)
+  boss = t.Super()?
+  boss.Call(api.AdminIssues, {State: state})
+end
+
+defn isErrorGroupedAndCounted()
+  (** Three Errs of a route whose numbers differ are one issue of three events, of kind err:io, its place the route; a
+      route that answers is none; the issue is new, its event written, its sample kept, its line of log names it. *)
+  t = apptest.Start(App)?
+  for n in [1, 22, 333]
+    bug.Assert(t.Raw("GET", "/boom/$n").Status == 500, "a 500")
+  end
+  _ = t.Raw("GET", "/fine")
+  got = issues(t)?
+  bug.Assert(value.Len(got.Rows) == 1, "one issue: $(got.Rows)")
+  i = got.Rows[1]
+  bug.Assert(i.Events == 3 and i.Kind == "err:io" and i.Place == "GET /boom/:n" and i.State == "open" and i.Alert == "new" and i.Version == "1.3", "the issue: $i")
+  bug.Assert(text.Contains("disk is full", i.Title) and got.Counts.Open == 1, "its title and counts: $got")
+  boss = t.Super()?
+  whole = boss.Call(api.AdminIssue, {id: i.Id})?
+  events = boss.Call(api.AdminEvents, {Kind: "issue-new"})?
+  bug.Assert(value.Len(whole.Samples) >= 1 and value.Len(events.Rows) == 1 and value.Len(whole.Hours) == 1 and whole.Hours[1][2] == 3, "samples, hours, event: $whole")
+  logs = boss.Call(api.AdminLogs, {Search: i.Fingerprint})?
+  value.Len(logs) >= 1
+end
+
+defn served(t)
+  (** The app of a test served on a free port, as Run serves it: its address. *)
+  l = net.Listen(0)!
+  fiber.Spawn(() -> app.Listen(t.Env, listener = l))
+  sys.Sleep(0)
+  "http://127.0.0.1:$(net.Port(l))"
+end
+
+defn isBugOfAHandlerCaught()
+  (** A handler that stops on a bug, through the network as a server serves it: a 500 of Problem Details with its
+      request's number, its line of log and its metric written, and an issue of kind cesia whose place is its file. *)
+  t = apptest.Start(App)?
+  base = served(t)
+  got = http.Fetch("$base/crash")!
+  bug.Assert(got.Status == 500 and text.Contains("urn:request:", got.Body) and text.Contains("application/problem+json", json.Text(got.Headers)), "the answer: $got")
+  rows = issues(t)!.Rows
+  bug.Assert(value.Len(rows) == 1 and rows[1].Kind == "cesia" and text.EndsWith("issues.test.ce", rows[1].Place), "the issue: $rows")
+  lines = app.Lines(t.Env.State)
+  list.Any([l.Message == "request stopped on a bug" and dict.Get("Route", l.Fields) == "GET /crash" and dict.Get("Issue", l.Fields) == rows[1].Fingerprint for l in lines])
+end
+
+defn isSameBugOneIssueOnEverySide()
+  (** The same bug met by the server (its file and line) and by a page (its message of Cesia and its stack), and once
+      more after its line moved: one issue, of both sides. *)
+  t = apptest.Start(App)?
+  _ = app.Report(t.Env, {Kind: "cesia", Message: "This dictionary has no key: the text \"Total\".", File: "src/inv/total.ce", Line: 12, Route: "POST /pay"})
+  _ = app.Report(t.Env, {Kind: "cesia", Side: "client", Untrusted: true, Message: "src/inv/total.ce:40:3: This dictionary has no key: the text \"Net\".",
+    Stack: "src/inv/total.ce:40:3: ...\n  in sum (std/list.ce:3)\n  called from total (src/inv/total.ce:40)\n  called from main (src/page.ce:2)"})
+  _ = app.Report(t.Env, {Kind: "cesia", Message: "This dictionary has no key: the text \"Total\".", File: "src/inv/total.ce", Line: 14, Route: "POST /pay"})
+  rows = issues(t)!.Rows
+  value.Len(rows) == 1 and rows[1].Events == 3 and rows[1].Side == "client,server" and rows[1].Place == "src/inv/total.ce" and not rows[1].Untrusted
+end
+
+defn isOwnFingerprintAndRules()
+  (** An Err's own fingerprint groups its messages, whatever they say; a rule of APP_ISSUES_GROUPS names the group of
+      the errors it matches. *)
+  t = apptest.Start(App, settings = {IssuesGroups: "disk=err:io*"})?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  _ = ana.Raw("POST", "/pay")
+  _ = app.Report(t.Env, {Kind: "gateway", Message: "another text", Fingerprint: "payments"})
+  _ = t.Raw("GET", "/boom/1")
+  _ = app.Report(t.Env, {Kind: "err:io", Message: "a very different disk", Place: "job report"})
+  rows = issues(t)!.Rows
+  value.Len(rows) == 2 and list.All([r.Events == 2 for r in rows])
+end
+
+defn isPersonalDataMasked()
+  (** A card number, an e-mail, a token and the query of an address in an error, of the server and of a page, are
+      masked in its title, its message, its stack and its samples. *)
+  t = apptest.Start(App)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  _ = ana.Raw("POST", "/pay")
+  _ = app.Report(t.Env, {Kind: "error", Side: "client", Message: "token eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 at https://app.test/x?secret=42",
+    Stack: "at draw (https://app.test/a.js?key=s3cr3tvalue:1:2)"})
+  rows = issues(t)!.Rows
+  boss = t.Super()?
+  all = json.Text([boss.Call(api.AdminIssue, {id: r.Id})! for r in rows])
+  bug.Assert(value.Len(rows) == 2, "two issues")
+  not list.Any([text.Contains(x, all) for x in ["4111111111111111", "ana@example.com", "eyJhbGci", "secret=42", "s3cr3tvalue"]])
+end
+
+defn isMarkupKeptAsText()
+  (** Markup in an error is a text, as it came: the answer is JSON, never HTML. *)
+  t = apptest.Start(App)?
+  _ = app.Report(t.Env, {Kind: "error", Side: "client", Message: "<img src=x onerror=alert(1)>"})
+  rows = issues(t)!.Rows
+  rows[1].Title == "<img src=x onerror=alert(1)>"
+end
+
+defn later(t, version)
+  (** The app of a test started again with another version, on the same database: a deploy. *)
+  s = app.Read(App.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off", LimitIp: 1000000, LimitUser: 1000000, Version: version})!
+  env = app.Start(App, s, t.Db, clock = app.Now(t.Env.State))!
+  app.Deployed(env)!
+  env
+end
+
+defn isResolvedInAVersionThenRegressed()
+  (** Resolved in 1.4: the events of 1.3 that still come leave it resolved; the first of 1.4 brings it back, regressed,
+      its alert regressed, its event written, and the proof names when 1.4 started and its first event. *)
+  t = apptest.Start(App)?
+  app.Deployed(t.Env)!
+  _ = t.Raw("GET", "/boom/1")
+  i = issues(t)!.Rows[1]
+  boss = t.Super()?
+  r = boss.Call(api.AdminIssueState, {id: i.Id, Do: "resolveIn", Version: "1.4"})?
+  _ = t.Raw("GET", "/boom/2")
+  bug.Assert(issues(t)!.Rows[1].State == "resolved", "an event of 1.3 is expected")
+  t.Advance(3600)
+  env = later(t, "1.4")
+  _ = app.Report(env, {Kind: "err:io", Message: "The disk is full at block 9 (0x7ffe9ab).", Place: "GET /boom/:n", Route: "GET /boom/:n"})
+  app.IssuesFlush(env)
+  now = issues(t)!.Rows[1]
+  whole = boss.Call(api.AdminIssue, {id: i.Id})?
+  regressed = boss.Call(api.AdminEvents, {Kind: "issue-regressed"})?
+  bug.Assert(r.State == "resolved" and now.State == "regressed" and now.Alert == "regressed" and whole.Regressions == 1 and whole.RegressedIn == "1.4", "regressed: $now $whole")
+  bug.Assert(value.Len(regressed.Rows) == 1 and value.Len(whole.Deploys) == 2, "its event and the deploys: $(whole.Deploys)")
+  bug.Assert(value.IsSome(whole.Proof.Since) and whole.Proof.Events == 1, "the proof: $(whole.Proof)")
+  list.Any([s.Version == "1.4" for s in whole.Samples])
+end
+
+defn isResolvedNowAndProvenByItsRoutes()
+  (** 20 events in an hour of 1,000 requests, resolved the hour after, then a day of requests on its route and no event:
+      the proof says 0 events since, the requests of the whole hours after the fix, the rule of three, the chance of
+      none had nothing changed, and the route's p99 before and after. *)
+  t = apptest.Start(App)?
+  for n in 1..20
+    _ = t.Raw("GET", "/boom/$n")
+  end
+  i = issues(t)!.Rows[1]
+  app.RouteHoursWritten(t.Env, {"GET /boom/:n": {Hour: app.Hour(app.Now(t.Env.State)), Requests: 1000, Errors: 20, Times: [3, 4, 5, 250]}})!
+  t.Advance(3600)
+  boss = t.Super()?
+  _ = boss.Call(api.AdminIssueState, {id: i.Id, Do: "resolve"})?
+  for h in 1..24
+    t.Advance(3600)
+    app.RouteHoursWritten(t.Env, {"GET /boom/:n": {Hour: app.Hour(app.Now(t.Env.State)), Requests: 100, Errors: 0, Times: [3, 4, 5, 6]}})!
+  end
+  boss = t.Super()?   (* a day later: signed in again *)
+  p = boss.Call(api.AdminIssue, {id: i.Id})?.Proof
+  bug.Assert(p.Events == 0 and p.Requests == 2400 and p.Hours >= 24 and p.Upper == 3 / 2400, "the proof: $p")
+  bug.Assert(p.Chance < 0.001 and p.Routes[1].Before > p.Routes[1].After, "the chance and the p99: $p")
+  true
+end
+
+defn isIgnoredUntilMore()
+  (** Ignored until 3 more events: two more leave it ignored, the third opens it again, its event written. *)
+  t = apptest.Start(App)?
+  _ = t.Raw("GET", "/boom/1")
+  i = issues(t)!.Rows[1]
+  boss = t.Super()?
+  _ = boss.Call(api.AdminIssueState, {id: i.Id, Do: "ignore", Count: 3})?
+  _ = t.Raw("GET", "/boom/2")
+  _ = t.Raw("GET", "/boom/3")
+  was = issues(t)!.Rows[1]
+  bug.Assert(was.State == "ignored", "still ignored: $was $(boss.Call(api.AdminIssue, {id: i.Id}))")
+  _ = t.Raw("GET", "/boom/4")
+  now = issues(t)!.Rows[1]
+  bug.Assert(now.State == "open", "open again: $now $(boss.Call(api.AdminIssue, {id: i.Id}))")
+  true
+end
+
+defn isFloodBounded()
+  (** 3,000 events of one error at once: their count exact, their samples a few, their writes a few too. *)
+  t = apptest.Start(App)?
+  for n in 1..3000
+    _ = app.Report(t.Env, {Kind: "err:io", Message: "full at $n", Place: "GET /boom/:n"})
+  end
+  rows = issues(t)!.Rows
+  boss = t.Super()?
+  whole = boss.Call(api.AdminIssue, {id: rows[1].Id})?
+  value.Len(rows) == 1 and rows[1].Events == 3000 and value.Len(whole.Samples) <= 12
+end
+
+defn isGroupsBounded()
+  (** More groups than APP_ISSUES_MOST: the first ones, and one issue of overflow that counts the others. *)
+  t = apptest.Start(App, settings = {IssuesMost: 10})?
+  for n in 1..15
+    _ = app.Report(t.Env, {Kind: "err:io", Message: "full", Place: "route $(text.Repeat(n, "x"))"})
+  end
+  rows = issues(t)!.Rows
+  over = list.FindFirst(r -> r.Kind == "overflow", rows)
+  value.Len(rows) == 11 and value.IsSome(over) and over.Events == 5
+end
+
+defn isUsersCounted()
+  (** The users an issue met: exact under 64, within a few percent past them. *)
+  t = apptest.Start(App)?
+  for u in 1..3
+    _ = app.Report(t.Env, {Kind: "err:io", Message: "a", Place: "p", User: u, Tenant: 1})
+  end
+  for u in 1..500
+    _ = app.Report(t.Env, {Kind: "err:io", Message: "b", Place: "p", User: u, Tenant: u})
+  end
+  rows = issues(t)!.Rows
+  a = list.FindFirst(r -> r.Title == "a", rows)
+  b = list.FindFirst(r -> r.Title == "b", rows)
+  bug.Assert(value.IsSome(a) and value.IsSome(b), "two issues: $rows")
+  a.Users == 3 and a.Tenants == 1 and b.Users > 430 and b.Users < 570
+end
+
+defn isOffRecordingNothing()
+  (** APP_ISSUES=off: no issue, the 500 as before. *)
+  t = apptest.Start(App, settings = {Issues: "off"})?
+  bug.Assert(t.Raw("GET", "/boom/1").Status == 500, "the 500")
+  value.Len(issues(t)!.Rows) == 0
+end
+
+defn isForTheSuperAdminsOnly()
+  (** The issues are the platform's: a tenant's owner gets 403 for every endpoint of them, and nothing of them. *)
+  t = apptest.Start(App)?
+  _ = t.Raw("GET", "/boom/1")
+  app.IssuesFlush(t.Env)
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  owner = t.As(ana, ["owner"])?
+  wrong = []
+  for e in api.AdminOfIssues
+    got = owner.Call(e, {id: 1, Ids: [1], Do: "resolve", Text: "x", State: "all"})
+    if result.IsOk(got) or got.Error.Status != 403
+      wrong = list.Append(e.Name, wrong)
+    end
+  end
+  bug.Assert(value.Len(wrong) == 0, "open to a tenant: $wrong")
+  true
+end

@@ -464,11 +464,11 @@ defn served(b, e, req, env, rid)
     end
   end
   if result.IsErr(got)
-    return failed(got.Error, rid, env, e)
+    return failed(got.Error, rid, env, e, user = user)
   end
   if wrote
     log.Error("a GET wrote to the database", {Route: e.Name, Id: rid})
-    return failed({Kind: "api", Status: 500, Message: "$(e.Name) wrote to the database: a GET only reads (A06)."}, rid, env, e)
+    return failed({Kind: "api", Status: 500, Message: "$(e.Name) wrote to the database: a GET only reads (A06)."}, rid, env, e, user = user)
   end
   v = if result.IsOk(got) got.Value else got end
   if value.IsDict(v) and dict.Has("CentauriRaw", v)
@@ -594,15 +594,78 @@ defn given(fields, x)
   out
 end
 
-defn failed(e, rid, env, endpoint)
-  (** The response of an Err of a route, logged when it is the server's fault. *)
+defn failed(e, rid, env, endpoint, user = missing)
+  (** The response of an Err of a route, logged when it is the server's fault, and told to the issues when it is no
+      answer the app chose (an Err of the database, of the system, a 500 of its own; not a Fail of 503 that asks to
+      come back later), with its fingerprint in its line of log. *)
   p = Problem(e, rid, detailed = env.Profile.Detailed)
   if p.Status >= 500
-    log.Error("request failed", {Id: rid, Route: endpoint.Name, Error: if value.IsDict(e) dict.GetOr("Message", "", e) else value.Text(e) end})
-    Keep({At: sys.Now(), Level: "error", Message: "request failed", Fields: {Id: rid, Route: endpoint.Name, Error: if value.IsDict(e) dict.GetOr("Message", "", e) else value.Text(e) end}}, env.State)
+    message = if value.IsDict(e) dict.GetOr("Message", "", e) else value.Text(e) end
+    kind = if value.IsDict(e) dict.Get("Kind", e) else missing end
+    fp = if kind != "api" or p.Status == 500 Report(env, {Kind: errKind(e), Message: message, Place: endpoint.Name, Route: endpoint.Name, Request: rid,
+      User: if value.IsDict(user) user.Id else missing end, Tenant: if value.IsDict(user) dict.Get("Tenant", user) else missing end,
+      Fingerprint: if value.IsDict(e) and value.IsText(dict.Get("Fingerprint", e)) e.Fingerprint else missing end}) else missing end
+    fields = if value.IsText(fp) {Id: rid, Route: endpoint.Name, Error: message, Issue: fp} else {Id: rid, Route: endpoint.Name, Error: message} end
+    log.Error("request failed", fields)
+    Keep({At: sys.Now(), Level: "error", Message: "request failed", Fields: fields}, env.State)
   else if value.IsDict(e) and dict.Get("Kind", e) == "cepheus"
     log.Warn("refused by the database", {Id: rid, Route: endpoint.Name, Code: dict.Get("Code", e), Message: dict.Get("Message", e)})
   end
   metrics.Add("centauri_requests_total", labels = {route: endpoint.Name, status: p.Status})
   Answer(p)
+end
+
+defn errKind(e)
+  (** The kind of the issue of an Err: err: and its Kind, and the Code of Cepheus's.
+
+        errKind({Kind: "cepheus", Code: "unreachable"}) --> "err:cepheus.unreachable"
+        errKind({Kind: "io", Message: "disk full"}) --> "err:io" *)
+  if not value.IsDict(e)
+    return "err"
+  end
+  k = dict.GetOr("Kind", "", e)
+  c = dict.Get("Code", e)
+  if value.IsText(c) and k == "cepheus" "err:$k.$c" else if value.IsText(k) and k != "" "err:$k" else "err" end
+end
+
+defn routeOf(env, method, path)
+  (** The name of the endpoint whose route a request's method and path match, as "POST /invoices/:id/pay", or missing:
+      what tells the issue of a handler that stopped, whose route was lost with it. *)
+  parts = text.Split("/", path)
+  for b in env.Served
+    e = b.Endpoint
+    if e.Method == method or (e.Method == "GET" and method == "HEAD")
+      ps = text.Split("/", e.Path)
+      if value.Len(ps) == value.Len(parts) or (value.Len(ps) > 0 and ps[value.Len(ps)] == "*" and value.Len(parts) >= value.Len(ps))
+        same = true
+        for k in 1..value.Len(ps)
+          if ps[k] == "*"
+            break
+          end
+          same = same and (ps[k] == parts[k] or (text.StartsWith(":", ps[k]) and parts[k] != ""))
+        end
+        if same
+          return e.Name
+        end
+      end
+    end
+  end
+  missing
+end
+
+defn Panicked(env, e, req)
+  (** The answer of a request whose handler stopped on a bug (std/http's failed): its issue told, its line of log and
+      its metrics written, as front would have, and a 500 of Problem Details with the request's number; nothing of
+      the bug in the answer, its message in dev and test. *)
+  rid = "$(env.Prefix)$(math.Mod(math.Floor(sys.Now() * 1000000), 10000000000))"
+  route = routeOf(env, dict.GetOr("Method", "", req), dict.GetOr("Path", "", req))
+  name = if value.IsText(route) route else "$(http.KnownMethod(dict.GetOr("Method", "", req))) (no route)" end
+  fp = Report(env, {Kind: "cesia", Message: dict.GetOr("Message", "", e), File: dict.Get("File", e), Line: dict.Get("Line", e), Route: name, Request: rid})
+  fields = {Id: rid, Method: http.KnownMethod(dict.GetOr("Method", "", req)), Route: name, Status: 500, Error: dict.GetOr("Message", "", e), File: dict.Get("File", e),
+    Line: dict.Get("Line", e), Issue: fp}
+  log.Error("request stopped on a bug", fields)
+  Keep({At: sys.Now(), Level: "error", Message: "request stopped on a bug", Fields: fields}, env.State)
+  metrics.Add("centauri_requests_total", labels = {route: name, status: 500})
+  detail = if env.Profile.Detailed {Kind: "bug", Message: dict.GetOr("Message", "", e)} else {Kind: "bug"} end
+  Secure(Answer(Problem(detail, rid, detailed = env.Profile.Detailed)), env.Guards, names = env.GuardNames)
 end

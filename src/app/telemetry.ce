@@ -173,6 +173,7 @@ defn took(r, x)
     f.Offline = dict.Get("Offline", old)
   end
   if value.IsMissing(before)
+    f.AppVersion = VersionOf(r.Env)   (* the version that served the page: its errors are of it, after a deploy too *)
     geo = Located(r.Ip, r.Env)
     f.Country = geo.Country
     f.City = geo.City
@@ -282,8 +283,27 @@ defn took(r, x)
       Source: e.Source, Count: e.Count, Browser: dict.GetOr("Browser", dict.Get("Browser", was), f), Version: dict.GetOr("Version", dict.Get("Version", was), f),
       Os: dict.GetOr("Os", dict.Get("Os", was), f), Untrusted: true}) if value.IsSome(p.Value)]), ClientError, {}), r.Db, why = "telemetry")?
   end
+  if s.IssuesClient == "on" and s.Issues == "on"
+    for e in dict.Values(errors)
+      reported(r, e, route, f, was)
+    end
+  end
   forwarded(r.Env.State.Browser, x, route, actions, dict.Values(errors), now)
   missing
+end
+
+defn reported(r, e, route, f, was)
+  (** An error of a page told to the issues, as the page's word (Untrusted): of the version that served its page, its
+      route, its browser and system, its user when the view names one; a refusal of the CSP by its directive, a file
+      that didn't load by its element. *)
+  of = name -> dict.GetOr(name, dict.Get(name, was), f)
+  words = text.Split(" ", e.Message)
+  split = e.Type in ["csp", "resource"] and value.Len(words) > 1
+  version = of("AppVersion")
+  trace = otel.Parse(of("Trace"))
+  _ = Report(r.Env, {Kind: e.Type, Message: if split text.Join(" ", list.Skip(1, words)) else e.Message end, Stack: e.Stack, Place: if split words[1] else missing end,
+    Route: route, Side: "client", Untrusted: true, Count: e.Count, Browser: of("Browser"), Os: of("Os"), User: of("User"), Tenant: of("UserTenant"),
+    Trace: if value.IsSome(trace) trace.TraceId else missing end, Version: if value.IsText(version) version else missing end})
 end
 
 defn forwarded(t, x, route, actions, errors, now)

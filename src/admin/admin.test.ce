@@ -2,6 +2,7 @@
    a second's point, a minute's made of its seconds (sums, the last values, the quantiles of all its requests within
    1 %), the rings bounded whatever the uptime, and what a screen gets as they move: the rows that came, and the very
    rows that left its window. *)
+use src/app
 use std/bug
 use std/dict
 use std/fiber
@@ -74,19 +75,19 @@ defn isMinutesQuantilesWithinOnePercent()
   wrong = []
   for q in [0.01, 0.5, 0.9, 0.99, 0.999]
     exact = quantile(every, q)
-    got = sketchQuantile(m.Sketch, m.Times, q)
+    got = app.SketchQuantile(m.Sketch, m.Times, q)
     if math.Abs(got - exact) > 0.01 * exact + 0.0005
       wrong = list.Append({Q: q, Exact: exact, Sketch: got}, wrong)
     end
   end
   bug.Assert(value.Len(wrong) == 0, "within 1 %: $wrong")
-  m.Times == 60000 and sketchQuantile(dict.Dict(), 0, 0.5) == 0
+  m.Times == 60000 and app.SketchQuantile(dict.Dict(), 0, 0.5) == 0
 end
 
 defn isSketchBoundedWhateverTheTimes()
   (** A sketch of times from a nanosecond to years holds 1,383 buckets at most. *)
-  sk = sketched(dict.Dict(), [10 ^ (k / 1000) for k in -9000..15000])
-  sk = sketched(sk, [0, -5, 1e300])
+  sk = app.Sketched(dict.Dict(), [10 ^ (k / 1000) for k in -9000..15000])
+  sk = app.Sketched(sk, [0, -5, 1e300])
   value.Len(sk) <= 1383 and value.Len(sk) >= 1380
 end
 
@@ -155,17 +156,17 @@ end
 
 defn isSketchOfRunsTheSameAsOfEachTime()
   (** The runs of one bucket counted at once give the buckets that each time alone gives, in any order. (A time that
-      is a bound itself, as gamma ^ 50, may count in either of its two buckets: the rounding of the logarithm or of
+      is a bound itself, as app.SketchGamma ^ 50, may count in either of its two buckets: the rounding of the logarithm or of
       the power decides, and both are within alpha of it.) *)
   xs = [math.Mod(k * 7919, 100003) / 1000 for k in 1..3000]
-  xs = list.Concat(xs, [0, 0.0001, 0.001, 0.00101, 1e9, 2e9, 1e300, gamma ^ 50 * 1.0000001])
+  xs = list.Concat(xs, [0, 0.0001, 0.001, 0.00101, 1e9, 2e9, 1e300, app.SketchGamma ^ 50 * 1.0000001])
   each = dict.Dict()
   for x in xs
-    k = math.Ceil(math.Log(list.Min([list.Max([x, 0.001]), 1e9])) / lnGamma)
+    k = math.Ceil(math.Log(list.Min([list.Max([x, 0.001]), 1e9])) / math.Log(app.SketchGamma))
     each[k] = dict.GetOr(k, 0, each) + 1
   end
   sameAs(sk) = value.Equal([[k, sk[k]] for k in list.Sort(dict.Keys(sk))], [[k, each[k]] for k in list.Sort(dict.Keys(each))])
-  sameAs(sketched(dict.Dict(), list.Sort(xs))) and sameAs(sketched(dict.Dict(), xs)) and sameAs(sketched(dict.Dict(), list.Reverse(list.Sort(xs))))
+  sameAs(app.Sketched(dict.Dict(), list.Sort(xs))) and sameAs(app.Sketched(dict.Dict(), xs)) and sameAs(app.Sketched(dict.Dict(), list.Reverse(list.Sort(xs))))
 end
 
 defn isScreenSentFramesOfChunkThenWhatChanged()
@@ -220,7 +221,7 @@ defn isTensQuantilesThoseOfAllTheirRequests()
     end
     ten = joined(ten, minute, closed(minute))
   end
-  whole = sketched(dict.Dict(), list.Sort(every))
+  whole = app.Sketched(dict.Dict(), list.Sort(every))
   same = value.Equal([[k, ten.Sketch[k]] for k in list.Sort(dict.Keys(ten.Sketch))], [[k, whole[k]] for k in list.Sort(dict.Keys(whole))])
   every = list.Sort(every)
   p = closed(ten, step = 600)

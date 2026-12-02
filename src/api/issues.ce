@@ -1,0 +1,82 @@
+(* The contracts of the issues, for the super-admins (role Super): the errors of the app grouped by their fingerprint,
+   their states, and the proof that a fix worked. Served by package app; the admin pages read them, and any program
+   may. *)
+use std/check
+
+(** An issue in a list: its id, fingerprint, state, title, kind, place, sides, first and last event, events, users,
+    tenants, newest version, the admin assigned, its alert waiting, and whether every event came from pages. *)
+IssueRow = check.Record({Id: check.Id(), Fingerprint: check.Text(1, 32), State: check.OneOf(["open", "resolved", "ignored", "regressed"]),
+  Title: check.Text(0, 300), Kind: check.Text(0, 100), Place: check.Text(0, 600), Side: check.Text(0, 40), First: check.Time(), Last: check.Time(),
+  Events: check.Int(0), Users: check.Int(0), Tenants: check.Int(0), Version: check.Text(0, 100), Assignee: check.Id(optional = true),
+  Alert: check.Text(0, 20, optional = true), Untrusted: check.Bool()})
+
+(** The issues of a state (open by default; all with "all"), those whose title, place or kind hold Search (any case),
+    the last seen first, 1,000 at most, with the count of each state. *)
+AdminIssues = Get("/admin/issues", query = check.Record({State: check.OneOf(["open", "resolved", "ignored", "regressed", "all"], optional = true, default = "open"),
+  Search: check.Text(1, 200, optional = true)}), out = check.Record({Counts: check.Record({Open: check.Int(0), Resolved: check.Int(0), Ignored: check.Int(0),
+  Regressed: check.Int(0)}), Rows: check.List(IssueRow, 0, 1000)}), role = Super, about = "The issues of a state, with the count of each.")
+
+(** A sample of an issue: when, its version, and as JSON what it holds (message, stack, route, trace, side, browser,
+    system, user, tenant, request), masked. *)
+IssueSample = check.Record({Id: check.Id(), At: check.Time(), Version: check.Text(0, 100), Detail: check.Text(0, 100000)})
+
+(** The proof of an issue resolved, or what is known of it: Since, the point after which its fix counts (the first
+    start of the version it was resolved in, or the time it was resolved), missing while that version has not
+    started; Hours since; Events after it (of the versions it was resolved in or after); Requests on its routes after
+    it, and Before, those of as long before it (at most a week); EventsBefore; the rates an hour before and after,
+    and per thousand requests; Upper, the rule of three: with no event in Requests requests, the rate is under 3 /
+    Requests at 95 %; Chance, the chance of seeing no event in Requests requests had nothing changed ((1 - r)^n, r the
+    rate before); Routes, each route's p99 before and after, in ms. *)
+IssueProof = check.Record({Mode: check.Text(0, 20), Version: check.Text(0, 100), Since: check.Time(optional = true), Hours: check.Float(0, optional = true),
+  Events: check.Int(0), Requests: check.Int(0), Before: check.Int(0), EventsBefore: check.Int(0), RateBefore: check.Float(0, optional = true),
+  RateAfter: check.Float(0, optional = true), PerThousandBefore: check.Float(0, optional = true), PerThousandAfter: check.Float(0, optional = true),
+  Upper: check.Float(0, optional = true), Chance: check.Float(0, 1, optional = true),
+  Routes: check.List(check.Record({Route: check.Text(0, 300), Before: check.Float(0, optional = true), After: check.Float(0, optional = true),
+    RequestsBefore: check.Int(0), RequestsAfter: check.Int(0)}), 0, 20)})
+
+(** An issue whole: its row, its first message and stack, its counts an hour ([hour since 1970, count], the oldest
+    first), the starts of each version, its versions, routes, browsers and systems with their counts, its resolve
+    and its ignore, its regressions, its notes, its samples (the newest first), the proof, and the address of its
+    trace when APP_ISSUES_TRACE_LINK names one. *)
+AdminIssue = Get("/admin/issues/:id", out = check.Record({Issue: IssueRow, Message: check.Text(0, 2000), Stack: check.Text(0, 8000),
+  Hours: check.List(check.List(check.Int(0), 2, 2), 0, 20000), Deploys: check.List(check.Record({Version: check.Text(0, 100), At: check.Time()}), 0, 1000),
+  Versions: check.List(check.Record({Version: check.Text(0, 100), Events: check.Int(0), First: check.Time()}), 0, 20),
+  Routes: check.List(check.Record({Name: check.Text(0, 300), Events: check.Int(0)}), 0, 20),
+  Browsers: check.List(check.Record({Name: check.Text(0, 100), Events: check.Int(0)}), 0, 10),
+  Oses: check.List(check.Record({Name: check.Text(0, 100), Events: check.Int(0)}), 0, 10),
+  Resolve: check.Record({Mode: check.Text(0, 20), Version: check.Text(0, 100), At: check.Time(), By: check.Id(optional = true)}, optional = true),
+  Ignore: check.Record({Until: check.Time(optional = true), Count: check.Int(0, optional = true), At: check.Time(), By: check.Id(optional = true)}, optional = true),
+  Regressions: check.Int(0), RegressedAt: check.Time(optional = true), RegressedIn: check.Text(0, 100, optional = true),
+  Notes: check.List(check.Record({At: check.Time(), By: check.Id(optional = true), Text: check.Text(0, 2000, lines = true)}), 0, 50),
+  Samples: check.List(IssueSample, 0, 200), Proof: check.Record(IssueProof.Fields, optional = true), TraceLink: check.Text(0, 1200, optional = true)}),
+  role = Super, about = "An issue: its events, versions, routes, samples and the proof of its fix.")
+
+(** What changes the state of an issue: resolve (now: any later event of this version or after brings it back),
+    resolveIn (in Version: events of older versions are expected), resolveNext (in the version after the one that
+    runs), ignore (for Seconds, or until Count more events, or for good), reopen. *)
+IssueChange = check.Record({Do: check.OneOf(["resolve", "resolveIn", "resolveNext", "ignore", "reopen"]), Version: check.Text(1, 100, optional = true),
+  Seconds: check.Int(60, 31536000, optional = true), Count: check.Int(1, 100000000, optional = true)})
+
+(** An issue's state changed, by IssueChange: its new row. *)
+AdminIssueState = Post("/admin/issues/:id/state", body = IssueChange, out = IssueRow, role = Super, about = "Resolves, ignores or reopens an issue.")
+
+(** The super-admin an issue is assigned to (User, a user who is one), or none. *)
+AdminIssueAssign = Put("/admin/issues/:id/assignee", body = check.Record({User: check.Id(optional = true)}), out = IssueRow, role = Super,
+  about = "Assigns an issue to a super-admin, or to none.")
+
+(** A note added to an issue, its 50 newest kept. *)
+AdminIssueNote = Post("/admin/issues/:id/notes", body = check.Record({Text: check.Text(1, 2000, lines = true)}), role = Super, about = "Adds a note to an issue.")
+
+(** The same change of several issues (500 at most): IssueChange, or assign with User; an Ok of how many changed. *)
+AdminIssuesBulk = Post("/admin/issues/bulk", body = check.Record({Ids: check.List(check.Id(), 1, 500), Do: check.OneOf(["resolve", "resolveIn", "resolveNext",
+  "ignore", "reopen", "assign"]), Version: check.Text(1, 100, optional = true), Seconds: check.Int(60, 31536000, optional = true),
+  Count: check.Int(1, 100000000, optional = true), User: check.Id(optional = true)}), out = check.Record({Changed: check.Int(0)}), role = Super,
+  about = "Resolves, ignores, reopens or assigns several issues.")
+
+(** What the dashboard shows of the issues: those first seen in the last 24 hours, those regressed, open, and the
+    version that runs. *)
+AdminIssuesSummary = Get("/admin/issues/summary", out = check.Record({New: check.Int(0), Regressed: check.Int(0), Open: check.Int(0),
+  Version: check.Text(0, 100)}), role = Super, about = "New issues of the last 24 hours, regressions, open ones.")
+
+(** The endpoints of the issues, served by package app. *)
+AdminOfIssues = [AdminIssuesSummary, AdminIssues, AdminIssuesBulk, AdminIssue, AdminIssueState, AdminIssueAssign, AdminIssueNote]

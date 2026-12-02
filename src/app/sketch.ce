@@ -1,0 +1,64 @@
+(* The sketch of a set of times, DDSketch (Masson, Rim and Lee, PVLDB 12(12), 2019): a time x, in milliseconds, counts in
+   the bucket k = ceil(log x / log gamma), of the times in (gamma^(k-1), gamma^k], whose value 2 gamma^k / (gamma + 1)
+   is within alpha of each of them. A quantile is then within alpha of the exact one, its rank exact, whatever the
+   number of times, in at most 1,383 buckets: the times are clamped to [0.001, 1e9]. Two sketches merge with no loss,
+   bucket by bucket: what the dashboard's minutes, its ten minutes and the proof of an issue's routes are made of. *)
+use std/dict
+use std/list
+use std/math
+use std/value
+
+sketchAlpha = 0.01
+SketchGamma = (1 + sketchAlpha) / (1 - sketchAlpha)
+lnGamma = math.Log(SketchGamma)
+
+defn Sketched(sk, ms)
+  (** A sketch with the times ms counted in. Sorted, as a second's are, a run of times of one bucket costs one look up.
+
+        SketchQuantile(Sketched(dict.Dict(), [1, 2, 3, 100]), 4, 0.99) --> 99.503 *)
+  k = 0
+  low = 0
+  top = -1
+  n = 0
+  for x in ms
+    if x > top or x <= low
+      if n > 0
+        sk[k] = dict.GetOr(k, 0, sk) + n
+      end
+      k = math.Ceil(math.Log(if x < 0.001 0.001 else if x > 1e9 1e9 else x end) / lnGamma)
+      low = if k <= (-345) (-1e300) else SketchGamma ^ (k - 1) end
+      top = if k >= 1037 1e300 else SketchGamma ^ k end
+      n = 0
+    end
+    n += 1
+  end
+  if n > 0
+    sk[k] = dict.GetOr(k, 0, sk) + n
+  end
+  sk
+end
+
+defn SketchQuantile(sk, n, q)
+  (** The q-quantile of the n times a sketch counts, at the rank the nearest-rank definition takes, to the microsecond:
+      0 for none. *)
+  if n == 0
+    return 0
+  end
+  rank = list.Max([1, math.Ceil(q * n)])
+  seen = 0
+  for k in list.Sort(dict.Keys(sk))
+    seen += sk[k]
+    if seen >= rank
+      return math.Round(2 * SketchGamma ^ k / (SketchGamma + 1) * 1000) / 1000
+    end
+  end
+  0
+end
+
+defn SketchMerged(sk, other)
+  (** A sketch with the counts of another added, bucket by bucket: DDSketch merges with no loss. *)
+  for k in dict.Keys(other)
+    sk[k] = dict.GetOr(k, 0, sk) + other[k]
+  end
+  sk
+end

@@ -78,7 +78,7 @@ defn isEveryEndpointForSuperOnly()
   ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
   args = {id: 65537, kind: "gadget", user: 65537, name: "beta", Fields: "{}", Super: true, Roles: [], On: true, Email: "x@example.com"}
   wrong = []
-  for e in list.Concat(api.AdminOfApp, list.Concat(api.AdminOfAccounts, [api.AdminJobs, api.AdminJobRetry, api.AdminJobCancel, api.AdminFlags, api.AdminFlag]))
+  for e in list.Concat(list.Concat(api.AdminOfApp, api.AdminOfIssues), list.Concat(api.AdminOfAccounts, [api.AdminJobs, api.AdminJobRetry, api.AdminJobCancel, api.AdminFlags, api.AdminFlag]))
     if e.Method != "LIVE" and dict.Has(e.Name, dict.Dict([{Key: b.Endpoint.Name, Value: true} for b in t.Env.Served]))
       nobody = t.Anyone().Call(e, args)
       member = ana.Call(e, args)

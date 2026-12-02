@@ -1,0 +1,1007 @@
+(* Issues: every error of the app, a request's 500, a handler's bug, an action's, a job's failed try, a page's error,
+   grouped by its fingerprint into one issue, which says when it was first and last seen, how often an hour, in which
+   versions, on which routes and browsers, for how many users and tenants, with a few of its events and their traces;
+   and its state: open, resolved (now, in a version, in the next version), ignored (for a time, until more events),
+   regressed when it comes back in a version it was resolved in or after. A request that fails tells it at once (one
+   message to the recorder of its process, started at the first error: nothing at all while nothing fails) and
+   answers; the recorder writes each issue at most once a second, its counts exact, its events sampled
+   (APP_ISSUES_RATE a minute), each issue and what changed with it in one group of Cepheus. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/crypto
+use std/dict
+use std/encode
+use std/fiber
+use std/json
+use std/list
+use std/log
+use std/math
+use std/metrics
+use std/otel
+use std/result
+use std/sys
+use std/text
+use std/value
+
+(* ---- The fingerprint *)
+
+wordByte(c) = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45 or c >= 128   (* [A-Za-z0-9_-] and UTF-8 *)
+digitByte(c) = c >= 48 and c <= 57
+hexByte(c) = digitByte(c) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+
+defn Normalized(s)
+  (** A message as its group sees it, the values that change from one event to the next masked: the addresses (a URL,
+      an IPv4 or IPv6 address, a memory address 0x…), the quoted values ("…", '…', «…», `…`), the numbers, and the
+      ids (a word of 4 bytes or more that holds a digit: a hash, a UUID, user42), so that "Invoice 42 is paid" and
+      "Invoice 43 is paid" are one issue. What app.Masked left (<email>, <number>, <token>) stays.
+
+        Normalized("Invoice 42 of client 7 is paid already") --> "Invoice <n> of client <n> is paid already"
+        Normalized("This dictionary has no key: the text \"Total\".") --> "This dictionary has no key: the text <q>."
+        Normalized("can't reach 10.0.0.12:5432 nor https://pay.example/v1 at 0x7ffe12ab") --> "can't reach <ip> nor <url> at <addr>"
+        Normalized("session 3f2b9c1e-77aa-4c1b-9d2e-0a1b2c3d4e5f ended") --> "session <id> ended" *)
+  if not value.IsText(s)
+    return ""
+  end
+  out = []
+  for part in text.Split(" ", text.Replace("\n", " ", s))
+    if part != ""
+      out = list.Append(maskedWord(part), out)
+    end
+  end
+  quoted(text.Join(" ", out))
+end
+
+defn maskedWord(p)
+  (** A word of a message, with no space, as Normalized masks it. *)
+  if text.Contains("://", p)
+    return "<url>"
+  end
+  bare = unpunctuated(p)
+  if isIpv4(bare) or isIpv6(bare)
+    return text.Replace(bare, "<ip>", p)
+  end
+  bytes = text.Bytes(p)
+  n = value.Len(bytes)
+  out = []
+  k = 1
+  while k <= n
+    c = bytes[k]
+    if c == 48 and k < n and (bytes[k + 1] == 120 or bytes[k + 1] == 88) and (k == 1 or not wordByte(bytes[k - 1]))
+      j = k + 2
+      while j <= n and hexByte(bytes[j])
+        j += 1
+      end
+      out = list.Append("<addr>", out)
+      k = j
+    else if wordByte(c)
+      j = k
+      digits = 0
+      while j <= n and wordByte(bytes[j])
+        digits += if digitByte(bytes[j]) 1 else 0 end
+        j += 1
+      end
+      length = j - k
+      out = list.Append(if digits == length "<n>" else if digits > 0 and length >= 4 "<id>" else text.ByteSlice(k, j - 1, p) end, out)
+      k = j
+    else
+      out = list.Append(text.ByteSlice(k, k, p), out)
+      k += 1
+    end
+  end
+  text.Join("", out)
+end
+
+defn unpunctuated(p)
+  (** A word without the signs around it: , ; ( ) [ ] { } . *)
+  bytes = text.Bytes(p)
+  sign = c -> c in [44, 59, 40, 41, 91, 93, 123, 125, 46]
+  a = 1
+  b = value.Len(bytes)
+  while a <= b and sign(bytes[a])
+    a += 1
+  end
+  while b >= a and sign(bytes[b])
+    b -= 1
+  end
+  if a > b "" else text.ByteSlice(a, b, p) end
+end
+
+defn isIpv4(w)
+  (** Four numbers of 0 to 255 with dots, and maybe a port. *)
+  host = text.Split(":", w)[1]
+  parts = text.Split(".", host)
+  value.Len(parts) == 4 and list.All([p != "" and text.ByteLength(p) <= 3 and value.IsMissing(text.ByteFindAny("0123456789", 1, p, not = true)) for p in parts])
+end
+
+defn isIpv6(w)
+  (** Groups of hexadecimal digits with colons, at least two, :: or not. *)
+  parts = text.Split(":", text.Replace("[", "", text.Replace("]", "", w)))
+  hexes = list.All([text.ByteLength(p) <= 4 and value.IsMissing(text.ByteFindAny("0123456789abcdefABCDEF", 1, p, not = true)) for p in parts])
+  value.Len(parts) >= 3 and hexes and list.Any([p != "" for p in parts])
+end
+
+(* The marks that open a quoted value and the one that closes each. *)
+quotes = [["\"", "\""], ["'", "'"], ["`", "`"], ["«", "»"]]
+
+defn quoted(s)
+  (** A text with its quoted values masked as <q>: a mark that opens after a space or at the start, closed by the same
+      mark before a space, a sign or the end, 200 bytes at most; an apostrophe inside a word (isn't) opens nothing. *)
+  out = s
+  for q in quotes
+    out = quotedBy(q[1], q[2], out)
+  end
+  out
+end
+
+defn quotedBy(open, close, s)
+  pieces = []
+  k = 1
+  n = text.ByteLength(s)
+  while k <= n
+    at = text.ByteFind(open, k, s)
+    if value.IsMissing(at)
+      break
+    end
+    before = if at == 1 32 else text.Bytes(text.ByteSlice(at - 1, at - 1, s))[1] end
+    from = at + text.ByteLength(open)
+    shut = if wordByte(before) missing else text.ByteFind(close, from, s) end
+    after = if value.IsMissing(shut) or shut + text.ByteLength(close) > n 32 else text.Bytes(text.ByteSlice(shut + text.ByteLength(close), shut + text.ByteLength(close), s))[1] end
+    if value.IsSome(shut) and shut > from and shut - from <= 200 and not wordByte(after)
+      pieces = list.Append("$(text.ByteSlice(k, at - 1, s))<q>", pieces)
+      k = shut + text.ByteLength(close)
+    else
+      pieces = list.Append(text.ByteSlice(k, from - 1, s), pieces)
+      k = from
+    end
+  end
+  pieces = list.Append(text.ByteSlice(k, n, s), pieces)
+  text.Join("", pieces)
+end
+
+defn FramesOf(stack)
+  (** The frames of a stack, the innermost first, {Function, File}, the line and the column left out: Cesia's lines
+      ("in f (src/a.ce:12)", "called from g (std/http.ce:3)"), V8's ("at f (https://x.example/a.js:1:2)", "at
+      a.js:1:2"), Firefox's and Safari's ("f@https://x.example/a.js:1:2"); a file's origin, query and fragment cut,
+      a frame of WebAssembly's code its file "wasm".
+
+        FramesOf("x.ce:3:1: boom\n  in total (src/inv.ce:3)\n  called from pay (src/pay.ce:9)") --> [{Function: "total", File: "src/inv.ce"}, {Function: "pay", File: "src/pay.ce"}]
+        FramesOf("TypeError: x is null\n    at draw (https://app.example/admin/ceres.js:10:4)\n    at https://app.example/a.js?v=2:1:1") --> [{Function: "draw", File: "/admin/ceres.js"}, {Function: "", File: "/a.js"}] *)
+  if not value.IsText(stack)
+    return []
+  end
+  out = []
+  for raw in text.Lines(stack)
+    l = text.Trim(raw)
+    f = missing
+    if text.StartsWith("in ", l) or text.StartsWith("called from ", l)
+      rest = if text.StartsWith("in ", l) text.ByteSlice(4, text.ByteLength(l), l) else text.ByteSlice(13, text.ByteLength(l), l) end
+      open = text.ByteFind(" (", 1, rest)
+      if value.IsSome(open) and text.EndsWith(")", rest)
+        f = {Function: text.ByteSlice(1, open - 1, rest), File: fileOf(text.ByteSlice(open + 2, text.ByteLength(rest) - 1, rest))}
+      end
+    else if text.StartsWith("at ", l)
+      rest = text.ByteSlice(4, text.ByteLength(l), l)
+      open = text.ByteFind(" (", 1, rest)
+      f = if value.IsSome(open) and text.EndsWith(")", rest) {Function: text.ByteSlice(1, open - 1, rest), File: fileOf(text.ByteSlice(open + 2, text.ByteLength(rest) - 1, rest))}
+        else {Function: "", File: fileOf(rest)} end
+    else if text.Contains("@", l) and not text.Contains(" ", l)
+      at = text.ByteFind("@", 1, l)
+      f = {Function: text.ByteSlice(1, at - 1, l), File: fileOf(text.ByteSlice(at + 1, text.ByteLength(l), l))}
+    end
+    if value.IsSome(f) and f.File != ""
+      out = list.Append(f, out)
+    end
+  end
+  out
+end
+
+defn fileOf(loc)
+  (** The file of a place in a stack: its line and column, its origin, its query and fragment cut. *)
+  if text.StartsWith("wasm", loc)
+    return "wasm"
+  end
+  s = loc
+  for k in 1..2
+    cut = text.Split(":", s)
+    last = cut[value.Len(cut)]
+    if value.Len(cut) > 1 and last != "" and value.IsMissing(text.ByteFindAny("0123456789", 1, last, not = true))
+      s = text.Join(":", list.Take(value.Len(cut) - 1, cut))
+    end
+  end
+  scheme = text.ByteFind("://", 1, s)
+  if value.IsSome(scheme)
+    slash = text.ByteFind("/", scheme + 3, s)
+    s = if value.IsMissing(slash) "/" else text.ByteSlice(slash, text.ByteLength(s), s) end
+  end
+  q = text.ByteFindAny("?#", 1, s)
+  if value.IsSome(q) text.ByteSlice(1, q - 1, s) else s end
+end
+
+inApp(file) = file != "" and file != "wasm" and not text.StartsWith("std/", file) and not text.StartsWith("deps/", file) and not text.Contains("/node_modules/", file)
+
+defn cesiaPrefix(m)
+  (** The place a message of Cesia starts with, "src/a.ce:12:5: the text", as {File, Rest}, or missing. *)
+  at = text.ByteFind(".ce:", 1, m)
+  if value.IsMissing(at)
+    return missing
+  end
+  sep = text.ByteFind(": ", at, m)
+  if value.IsMissing(sep) or text.Contains(" ", text.ByteSlice(1, sep - 1, m))
+    return missing
+  end
+  {File: text.ByteSlice(1, at + 2, m), Rest: text.ByteSlice(sep + 2, text.ByteLength(m), m)}
+end
+
+defn PlaceOf(kind, frames, file = missing, route = "")
+  (** The place of an error that its group is made of. A bug of Cesia: the file of its innermost frame of the app (not
+      std/ nor deps/), the line left out, so that a line moved keeps its group and the same bug met by a page and by its
+      server is one issue; without a frame of the app, the innermost file and the route. An error of a browser: its two
+      innermost frames, file and function. Any other: the route, or the job.
+
+        PlaceOf("cesia", [{Function: "total", File: "std/list.ce"}, {Function: "pay", File: "src/pay.ce"}]) --> "src/pay.ce"
+        PlaceOf("cesia", [], file = "std/result.ce", route = "POST /pay") --> "std/result.ce POST /pay"
+        PlaceOf("error", [{Function: "draw", File: "/ceres.js"}, {Function: "", File: "/a.js"}]) --> "/ceres.js draw < /a.js" *)
+  if kind == "cesia"
+    mine = list.FindFirst(f -> inApp(f.File), frames)
+    if value.IsSome(mine)
+      return mine.File
+    end
+    if value.IsText(file) and inApp(file)
+      return file
+    end
+    first = if value.IsText(file) file else if value.Len(frames) > 0 frames[1].File else "" end
+    return text.Trim("$first $route")
+  end
+  if kind in ["error", "rejection", "trap"] and value.Len(frames) > 0
+    return text.Join(" < ", [text.Trim("$(f.File) $(f.Function)") for f in list.Take(2, frames)])
+  end
+  route
+end
+
+defn Fingerprint(kind, place, message, keys, own = missing)
+  (** The fingerprint of a group: 16 hexadecimal digits of the BLAKE2b of its kind, its place and its message as
+      Normalized masks it; own, an app's own name of the group (an Err's Fingerprint, a rule of APP_ISSUES_GROUPS), in
+      place of all three. *)
+  input = if value.IsText(own) and own != "" "v1 own\n$own" else "v1\n$kind\n$place\n$(Normalized(message))" end
+  encode.Hex(text.ByteSlice(1, 8, crypto.Blake2b(input, keys, size = 16)))
+end
+
+defn globbed(pattern, s)
+  (** Does s match pattern, * any run of bytes, any case. *)
+  parts = text.Split("*", text.Lower(pattern))
+  t = text.Lower(s)
+  if value.Len(parts) == 1
+    return parts[1] == t
+  end
+  if not text.StartsWith(parts[1], t) or not text.EndsWith(parts[value.Len(parts)], t)
+    return false
+  end
+  k = text.ByteLength(parts[1]) + 1
+  for p in list.Take(value.Len(parts) - 1, list.Skip(1, parts))
+    if p != ""
+      at = text.ByteFind(p, k, t)
+      if value.IsMissing(at)
+        return false
+      end
+      k = at + text.ByteLength(p)
+    end
+  end
+  k <= text.ByteLength(t) - text.ByteLength(parts[value.Len(parts)]) + 1
+end
+
+defn RuleOf(rules, kind, place, message)
+  (** The group an app's rule names for an error, or missing: rules as APP_ISSUES_GROUPS writes them, name=pattern with
+      commas, each pattern matched against "kind place message", * any.
+
+        RuleOf("mail=*smtp*,db=err:cepheus*", "err:cepheus.unreachable", "GET /x", "down") --> "db"
+        RuleOf("", "cesia", "src/a.ce", "boom") --> missing *)
+  if not value.IsText(rules) or rules == ""
+    return missing
+  end
+  whole = "$kind $place $message"
+  for r in text.Split(",", rules)
+    at = text.ByteFind("=", 1, r)
+    if value.IsSome(at) and globbed(text.Trim(text.ByteSlice(at + 1, text.ByteLength(r), r)), whole)
+      return text.Trim(text.ByteSlice(1, at - 1, r))
+    end
+  end
+  missing
+end
+
+(* ---- An error told *)
+
+defn VersionOf(env)
+  (** The version of the app that runs: the setting Version (APP_VERSION), else the one app.Of gives. *)
+  v = dict.Get("Version", env.Settings)
+  if value.IsText(v) v else env.App.Version end
+end
+
+defn issueTitle(message)
+  (** The title of an issue: the first line of its message, 200 bytes at most. *)
+  line = if value.IsText(message) text.Trim(text.Split("\n", message)[1]) else "" end
+  t = if line == "" "(no message)" else line end
+  if text.ByteLength(t) > 200 text.ByteSlice(1, 200, t) else t end
+end
+
+defn issueOf(env, e)
+  (** An error as its issue keeps it: its fingerprint, kind, place, title, message and stack masked, and what it tells
+      of where it happened. *)
+  s = env.Settings
+  kind = if value.IsText(dict.Get("Kind", e)) e.Kind else "error" end
+  message = Masked(dict.GetOr("Message", "", e), most = 1000)
+  stack = if value.IsText(dict.Get("Stack", e)) Masked(e.Stack, most = 4000) else "" end
+  file = dict.Get("File", e)
+  pre = if kind == "cesia" cesiaPrefix(message) else missing end
+  if value.IsSome(pre)
+    message = pre.Rest
+    file = if value.IsText(file) file else pre.File end
+  end
+  route = if value.IsText(dict.Get("Route", e)) e.Route else "" end
+  frames = FramesOf(stack)
+  place = if value.IsText(dict.Get("Place", e)) e.Place else PlaceOf(kind, frames, file = file, route = route) end
+  rule = RuleOf(dict.Get("IssuesGroups", s), kind, place, message)
+  own = if value.IsText(dict.Get("Fingerprint", e)) e.Fingerprint else rule end
+  {Fp: Fingerprint(kind, place, message, env.Keys, own = own), Kind: kind, Place: place, Title: issueTitle(message), Message: message,
+    Stack: if stack == "" and value.IsText(file) "in ? ($file:$(dict.GetOr("Line", "?", e)))" else stack end,
+    Side: dict.GetOr("Side", "server", e), Version: if value.IsText(dict.Get("Version", e)) e.Version else VersionOf(env) end, Route: route,
+    User: dict.Get("User", e), Tenant: dict.Get("Tenant", e), Trace: dict.Get("Trace", e), Browser: dict.Get("Browser", e), Os: dict.Get("Os", e),
+    Untrusted: dict.Get("Untrusted", e) == true, Count: if value.IsInt(dict.Get("Count", e)) and e.Count > 0 list.Min(e.Count, 1000) else 1 end,
+    Request: dict.Get("Request", e)}
+end
+
+defn Report(x, e)
+  (** Tells the issues of the app of an error, and gives its fingerprint (missing when APP_ISSUES is off): x is the
+      request r of a handler, or env; e is {Message} and any of Kind (cesia for a bug, err:… for an Err, the type of a
+      page's error), Place (else made of its stack), Stack, File, Route, Side (server, client, job), User, Tenant,
+      Trace (the trace id; the fiber's own when missing), Browser, Os, Version (the app's own when missing),
+      Untrusted, Count, Request, and Fingerprint, the app's own name of its group. Nothing is written in the caller's
+      fiber: the recorder of the process gets it, and the caller goes on at once. What app.Fail's fingerprint and
+      Centauri's own 500s, bugs and failed jobs come through. *)
+  env = if dict.Has("Env", x) x.Env else x end
+  if dict.GetOr("Issues", "on", env.Settings) == "off" or not value.IsDict(e)
+    return missing
+  end
+  told = e
+  if value.IsDict(x) and dict.Has("Env", x)
+    if value.IsMissing(dict.Get("User", told)) and value.IsDict(dict.Get("User", x))
+      told.User = x.User.Id
+      told.Tenant = dict.Get("Tenant", x.User)
+    end
+    if value.IsMissing(dict.Get("Route", told))
+      told.Route = dict.Get("Route", x)
+    end
+    if value.IsMissing(dict.Get("Request", told))
+      told.Request = dict.Get("Id", x)
+    end
+  end
+  if value.IsMissing(dict.Get("Trace", told))
+    c = otel.Current()
+    told.Trace = if value.IsDict(c) c.TraceId else missing end
+  end
+  waiting = fiber.Recall("issues.waiting", 0, env.Own)
+  n = if value.IsInt(waiting) waiting else 0 end
+  if n >= waitingMost
+    metrics.Add("centauri_issues_dropped_total", labels = {why: "full"})
+    return missing
+  end
+  i = issueOf(env, told)
+  rec = recorder(env)
+  fiber.Remember("issues.waiting", n + 1, 1e300, env.Own)
+  fiber.Send({Issue: i, At: env.Now()}, rec.Ch)
+  i.Fp
+end
+
+(** The errors that wait for the recorder, at most: past them, while it writes behind a flood, an error is let go and
+    counted (centauri_issues_dropped_total), so that its memory stays bounded. *)
+waitingMost = 10000
+
+defn recorder(env)
+  (** The recorder of the issues of this process, started at the first error: one fiber, which gathers what the
+      requests tell and writes each issue at most once a second. *)
+  got = fiber.Recall("issues", 0, env.Own)
+  if value.IsSome(got)
+    return got
+  end
+  made = {Ch: fiber.Channel()}
+  (* no wait between the Recall and the Remember: two errors at once never start two *)
+  fiber.Remember("issues", made, 1e300, env.Own)
+  fiber.Spawn(() -> supervised(env, made))
+  made
+end
+
+defn supervised(env, rec)
+  (** The recorder kept running: a bug that stops it is logged, and it starts again on the same channel, what it held
+      lost (the counts of at most a second), the error that made it stop let go. *)
+  while true
+    done = fiber.Wait(fiber.Spawn(() -> recording(env, rec)))
+    log.Error("issues: the recorder stopped on a bug; it starts again", {Error: if result.IsErr(done) dict.GetOr("Message", "", done.Error) else "" end})
+    metrics.Add("centauri_issues_dropped_total", labels = {why: "bug"})
+  end
+end
+
+defn IssuesFlush(env, timeout = 10)
+  (** Writes at once what the recorder of this process gathered: what a test asks before it reads the issues, and Run
+      at the stop. Nothing when no error was told. *)
+  got = fiber.Recall("issues", 0, env.Own)
+  if value.IsMissing(got)
+    return missing
+  end
+  done = fiber.Channel(size = 1)
+  fiber.Send({Flush: done}, got.Ch)
+  _ = fiber.Receive(done, timeout = timeout)
+  missing
+end
+
+(** The groups the recorder holds between two writes, at most; past them an error counts in the issue of overflow. *)
+heldMost = 1000
+
+defn recording(env, rec)
+  (** The recorder: each error told added to its group, and every second the groups that changed written, in a fiber of
+      their own: a bug of a write is logged and the recorder goes on, what that write held let go. *)
+  held = {Groups: dict.Dict(), Minutes: dict.Dict()}
+  next = sys.Now() + 1
+  while true
+    got = fiber.Receive(rec.Ch, timeout = list.Max([0, next - sys.Now()]))
+    flush = missing
+    if result.IsOk(got)
+      if dict.Has("Flush", got.Value)
+        flush = got.Value.Flush
+      else
+        waiting = fiber.Recall("issues.waiting", 0, env.Own)
+        fiber.Remember("issues.waiting", if value.IsInt(waiting) and waiting > 0 waiting - 1 else 0 end, 1e300, env.Own)
+        held.Groups = gathered(held.Groups, got.Value.Issue, got.Value.At, env.Keys)
+      end
+    end
+    if value.IsSome(flush) or sys.Now() >= next
+      if value.Len(held.Groups) > 0
+        done = fiber.Wait(fiber.Spawn(() -> writtenAll(env, held)))
+        if result.IsOk(done)
+          held = done.Value
+        else
+          log.Error("issues: the recorder stopped while it wrote; it goes on", {Error: dict.GetOr("Message", "", done.Error)})
+          held.Groups = dict.Dict()
+        end
+      end
+      next = sys.Now() + 1
+    end
+    if value.IsSome(flush)
+      fiber.Send(true, flush)
+    end
+  end
+end
+
+defn countedIn(d, key, n)
+  (** A dict of counts with n more for key. *)
+  if value.IsMissing(key) or key == ""
+    return d
+  end
+  k = value.Text(key)
+  d[k] = dict.GetOr(k, 0, d) + n
+  d
+end
+
+defn gathered(groups, i, at, keys)
+  (** The groups held with an error added to its own: its count, its times, its versions, routes, browsers, systems,
+      users and tenants (their hashes, as SeenWith keeps them), hours, its first event of each version and its newest. *)
+  fp = i.Fp
+  if not dict.Has(fp, groups) and value.Len(groups) >= heldMost
+    fp = "overflow"
+    i = dict.Merge(i, {Fp: fp, Kind: "overflow", Place: "", Title: "More groups at once than the recorder holds: counted here"})
+  end
+  g = dict.Get(fp, groups)
+  if value.IsMissing(g)
+    g = {Fp: fp, Kind: i.Kind, Place: i.Place, Title: i.Title, Message: i.Message, Stack: i.Stack, Sides: {}, Count: 0, First: at, Last: at,
+      Versions: {}, Firsts: {}, Routes: {}, Browsers: {}, Oses: {}, Users: [], Tenants: [], Hours: {}, Newest: missing, Untrusted: true}
+  end
+  n = i.Count
+  g.Count += n
+  g.First = list.Min(g.First, at)
+  g.Last = list.Max(g.Last, at)
+  g.Sides[i.Side] = true
+  g.Untrusted = g.Untrusted and i.Untrusted
+  g.Versions = countedIn(g.Versions, i.Version, n)
+  g.Routes = countedIn(g.Routes, i.Route, n)
+  g.Browsers = countedIn(g.Browsers, i.Browser, n)
+  g.Oses = countedIn(g.Oses, i.Os, n)
+  g.Hours = countedIn(g.Hours, Hour(at), n)
+  ev = {At: at, Version: i.Version, Message: i.Message, Stack: i.Stack, Route: i.Route, Trace: i.Trace, Side: i.Side, Browser: i.Browser, Os: i.Os,
+    User: i.User, Tenant: i.Tenant, Request: i.Request, Untrusted: i.Untrusted}
+  if not dict.Has(i.Version, g.Firsts)
+    g.Firsts[i.Version] = ev
+  end
+  g.Newest = ev
+  if value.IsSome(i.User)
+    g.Users = SeenWith(g.Users, [hashOf(i.User, keys)]).Set
+  end
+  if value.IsSome(i.Tenant)
+    g.Tenants = SeenWith(g.Tenants, [hashOf(i.Tenant, keys)]).Set
+  end
+  groups[fp] = g
+  groups
+end
+
+(** The groups the recorder writes in a second at most; the others wait for the next. *)
+writtenMost = 200
+
+defn writtenAll(env, held)
+  (** The groups held, written, each in its group of Cepheus: those that could not be (the database away) kept for the
+      next second, their counts with them; gives held as it is then. *)
+  keep = dict.Dict()
+  done = 0
+  st = {Deploys: missing, Count: missing}
+  for p in dict.Pairs(held.Groups)
+    g = p.Value
+    if done >= writtenMost
+      keep[p.Key] = g
+    else
+      done += 1
+      minute = math.Floor(g.Last / 60)
+      r = dict.GetOr(g.Fp, {Minute: minute, N: 0}, held.Minutes)
+      r = if r.Minute == minute r else {Minute: minute, N: 0} end
+      sample = r.N < env.Settings.IssuesRate
+      got = issueWrites(env, g, sample, st)
+      if result.IsOk(got)
+        st = got.Value
+        if sample
+          r.N += 1
+        end
+        held.Minutes[g.Fp] = r
+      else if dict.Get("Code", got.Error) in ["unreachable", "busy", "timeout", "conflict", "unique"]
+        keep[p.Key] = g
+      else
+        log.Error("issues: an issue can't be written", {Issue: g.Fp, Error: dict.GetOr("Message", "", got.Error)})
+      end
+    end
+  end
+  if value.Len(held.Minutes) > 10000
+    held.Minutes = dict.Dict()
+  end
+  held.Groups = keep
+  held
+end
+
+defn issueWrites(env, g, sample, st)
+  (** An issue written with a group of the recorder, read and written again on a conflict, three times at most: an Ok
+      of what the recorder keeps from one write to the next. *)
+  got = issueWritten(env, g, sample, st)
+  tries = 1
+  while tries < 3 and result.IsErr(got) and dict.Get("Code", got.Error) in ["conflict", "unique"]
+    got = issueWritten(env, g, sample, got.Error.St)
+    tries += 1
+  end
+  got
+end
+
+(* ---- What an issue keeps *)
+
+(** The hour of a time, a whole number of hours since 1970.
+
+      Hour(7201.5) --> 2 *)
+Hour(t) = math.Div(math.Floor(t), 3600)
+
+defn hoursText(hours, now, keep)
+  (** The counts an hour as an issue keeps them, "hour:count," the oldest first, the hours of the last keep days. *)
+  low = Hour(now) - keep * 24
+  ks = list.Sort([text.Number(k) for k in dict.Keys(hours) if text.Number(k) > low])
+  text.Join(",", ["$k:$(hours["$k"])" for k in ks])
+end
+
+defn HoursOf(t)
+  (** The counts an hour of an issue's Hours, a dict of the hour (since 1970) as text to its count.
+
+        HoursOf("490000:3,490002:1")["490002"] --> 1 *)
+  out = dict.Dict()
+  if not value.IsText(t)
+    return out
+  end
+  for pair in text.Split(",", t)
+    kv = text.Split(":", pair)
+    if value.Len(kv) == 2 and value.IsNumber(text.Number(kv[2]))
+      out[kv[1]] = text.Number(kv[2])
+    end
+  end
+  out
+end
+
+defn topOf(d, most)
+  (** The most entries of a dict of counts, the largest kept. *)
+  if value.Len(d) <= most
+    return d
+  end
+  dict.Dict(list.Take(most, list.Reverse(list.SortBy(p -> p.Value, dict.Pairs(d)))))
+end
+
+(* The registers of a HyperLogLog (Flajolet, Fusy, Gandouet and Meunier, 2007): 256, a standard error of 1.04 / 16, 6.5 %;
+   a register's value a character of this alphabet. *)
+hllDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+hllSize = 256
+
+defn hashOf(id, keys)
+  (** The 16 hexadecimal digits that stand for an id in the sets of an issue: its BLAKE2b, so that a set holds no id. *)
+  encode.Hex(text.ByteSlice(1, 8, crypto.Blake2b("issue who $id", keys, size = 16)))
+end
+
+defn hllAdded(regs, h)
+  (** The registers of a HyperLogLog with the hash h (16 hexadecimal digits) counted in: its first byte picks the
+      register, the zeros before the first 1 of the rest give its rank. *)
+  bytes = text.Bytes(h)
+  hex = c -> (if c <= 57 c - 48 else if c >= 97 c - 87 else c - 55 end)
+  index = hex(bytes[1]) * 16 + hex(bytes[2]) + 1
+  rank = 1
+  for c in list.Skip(2, bytes)
+    v = hex(c)
+    if v == 0
+      rank += 4
+    else
+      rank += if v >= 8 0 else if v >= 4 1 else if v >= 2 2 else 3 end
+      break
+    end
+  end
+  old = text.ByteFind(text.ByteSlice(index, index, regs), 1, hllDigits) - 1
+  if rank <= old
+    return regs
+  end
+  "$(text.ByteSlice(1, index - 1, regs))$(text.ByteSlice(rank + 1, rank + 1, hllDigits))$(text.ByteSlice(index + 1, hllSize, regs))"
+end
+
+defn hllCount(regs)
+  (** The number of different ids a HyperLogLog counts: the harmonic mean of its registers, by linear counting while
+      some are empty and the count is small. *)
+  sum = 0
+  zeros = 0
+  for c in text.Chars(regs)
+    v = text.ByteFind(c, 1, hllDigits) - 1
+    sum += 2 ^ (-v)
+    zeros += if v == 0 1 else 0 end
+  end
+  e = 0.7182725 * hllSize * hllSize / sum
+  math.Div(math.Round(if e <= 2.5 * hllSize and zeros > 0 hllSize * math.Log(hllSize / zeros) else e end), 1)
+end
+
+defn SeenWith(set, hashes)
+  (** A set of an issue with hashes added: the hashes themselves while it holds 64 at most, counted exactly; past them
+      a HyperLogLog of 256 registers, 6.5 % off. {Set, Count}.
+
+        SeenWith(missing, ["00aa", "00bb", "00aa"]).Count --> 2 *)
+  s = if value.IsMissing(set) [] else set end
+  if value.IsArray(s)
+    for h in hashes
+      if not (h in s)
+        s = list.Append(h, s)
+      end
+    end
+    if value.Len(s) <= 64
+      return {Set: s, Count: value.Len(s)}
+    end
+    regs = text.Repeat(hllSize, "0")
+    for h in s
+      regs = hllAdded(regs, h)
+    end
+    return {Set: {H: regs}, Count: list.Max(65, hllCount(regs))}
+  end
+  regs = s.H
+  for h in hashes
+    regs = hllAdded(regs, h)
+  end
+  {Set: {H: regs}, Count: list.Max(65, hllCount(regs))}
+end
+
+defn SeenMerged(a, b)
+  (** Two sets of an issue as one, either a list of hashes or a HyperLogLog: {Set, Count}, as SeenWith gives. Two
+      HyperLogLogs merge with no loss, register by register, the larger kept.
+
+        SeenMerged(["00aa"], ["00bb", "00aa"]).Count --> 2 *)
+  if value.IsArray(b)
+    return SeenWith(a, b)
+  end
+  if value.IsMissing(a) or value.IsArray(a)
+    return SeenWith(b, if value.IsArray(a) a else [] end)
+  end
+  x = text.Chars(a.H)
+  y = text.Chars(b.H)
+  regs = text.Join("", [if text.ByteFind(x[k], 1, hllDigits) >= text.ByteFind(y[k], 1, hllDigits) x[k] else y[k] end for k in 1..hllSize])
+  {Set: {H: regs}, Count: list.Max(65, hllCount(regs))}
+end
+
+defn dotted(v)
+  (** The numbers of a version written as dotted numbers (1.4.2, v1.4), or missing. *)
+  t = if text.StartsWith("v", v) text.ByteSlice(2, text.ByteLength(v), v) else v end
+  parts = text.Split(".", t)
+  if list.All([p != "" and value.IsMissing(text.ByteFindAny("0123456789", 1, p, not = true)) for p in parts]) [text.Number(p) for p in parts] else missing end
+end
+
+defn AtLeast(a, b, deploys = {})
+  (** Is version a the same as b or after it: by their numbers when both are dotted numbers (1.10 after 1.9), else by
+      their first deploy (deploys: each version's first start); a version never deployed counts as after.
+
+        AtLeast("1.10", "1.9") --> true
+        AtLeast("1.3.9", "1.4") --> false
+        AtLeast("b7c1", "a9f2", deploys = {a9f2: 100, b7c1: 200}) --> true *)
+  if a == b
+    return true
+  end
+  da = dotted(a)
+  db = dotted(b)
+  if value.IsSome(da) and value.IsSome(db)
+    for k in 1..list.Max(value.Len(da), value.Len(db))
+      x = if k <= value.Len(da) da[k] else 0 end
+      y = if k <= value.Len(db) db[k] else 0 end
+      if x != y
+        return x > y
+      end
+    end
+    return true
+  end
+  fa = dict.Get(a, deploys)
+  fb = dict.Get(b, deploys)
+  if value.IsSome(fa) and value.IsSome(fb) fa >= fb else value.IsMissing(fa) end
+end
+
+defn Deploys(db)
+  (** Each version's first start, from the events "deploy": an Ok of a dict of the version to its time. *)
+  rows = cepheus.Find(3, (e, at, v) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, v]], Give: {At: at, Version: v}, Limit: 10000}, db)?
+  out = dict.Dict()
+  for r in rows
+    if not dict.Has(r.Version, out) or r.At < out[r.Version]
+      out[r.Version] = r.At
+    end
+  end
+  result.Ok(out)
+end
+
+defn Deployed(env)
+  (** The start of a version, an event "deploy" (its Detail the version), when the last one written names another: the
+      marks of the charts of the issues, and the point after which a version resolved is proven. Run writes it. *)
+  v = VersionOf(env)
+  last = cepheus.Find(3, (e, at, d) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, d]], Give: {At: at, Version: d},
+    Sort: [cepheus.Desc(at)], Limit: 1}, env.Db)?
+  if value.Len(last) > 0 and last[1].Version == v
+    return result.Ok(false)
+  end
+  Note(env, "deploy", v, route = "")?
+  result.Ok(true)
+end
+
+defn regresses(res, version, at, deploys)
+  (** Does an event of this version, at this time, bring back an issue resolved so: now (any later one of the version
+      resolved in, or after), in a version (one of it or after), in the next version (one after it). *)
+  if not value.IsDict(res)
+    return false
+  end
+  if res.Mode == "next"
+    return version != res.Version and AtLeast(version, res.Version, deploys = deploys)
+  end
+  if res.Mode == "now" and at <= res.At
+    return false
+  end
+  AtLeast(version, res.Version, deploys = deploys)
+end
+
+defn issueWritten(env, g, sample, st0)
+  (** One write of an issue: made at its first event (and its event issue-new, its alert new), else read and written
+      with what came since, its state moved (a resolved one that comes back regressed, its alert regressed; an ignored
+      one whose time or count passed open again), its sample written and the oldest let go, all in one group, with an
+      Expect on its count of events: two processes that write it at once, one is refused and reads it again. *)
+  s = env.Settings
+  db = env.Db
+  st = st0
+  now = env.Now()
+  found = cepheus.Find(1, i -> {Where: [[i, Issue.Fingerprint, g.Fp]], Give: {Id: i}}, db)?
+  sides = text.Join(",", list.Sort(dict.Keys(g.Sides)))
+  if value.Len(found) == 0
+    if value.IsMissing(st.Count)
+      c = cepheus.Find(2, (i, f) -> {Where: [[i, Issue.Fingerprint, f]], Give: {N: cepheus.Count()}}, db)
+      st.Count = if result.IsOk(c) and value.Len(c.Value) > 0 c.Value[1].N else 0 end
+    end
+    if st.Count >= s.IssuesMost and g.Fp != "overflow"
+      o = dict.Merge(g, {Fp: "overflow", Kind: "overflow", Place: "", Title: "More groups than APP_ISSUES_MOST ($(s.IssuesMost)): their events are counted here"})
+      return issueWritten(env, o, sample, st)
+    end
+    u = SeenMerged(missing, g.Users)
+    t = SeenMerged(missing, g.Tenants)
+    d = {Versions: dict.Dict([{Key: v.Key, Value: {N: v.Value, First: g.Firsts[v.Key].At}} for v in dict.Pairs(g.Versions)]), Routes: topOf(g.Routes, 20),
+      Browsers: topOf(g.Browsers, 10), Oses: topOf(g.Oses, 10), U: u.Set, T: t.Set, Message: g.Message, Stack: g.Stack, Untrusted: g.Untrusted,
+      FirstVersion: firstVersion(g), Regressions: 0, Notes: []}
+    fields = {Fingerprint: g.Fp, State: "open", Title: g.Title, Kind: g.Kind, Place: g.Place, Side: sides, First: g.First, Last: g.Last, Events: g.Count,
+      Users: u.Count, Tenants: t.Count, Version: newestVersion(g), Alert: "new", Hours: hoursText(g.Hours, now, s.IssuesKeep), Detail: json.Text(d)}
+    ops = Facts(Issue, cepheus.New(1), fields)
+    ops = list.Concat(ops, sampleOps(cepheus.New(1), samplesOf(g, {}, true, true), 2))
+    route = list.First(dict.Keys(g.Routes))
+    ops = list.Concat(ops, Facts(Event, cepheus.New(9), {At: now, Kind: "issue-new", Ip: "", Route: if value.IsText(route) route else "" end, Detail: "$(g.Title) [$(g.Fp)]"}))
+    made = cepheus.Write(ops, db, why = "issue $(g.Fp)")
+    if result.IsErr(made)
+      return result.Err(dict.Put("St", st, made.Error))
+    end
+    st.Count += 1
+    metrics.Add("centauri_issues_total", labels = {event: "new"})
+    return result.Ok(st)
+  end
+  id = found[1].Id
+  old = cepheus.Get(Issue, id, db)?
+  parsed = json.Parse(dict.GetOr("Detail", "{}", old))
+  d = if result.IsOk(parsed) and value.IsDict(parsed.Value) parsed.Value else {} end
+  state = old.State
+  alert = dict.Get("Alert", old)
+  events = []
+  newVersions = [v for v in dict.Keys(g.Versions) if not dict.Has(v, dict.GetOr("Versions", {}, d))]
+  if state == "resolved"
+    if value.IsMissing(st.Deploys)
+      st.Deploys = result.UnwrapOr({}, Deploys(db))
+    end
+    back = list.FindFirst(v -> regresses(dict.Get("Resolve", d), v, g.Firsts[v].At, st.Deploys), list.SortBy(v -> g.Firsts[v].At, dict.Keys(g.Firsts)))
+    if value.IsSome(back)
+      state = "regressed"
+      alert = "regressed"
+      d.Regressions = dict.GetOr("Regressions", 0, d) + 1
+      d.RegressedAt = g.Firsts[back].At
+      d.RegressedIn = back
+      events = list.Append({Kind: "issue-regressed", Detail: "$(g.Title) [$(g.Fp)] in $back"}, events)
+      metrics.Add("centauri_issues_total", labels = {event: "regressed"})
+    end
+  else if state == "ignored"
+    ig = dict.GetOr("Ignore", {}, d)
+    if (value.IsNumber(dict.Get("Until", ig)) and now >= ig.Until) or (value.IsNumber(dict.Get("Count", ig)) and old.Events + g.Count >= ig.Count)
+      state = "open"
+      d.Ignore = missing
+      events = list.Append({Kind: "issue-reopened", Detail: "$(old.Title) [$(g.Fp)]: its ignore ended"}, events)
+    end
+  end
+  vs = dict.GetOr("Versions", {}, d)
+  for v in dict.Pairs(g.Versions)
+    was = dict.Get(v.Key, vs)
+    vs[v.Key] = if value.IsDict(was) {N: was.N + v.Value, First: was.First} else {N: v.Value, First: g.Firsts[v.Key].At} end
+  end
+  if value.Len(vs) > 20
+    vs = dict.Dict(list.Take(20, list.Reverse(list.SortBy(p -> p.Value.First, dict.Pairs(vs)))))
+  end
+  d.Versions = vs
+  d.Routes = topOf(merge(dict.GetOr("Routes", {}, d), g.Routes), 20)
+  d.Browsers = topOf(merge(dict.GetOr("Browsers", {}, d), g.Browsers), 10)
+  d.Oses = topOf(merge(dict.GetOr("Oses", {}, d), g.Oses), 10)
+  u = SeenMerged(dict.Get("U", d), g.Users)
+  t = SeenMerged(dict.Get("T", d), g.Tenants)
+  d.U = u.Set
+  d.T = t.Set
+  d.Untrusted = dict.Get("Untrusted", d) == true and g.Untrusted
+  hours = merge(HoursOf(old.Hours), g.Hours)
+  oldSides = text.Split(",", dict.GetOr("Side", "", old))
+  allSides = list.Sort(list.Unique([x for x in list.Concat(oldSides, dict.Keys(g.Sides)) if x != ""]))
+  spike = Spiking(hours, now, s.IssuesSpike, s.IssuesSpikeMin)
+  if spike and state != "ignored" and (not value.IsNumber(dict.Get("SpikedAt", d)) or now - d.SpikedAt > 6 * 3600) and alert != "new" and alert != "regressed"
+    alert = "spike"
+    d.SpikedAt = now
+    events = list.Append({Kind: "issue-spike", Detail: "$(old.Title) [$(g.Fp)]: $(dict.GetOr("$(Hour(now))", 0, hours)) this hour"}, events)
+  end
+  fields = {State: state, Last: list.Max(old.Last, g.Last), Events: old.Events + g.Count, Users: u.Count, Tenants: t.Count, Side: text.Join(",", allSides),
+    Version: newestOf(dict.GetOr("Version", "", old), newestVersion(g), st), Alert: alert, Hours: hoursText(hours, now, s.IssuesKeep), Detail: json.Text(d)}
+  ops = list.Concat([cepheus.Expect(id, Issue.Events, old.Events)], changes(Issue, id, old, fields))
+  samples = samplesOf(g, dict.Dict([{Key: v, Value: true} for v in newVersions]), sample, false)
+  ops = list.Concat(ops, sampleOps(id, samples, 2))
+  if value.Len(samples) > 0
+    ops = list.Concat(ops, prunedSamples(id, s.IssuesSamples, value.Len(samples), db)?)
+  end
+  k = 9
+  for e in events
+    ops = list.Concat(ops, Facts(Event, cepheus.New(k), {At: now, Kind: e.Kind, Ip: "", Route: "", Detail: e.Detail}))
+    k += 1
+  end
+  made = cepheus.Write(ops, db, why = "issue $(g.Fp)")
+  if result.IsErr(made)
+    return result.Err(dict.Put("St", st, made.Error))
+  end
+  result.Ok(st)
+end
+
+defn merge(a, b)
+  (** Two dicts of counts added. *)
+  out = a
+  for p in dict.Pairs(b)
+    out[p.Key] = dict.GetOr(p.Key, 0, out) + p.Value
+  end
+  out
+end
+
+defn firstVersion(g)
+  (** The version of a group's first event. *)
+  firsts = list.SortBy(e -> e.At, dict.Values(g.Firsts))
+  if value.Len(firsts) > 0 firsts[1].Version else "" end
+end
+
+newestVersion(g) = if value.IsSome(g.Newest) g.Newest.Version else "" end   (* The version of a group's newest event. *)
+
+defn newestOf(a, b, st)
+  (** The later of two versions, by AtLeast. *)
+  if a == "" or a == b
+    return b
+  end
+  if b == ""
+    return a
+  end
+  if AtLeast(b, a, deploys = if value.IsDict(st.Deploys) st.Deploys else {} end) b else a end
+end
+
+defn changes(kind, id, old, fields)
+  (** The operations that give a thing these fields: each value that changed retracted and the new one added; a
+      missing one only retracted. *)
+  ops = []
+  for p in dict.Pairs(fields)
+    was = dict.Get(p.Key, old)
+    if not value.Equal(was, p.Value)
+      if value.IsSome(was)
+        ops = list.Append(cepheus.Retract(id, kind[p.Key], was), ops)
+      end
+      if value.IsSome(p.Value)
+        ops = list.Append(cepheus.Add(id, kind[p.Key], p.Value), ops)
+      end
+    end
+  end
+  ops
+end
+
+defn samplesOf(g, fresh, newest, all)
+  (** The events of a group to keep as samples: the first of each version new to its issue (fresh; all of them for a
+      new issue), and its newest when the rate lets it. *)
+  out = []
+  for v in dict.Keys(g.Firsts)
+    if all or dict.Has(v, fresh)
+      out = list.Append(g.Firsts[v], out)
+    end
+  end
+  if newest and value.IsSome(g.Newest) and not list.Any([e.At == g.Newest.At and e.Message == g.Newest.Message for e in out])
+    out = list.Append(g.Newest, out)
+  end
+  list.Take(5, out)
+end
+
+defn sampleOps(issue, samples, from)
+  (** The facts of the samples of an issue, new things of the group from the number from. *)
+  ops = []
+  k = from
+  for e in samples
+    ops = list.Concat(ops, Facts(IssueEvent, cepheus.New(k), {Issue: issue, At: e.At, Version: e.Version,
+      Detail: json.Text(dict.Dict([p for p in dict.Pairs(e) if value.IsSome(p.Value) and not (p.Key in ["At", "Version"])]))}))
+    k += 1
+  end
+  ops
+end
+
+defn prunedSamples(id, most, coming, db)
+  (** The operations that let go of the samples of an issue past those it keeps: the first of each version, and the
+      most newest, the coming ones counted among them; an Ok of them. *)
+  rows = cepheus.Find(3, (x, at, v) -> {Where: [[x, IssueEvent.Issue, id], [x, IssueEvent.At, at], [x, IssueEvent.Version, v]], Give: {Id: x, At: at, Version: v},
+    Sort: [cepheus.Desc(at)], Limit: 200}, db)?
+  if value.Len(rows) + coming <= most + 20
+    return result.Ok([])
+  end
+  firsts = dict.Dict()
+  for r in rows
+    firsts[r.Version] = r.Id   (* the newest first: the last one written for a version is its first *)
+  end
+  firstIds = dict.Values(firsts)
+  ops = []
+  kept = coming
+  for r in rows
+    if not (r.Id in firstIds)
+      if kept < most
+        kept += 1
+      else
+        ops = list.Concat(ops, Gone(IssueEvent, r.Id, db)?)
+      end
+    end
+  end
+  result.Ok(ops)
+end
+
+defn Spiking(hours, now, factor, least)
+  (** Is the hour of now a spike of an issue: at least least events, and factor times its mean an hour over the 24
+      hours before it.
+
+        Spiking({"100": 1, "101": 1, "124": 40}, 124 * 3600 + 10, 10, 20) --> true
+        Spiking({"110": 100, "124": 40}, 124 * 3600 + 10, 10, 20) --> false *)
+  h = Hour(now)
+  this = dict.GetOr("$h", 0, hours)
+  if this < least
+    return false
+  end
+  before = list.Sum([dict.GetOr("$(h - k)", 0, hours) for k in 1..24])
+  this >= factor * list.Max(before / 24, 1 / 24)
+end

@@ -87,6 +87,17 @@ Core = {
   TelemetryGeo: check.OneOf(["off", "country", "city"], optional = true, default = "city"),
   TelemetryGeoFile: check.Text(1, 1000, optional = true),
   TelemetryMost: check.Int(1, 10000000, optional = true, default = 6000),
+  Version: check.Text(1, 100, optional = true),
+  Issues: check.OneOf(["on", "off"], optional = true, default = "on"),
+  IssuesClient: check.OneOf(["on", "off"], optional = true, default = "on"),
+  IssuesMost: check.Int(10, 1000000, optional = true, default = 5000),
+  IssuesSamples: check.Int(1, 100, optional = true, default = 10),
+  IssuesRate: check.Int(1, 10000, optional = true, default = 10),
+  IssuesKeep: check.Int(1, 760, optional = true, default = 30),
+  IssuesGroups: check.Text(0, 4000, optional = true, default = ""),
+  IssuesSpike: check.Int(2, 1000, optional = true, default = 10),
+  IssuesSpikeMin: check.Int(1, 1000000, optional = true, default = 20),
+  IssuesTraceLink: check.Text(8, 1000, optional = true),
 }
 
 (** What each profile changes, and nothing else does. Mail and the database of a test come with L2 and apptest. *)
