@@ -155,7 +155,7 @@ export APP_PROFILE=prod APP_ORIGIN=https://invoices.example APP_HOST=0.0.0.0 APP
 export APP_CEPHEUS_URL=cepheus://localhost:7400/invoices APP_CEPHEUS_TOKEN="$(cat /etc/invoices/app.token)"
 export APP_CEPHEUS_READ_TOKEN="$(cat /etc/invoices/read.token)" APP_SECRET="$(cat /etc/invoices/secret)"
 export APP_CERT=/etc/invoices/fullchain.pem APP_KEY=/etc/invoices/key.pem APP_ADMIN_PORT=9090
-cesia run --workers 4 --allow native=cepheus,ffi=sodium,ffi=ssl,ffi=crypto,env,net,read=/etc/invoices src/main.ce
+cesia run --workers 4 --allow native=cepheus,ffi=sodium,ffi=ssl,ffi=crypto,env,net,read=/etc/invoices,read=admin src/main.ce
 APP_ADMIN_EMAIL=ops@invoices.example APP_ADMIN_PASSWORD=... cesia do admin    # the first super-admin
 ```
 

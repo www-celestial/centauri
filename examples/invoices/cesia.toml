@@ -19,10 +19,10 @@ version = "v0.1.0"
 take = ["cesia/cepheus"]
 
 # The server: the engine of Cepheus, libsodium for the passwords and the sessions, OpenSSL for https, its settings
-# (each APP_ variable that Centauri and the app read) and its port.
+# (each APP_ variable that Centauri and the app read), its admin pages (admin/) and its port.
 [tasks.serve]
 file = "src/main.ce"
-allow = ["native=cepheus", "ffi=sodium", "ffi=ssl", "ffi=crypto", "env", "net", "read=/etc/invoices", "read=/usr/share/zoneinfo", "write=/var/lib/invoices/mail"]
+allow = ["native=cepheus", "ffi=sodium", "ffi=ssl", "ffi=crypto", "env", "net", "read=/etc/invoices", "read=admin", "read=/usr/share/zoneinfo", "write=/var/lib/invoices/mail"]
 
 # APP_ADMIN_EMAIL=... APP_ADMIN_PASSWORD=... cesia do admin: a super-admin of the platform.
 [tasks.admin]
