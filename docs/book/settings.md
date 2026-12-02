@@ -153,7 +153,8 @@ cesia run --workers 4 --allow native=cepheus,ffi=sodium,ffi=ssl,ffi=crypto,env,n
 APP_ADMIN_EMAIL=ops@invoices.example APP_ADMIN_PASSWORD=... cesia do admin    # the first super-admin
 ```
 
-- `--workers 4` serves the port with 4 processes (each its own copy of the database in memory, its own limits);
+- `--workers 4` serves the port with 4 processes, each its own copy of the database in memory; the limits, the
+  sessions kept, the log of the admin and `/metrics` are the server's, in the memory the workers share;
   `kill -HUP` replaces them without losing a connection; `kill -TERM` stops taking new ones, lets those in progress
   end, each by its deadline, and exits.
 - An image: a base with the libc, `cesia` and its `lib/`, the app's folder with its `deps/` (checked by `cesia.lock`):

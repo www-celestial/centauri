@@ -2,9 +2,13 @@
    lives in one fiber that owns it, and a request asks it by a message, and in three tables of std/fiber, which every
    fiber reads and writes at once without one: the rate limits, the sessions it read last (for SessionCache seconds) and
    the values it remembers. A request at a route reads its session and counts all its limits there (door), with no
-   message. The fiber holds the slots of the password hashes, the last lines of the log, the events already written,
-   the failed sign-ins of the last minutes, the count of the live screens open, and the clock of a test. Each process
-   of cesia run --workers has its own: a limit of 600 a minute is then 600 a minute in each worker. *)
+   message; the last lines of its log are in a ring of std/fiber, which a request pushes its line in, with no message
+   either. The fiber holds the slots of the password hashes, the failed sign-ins of the last minutes, the count of the
+   live screens open, and the clock of a test. Under cesia run --workers the three tables are
+   shared by every worker of the server (fiber.Table's shared), and so is the ring of the log: a limit of 600 a minute is
+   600 a minute for the server, a sign-out or a flag changed in one worker is read again by all, an event of the door is
+   written once a minute by the server, and the admin's log shows the requests of every worker; each worker keeps the
+   values it read itself. The fiber stays each worker's own. *)
 use std/dict
 use std/fiber
 use std/list
@@ -23,7 +27,9 @@ defn State(slots = 2, waiting = 64, kept = 500, keys = 100000, clock = missing, 
       minute unless given). *)
   ch = fiber.Channel(size = 4096)
   r = if value.IsMissing(rates) {Ip: rateOf(600, 60, 150), User: rateOf(1200, 60, 300), Tenant: rateOf(6000, 60, 1500)} else rates end
-  st = {Ch: ch, Clock: missing, Rates: r, Nobody: limitsOf(missing, r), Limits: fiber.Table(keys), Sessions: fiber.Table(keys), Memo: fiber.Table(keys)}
+  st = {Ch: ch, Clock: missing, Rates: r, Nobody: limitsOf(missing, r), Limits: fiber.Table(keys, shared = "centauri limits"),
+    Sessions: fiber.Table(keys, shared = "centauri sessions"), Memo: fiber.Table(keys, shared = "centauri memo"),
+    Log: fiber.Ring(kept, shared = "centauri log")}
   if not value.IsMissing(clock)
     st.Clock = fiber.Table(1)
     fiber.Remember("now", clock, 1e300, st.Clock)
@@ -83,14 +89,14 @@ KeepMail(m, state) = fiber.Send({Op: "mail", Mail: m}, state.Ch)
 Mails(state) = ask(state, {Op: "mails"})
 
 (** Keeps a line of the log, a map. *)
-Keep(line, state) = fiber.Send({Op: "line", Line: line}, state.Ch)
+Keep(line, state) = fiber.Push(line, state.Log) then (n -> missing)
 
 (** The lines the state keeps, the oldest first. *)
-Lines(state) = ask(state, {Op: "lines"})
+Lines(state) = [shown(x) for x in fiber.Since(0, state.Log).Items]
 
 (** Is an event of this key worth writing now: true at most once every seconds, so that a flood of refusals writes one
-    event a key and not one a request. *)
-Fresh(key, seconds, state) = ask(state, {Op: "fresh", Key: key, Every: seconds})
+    event a key and not one a request: a limit of one each seconds, counted with the others, for every worker. *)
+Fresh(key, seconds, state) = fiber.Admit(["fresh $key"], [{Per: 1, Period: seconds, Burst: 1}], Now(state), state.Limits).Ok
 
 (** Keeps a value under a key until a time (in seconds since 1970, the state's clock), for what a process reads often
     and changes seldom: the keys of an OpenID provider, the table of the feature flags. The state holds as many of
@@ -174,17 +180,21 @@ end
 
 (** Keeps the line of a request, as Keep, its fields given one by one: its time, number, method, route, status, ms,
     address and user (or missing). *)
-kept(at, id, method, route, status, ms, ip, user, state) = fiber.Send({Op: "request", At: at, Id: id, Method: method, Route: route, Status: status,
-  Ms: ms, Ip: ip, User: user}, state.Ch)
+kept(at, id, method, route, status, ms, ip, user, state) = fiber.Push({Op: "request", At: at, Id: id, Method: method, Route: route, Status: status,
+  Ms: ms, Ip: ip, User: user}, state.Log) then (n -> missing)
 
 (** The lines kept since the line numbered after (0: all that are kept), the oldest first: {Seq, Lines}, Seq the number
     of the last line kept, to give as after the next time, so that a live tail of the log reads each line once. *)
-Tail(after, state) = ask(state, {Op: "tail", After: after})
+Tail(after, state) = fiber.Since(after, state.Log) then (got -> {Seq: got.Seq, Lines: [shown(x) for x in got.Items]})
 
 (** The times in milliseconds of the requests among the lines kept since the line numbered after, the oldest first, as
     Tail would give them but for the rest of their lines: {Seq, Ms, Routes}, Routes the route of each time, what the
     dashboard's sampler reads each second. *)
-Times(after, state) = ask(state, {Op: "times", After: after})
+defn Times(after, state)
+  got = fiber.Since(after, state.Log)
+  rs = [x for x in got.Items if dict.Get("Op", x) == "request"]
+  {Seq: got.Seq, Ms: [x.Ms for x in rs], Routes: [x.Route for x in rs]}
+end
 
 (** Forgets every session the state keeps: a sign-out, a role changed, a user disabled are then read again from the
     database at their next request. *)
@@ -198,10 +208,6 @@ defn own(ch, slots, most, kept, keys, st)
   (** The fiber of the state: it answers its messages one after the other, so no two requests change it at once. *)
   free = slots
   queue = []
-  lines = list.Fill(missing, kept)
-  at = 0
-  seq = 0
-  seen = dict.Dict()
   minute = 0
   fails = [0, 0]
   box = []
@@ -215,22 +221,7 @@ defn own(ch, slots, most, kept, keys, st)
     m = got.Value
     op = m.Op
     now = Now(st)
-    if op == "request"
-      at = math.Mod(at, kept) + 1
-      lines[at] = m
-      seq += 1
-    else if op == "line"
-      at = math.Mod(at, kept) + 1
-      lines[at] = m.Line
-      seq += 1
-    else if op == "tail"
-      n = list.Min([list.Max([seq - m.After, 0]), kept, seq])
-      fiber.Send({Seq: seq, Lines: [shown(lines[math.Mod(at - n + k - 1 + kept, kept) + 1]) for k in 1..n]}, m.Reply)
-    else if op == "times"
-      n = list.Min([list.Max([seq - m.After, 0]), kept, seq])
-      rs = [x for x in [lines[math.Mod(at - n + k - 1 + kept, kept) + 1] for k in 1..n] if dict.Get("Op", x) == "request"]
-      fiber.Send({Seq: seq, Ms: [x.Ms for x in rs], Routes: [x.Route for x in rs]}, m.Reply)
-    else if op == "slot"
+    if op == "slot"
       if free > 0
         free -= 1
         fiber.Send(true, m.Reply)
@@ -246,18 +237,6 @@ defn own(ch, slots, most, kept, keys, st)
       else
         free += 1
       end
-    else if op == "lines"
-      fiber.Send([shown(x) for x in list.Concat(list.Skip(at, lines), list.Take(at, lines)) if not value.IsMissing(x)], m.Reply)
-    else if op == "fresh"
-      last = dict.Get(m.Key, seen)
-      ok = value.IsMissing(last) or now - last >= m.Every
-      if ok
-        if value.Len(seen) > keys
-          seen = dict.Dict()
-        end
-        seen[m.Key] = now
-      end
-      fiber.Send(ok, m.Reply)
     else if op == "failed" or op == "failures"
       this = math.Floor(now / 60)
       if this != minute
@@ -295,8 +274,9 @@ defn shown(x)
     return x
   end
   fields = {Id: x.Id, Method: x.Method, Route: x.Route, Status: x.Status, Ms: x.Ms, Ip: x.Ip}
-  if not value.IsMissing(x.User)
-    fields.User = x.User
+  user = dict.Get("User", x)   (* a line of a shared ring comes back from its JSON, which leaves out what is missing *)
+  if not value.IsMissing(user)
+    fields.User = user
   end
   {At: x.At, Level: if x.Status >= 500 "error" else "info" end, Message: "request", Fields: fields}
 end

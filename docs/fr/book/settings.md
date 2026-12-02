@@ -164,8 +164,9 @@ cesia run --workers 4 --allow native=cepheus,ffi=sodium,ffi=ssl,ffi=crypto,env,n
 APP_ADMIN_EMAIL=ops@invoices.example APP_ADMIN_PASSWORD=... cesia do admin    # the first super-admin
 ```
 
-- `--workers 4` sert le port avec 4 processus (chacun a sa propre copie de la base en mémoire, et ses propres
-  limites). `kill -HUP` les remplace sans perdre une connexion. `kill -TERM` cesse d'en prendre de nouvelles, laisse
+- `--workers 4` sert le port avec 4 processus, chacun avec sa propre copie de la base en mémoire ; les limites, les
+  sessions gardées, le journal de l'admin et `/metrics` sont ceux du serveur, dans la mémoire que les workers
+  partagent. `kill -HUP` les remplace sans perdre une connexion. `kill -TERM` cesse d'en prendre de nouvelles, laisse
   finir celles qui sont en cours, chacune avant son délai, puis sort.
 - Une image (ce que lance un conteneur, comme une image Docker) : une base avec la libc, `cesia` et son `lib/`, le
   dossier de l'app avec ses `deps/` (vérifiés par `cesia.lock`). Ni JVM, ni `node_modules`.

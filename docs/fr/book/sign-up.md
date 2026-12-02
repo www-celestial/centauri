@@ -110,14 +110,15 @@ jamais vu : il est lu dans la base comme avant, et refusé (`isForgedCookieNobod
 nomme personne est gardé comme « personne » : un navigateur qui continue d'envoyer une session terminée ne coûte pas
 de lecture non plus. Le temps qu'un changement met à être vu :
 
-| un changement | dans le processus qui l'a fait | dans les autres workers de `--workers` (les processus qui servent la même app), ou écrit directement dans Cepheus |
+| un changement | dans le serveur qui l'a fait, chacun des workers de `--workers` (les processus qui servent la même app) | dans un autre serveur, ou écrit directement dans Cepheus |
 |---|---|---|
 | la déconnexion, la déconnexion partout, une session terminée, un nouveau mot de passe | à la requête suivante | en `APP_SESSION_CACHE` secondes au plus |
 | un rôle donné ou retiré, un membre sorti, un utilisateur désactivé ou fait super-admin (l'administrateur de toute la plateforme, au-dessus des tenants), par les routes (un endpoint et la fonction qui y répond) des comptes | à la requête suivante | en `APP_SESSION_CACHE` secondes au plus |
 | la fin de la session elle-même, par inactivité ou en tout | exacte : ce qui est gardé finit avec elle | exacte |
 
 Une écriture d'un utilisateur connecté, par les routes des comptes, fait oublier toutes les sessions que garde son
-processus : la requête suivante de chacune relit sa session (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`,
+serveur, dans chaque worker de `--workers` (la table des sessions est partagée par son nom, et vidée pour tous) : la
+requête suivante de chacune relit sa session (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`,
 `isRemovedMemberOut`, `isDisabledBySuper`). Une écriture qu'aucune route des comptes n'a faite est vue quand ce qui
 était gardé arrive à sa fin (`isChangeOutsideSeenWithinSessionCache`). Spring Security garde les rôles d'une session
 dans la session, depuis sa connexion : là, un rôle retiré ne compte qu'à la prochaine connexion de l'utilisateur, à
@@ -175,9 +176,9 @@ owner. Un tenant garde au moins un owner (`isNoRaiseOfOwnRoles`).
 | champ piège | `APP_HONEYPOT` (`Website`) | une inscription dont le champ caché est rempli est refusée, et fait un événement `bot` |
 | limites de chaque requête | `APP_LIMIT_IP` (600), `APP_LIMIT_USER` (1 200), `APP_LIMIT_TENANT` (6 000) par minute | un 429 |
 
-Les échecs d'un login sont comptés dans Cepheus, donc chaque worker les voit. Les limites sont comptées dans la mémoire
-de chaque processus (GCRA, le generic cell rate algorithm : un seul nombre par clé) : 600 par minute, c'est donc 600 par
-minute dans chacun des processus de `--workers 4`. Le blocage retarde plutôt qu'il ne ferme : un attaquant qui essaie
+Les échecs d'un login sont comptés dans Cepheus, donc chaque worker les voit. Les limites sont comptées en mémoire,
+dans la mémoire que partagent les workers de `--workers` (GCRA, le generic cell rate algorithm : un seul nombre par
+clé) : 600 par minute, c'est 600 par minute pour le serveur, quel que soit son nombre de workers. Le blocage retarde plutôt qu'il ne ferme : un attaquant qui essaie
 le login d'une victime ne peut pas la tenir dehors longtemps, et chaque essai lui coûte une preuve de travail dès que
 l'attaque est vue.
 

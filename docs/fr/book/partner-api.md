@@ -121,7 +121,7 @@ $ curl -s -H "Authorization: Bearer $INVOICES_KEY" -X DELETE https://invoices.ex
 | sur un endpoint des comptes (se déconnecter, les sessions, le mot de passe, les membres, créer une clé, `GET /auth/me`, lier un fournisseur, ou provider, comme Google) | `403` « A key of a program calls the app's endpoints, not those of the accounts. » | `isKeyNoPerson` |
 | sur un endpoint des super-admins (les administrateurs de toute la plateforme, au-dessus des tenants) | `403` : une clé n'est jamais super | |
 | après sa fin | `401` | `isKeyEnded` |
-| après avoir été révoquée | `401`, dans ce processus tout de suite, dans les autres en moins de `APP_SESSION_CACHE` secondes (2) | `isKeyRevokedEverywhere` ; people `isKeysSeenAndRevokedBySuper` |
+| après avoir été révoquée | `401`, tout de suite dans chaque worker de ce serveur, en moins de `APP_SESSION_CACHE` secondes (2) dans un autre serveur | `isKeyRevokedEverywhere` ; people `isKeysSeenAndRevokedBySuper` |
 | copiée depuis la base de données (son hash), faite à la main, ou un cookie de session envoyé comme clé | `401` | `isKeyOfTheDatabaseUseless` |
 | d'un tenant disparu | `401` | |
 

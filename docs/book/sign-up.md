@@ -86,14 +86,15 @@ made by hand, or a stolen id with another secret, is a cookie never seen, read f
 refused (`isForgedCookieNobodyBesideAKeptOne`). A cookie that names nobody is kept as nobody, so a browser that keeps
 sending an ended session costs no read either. How long a change takes to be seen:
 
-| a change | in the process that made it | in the other workers of `--workers`, or written straight to Cepheus |
+| a change | in the server that made it, every worker of `--workers` | in another server, or written straight to Cepheus |
 |---|---|---|
 | sign-out, sign-out everywhere, a session ended, a new password | at the next request | within `APP_SESSION_CACHE` seconds |
 | a role given or taken, a member out, a user disabled or made super, by the routes of the accounts | at the next request | within `APP_SESSION_CACHE` seconds |
 | the session's own end, idle or in all | exact: what is kept ends with it | exact |
 
-A write of a signed-in user through the routes of the accounts forgets every session its process keeps, so the next
-request of each reads its session again (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`, `isRemovedMemberOut`,
+A write of a signed-in user through the routes of the accounts forgets every session its server keeps, in every worker
+of `--workers` (the table of the sessions is shared by name, and emptied for all), so the next request of each reads
+its session again (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`, `isRemovedMemberOut`,
 `isDisabledBySuper`); a write that no route of the accounts made is seen when what was kept ends
 (`isChangeOutsideSeenWithinSessionCache`). Spring Security keeps the roles of a session in the session from its
 sign-in: there, a role taken holds from the user's next sign-in, unless the app ends his sessions itself.
@@ -146,8 +147,9 @@ owner at least (`isNoRaiseOfOwnRoles`).
 | trap field | `APP_HONEYPOT` (`Website`) | a sign-up whose hidden field is filled is refused, and is an event `bot` |
 | limits of every request | `APP_LIMIT_IP` (600), `APP_LIMIT_USER` (1200), `APP_LIMIT_TENANT` (6000) a minute | 429 |
 
-The failures of a login are counted in Cepheus, so every worker sees them; the limits are counted in each process's
-memory (GCRA, one number a key: 600 a minute is 600 a minute in each of `--workers 4`). The lockout delays rather than
+The failures of a login are counted in Cepheus, so every worker sees them; the limits are counted in memory, in the
+memory that the workers of `--workers` share (GCRA, one number a key: 600 a minute is 600 a minute for the server,
+whatever the number of its workers). The lockout delays rather than
 locks, so an attacker who tries a victim's login can't keep him out for long, and each try costs him a proof of work
 once the attack is seen.
 
