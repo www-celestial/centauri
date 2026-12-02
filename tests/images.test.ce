@@ -412,12 +412,25 @@ defn isPlaceholderAsSet()
   tiny = encode.Unbase64(text.ByteSlice(24, text.ByteLength(q.Lqip), q.Lqip))!
   i = image.Info(image.Read(tiny)!)!
   bug.Assert(i.Width == 16 and i.Height == 12, "16 x 12: $(i.Width) x $(i.Height)")
+  h = images.Html(q, "Ana")
+  bug.Assert(text.Contains("data-lqip=\"data:image/webp;base64,", h) and text.Contains("data-blurhash=", h), "both in the HTML: $h")
   r = apptest.Start(App, settings = {ImagePlaceholder: "none"})?
   c = r.SignUp(ana)?
   up(c, photo)?
   r.RunJobs()?
   n = c.Call(MyPhoto)?
   value.IsMissing(dict.Get("BlurHash", n)) and value.IsMissing(dict.Get("Lqip", n)) and n.State == "ready"
+end
+
+defn isPlaceholderScriptServed()
+  (** The script that draws the placeholders: JavaScript, never sniffed as another type, cached a day, and a 304 for a
+      cache that has its version. *)
+  t = apptest.Start(App)?
+  js = got(t, "/_images/placeholder.js")
+  tag = header("etag", js)
+  again = got(t, "/_images/placeholder.js", headers = [{Name: "if-none-match", Value: tag}])
+  js.Status == 200 and header("content-type", js) == "text/javascript; charset=utf-8" and header("x-content-type-options", js) == "nosniff" and
+    text.Contains("data-blurhash", apptest.Drained(js)) and again.Status == 304 and apptest.Drained(again) == ""
 end
 
 defn isHtmlEscaped()

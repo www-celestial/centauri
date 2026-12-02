@@ -37,6 +37,11 @@ Picture = check.Record({Id: check.Id(), Width: check.Int(1), Height: check.Int(1
     the image has new addresses. *)
 ImageFile = api.Get("/_images/:sig/:id/:spec", out = api.File(), role = api.Public, about = "A variant of an image, at a signed address.")
 
+(** The script that draws the placeholder of each image of a page while it loads: the BlurHash of an img's
+    data-blurhash on a canvas under it, or the small WebP of its data-lqip as its background (the page's CSP then
+    needs img-src data:). 3.3 KB (1.5 KB compressed), cached a day; a page loads it once, as <script src="/_images/placeholder.js" defer>. *)
+ImageScript = api.Get("/_images/placeholder.js", out = api.File(), role = api.Public, about = "The script that draws the placeholders of images.")
+
 (** An image as the admin sees it: its kind, tenant, name, size and format, its state, the variants made, its
     BlurHash, and Link, the address of its largest WebP to open it. *)
 ImageRow = check.Record({Id: check.Id(), Kind: check.Text(1, 100), Tenant: check.Id(optional = true), Name: check.Text(0, 300),

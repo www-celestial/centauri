@@ -19,6 +19,7 @@ use std/check
 use std/crypto
 use std/dict
 use std/encode
+use std/http
 use std/image
 use std/list
 use std/math
@@ -296,12 +297,90 @@ defn Html(p, alt, class = missing, loading = "lazy")
   (** The HTML of a picture element of p, as Picture gives it: a source for each format but the fallback, then an img
       with its srcset, sizes, width and height (the page keeps its place as it loads), alt (what it shows, for those
       who can't see it; "" for a decoration), loading ("lazy", or "eager" for the image at the top of a page), and its
-      BlurHash in data-blurhash for the page's script to draw while it loads. Every value is escaped. *)
+      placeholders in data-blurhash and data-lqip, which the script of ImageScript draws while it loads. Every value
+      is escaped. *)
   img = "<img src=\"$(escaped(p.Src))\" srcset=\"$(escaped(p.Srcset))\" sizes=\"$(escaped(p.Sizes))\" width=\"$(p.Width)\" height=\"$(p.Height)\" alt=\"$(escaped(alt))\" loading=\"$(escaped(loading))\" decoding=\"async\""
   img = if value.IsText(class) "$img class=\"$(escaped(class))\"" else img end
   img = if value.IsText(dict.Get("BlurHash", p)) "$img data-blurhash=\"$(escaped(p.BlurHash))\"" else img end
+  img = if value.IsText(dict.Get("Lqip", p)) "$img data-lqip=\"$(escaped(p.Lqip))\"" else img end
   sources = text.Join("", ["<source type=\"$(escaped(x.Type))\" srcset=\"$(escaped(x.Srcset))\" sizes=\"$(escaped(p.Sizes))\">" for x in p.Sources])
   "<picture>$sources$img></picture>"
+end
+
+(* The placeholder's script *)
+
+(** The script of ImageScript: it draws, while each img of a page loads, its BlurHash (data-blurhash) on a canvas of
+    32 x 32 pixels laid under it and stretched to its size (no address of data:, which Centauri's CSP refuses), or its
+    LQIP (data-lqip) as its background; the canvas goes as the image comes. It decodes as BlurHash's reference does
+    (base 83, sRGB, a sum of cosines, computed once for each column and row). centauriImages.all(root) draws those of
+    a part of a page added later. *)
+Script = "(function () {
+var A = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~\";
+function n83(h, a, b) { var v = 0; for (var i = a; i < b; i++) v = v * 83 + A.indexOf(h.charAt(i)); return v; }
+function lin(v) { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+function srgb(v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return Math.round(v <= 0.0031308 ? v * 3294.6 : (1.055 * Math.pow(v, 1 / 2.4) - 0.055) * 255); }
+function sq(v) { var x = (v - 9) / 9; return x < 0 ? -x * x : x * x; }
+function decode(h, w, ht) {
+if (typeof h != \"string\" || h.length < 6) return null;
+var f = n83(h, 0, 1), ny = Math.floor(f / 9) + 1, nx = f % 9 + 1, n = nx * ny, most = (n83(h, 1, 2) + 1) / 166;
+if (h.length != 4 + 2 * n) return null;
+var c = new Float32Array(3 * n), v = n83(h, 2, 6), i, j, x, y;
+c[0] = lin(v >> 16); c[1] = lin((v >> 8) & 255); c[2] = lin(v & 255);
+for (i = 1; i < n; i++) {
+v = n83(h, 4 + 2 * i, 6 + 2 * i);
+c[3 * i] = sq(Math.floor(v / 361)) * most; c[3 * i + 1] = sq(Math.floor(v / 19) % 19) * most; c[3 * i + 2] = sq(v % 19) * most;
+}
+var cx = new Float32Array(w * nx), cy = new Float32Array(ht * ny), px = new Uint8ClampedArray(4 * w * ht);
+for (x = 0; x < w; x++) for (i = 0; i < nx; i++) cx[x * nx + i] = Math.cos(Math.PI * x * i / w);
+for (y = 0; y < ht; y++) for (j = 0; j < ny; j++) cy[y * ny + j] = Math.cos(Math.PI * y * j / ht);
+for (y = 0; y < ht; y++) for (x = 0; x < w; x++) {
+var r = 0, g = 0, b = 0;
+for (j = 0; j < ny; j++) for (i = 0; i < nx; i++) {
+var k = cx[x * nx + i] * cy[y * ny + j], o = 3 * (i + j * nx);
+r += c[o] * k; g += c[o + 1] * k; b += c[o + 2] * k;
+}
+var p = 4 * (x + y * w);
+px[p] = srgb(r); px[p + 1] = srgb(g); px[p + 2] = srgb(b); px[p + 3] = 255;
+}
+return px;
+}
+function show(img) {
+if (img.complete && img.naturalWidth) return;
+var lqip = img.getAttribute(\"data-lqip\");
+if (lqip && lqip.indexOf(\"data:image/\") == 0) {
+img.style.backgroundImage = \"url(\\\"\" + lqip + \"\\\")\"; img.style.backgroundSize = \"cover\";
+img.addEventListener(\"load\", function () { img.style.backgroundImage = \"\"; }, { once: true });
+return;
+}
+var px = decode(img.getAttribute(\"data-blurhash\"), 32, 32);
+if (!px || !img.parentNode) return;
+var box = img.parentNode, canvas = document.createElement(\"canvas\");
+canvas.width = 32; canvas.height = 32;
+canvas.getContext(\"2d\").putImageData(new ImageData(px, 32, 32), 0, 0);
+if (getComputedStyle(box).position == \"static\") box.style.position = \"relative\";
+if (getComputedStyle(box).display == \"inline\") box.style.display = \"inline-block\";
+canvas.style.cssText = \"position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none\";
+canvas.setAttribute(\"aria-hidden\", \"true\");
+if (getComputedStyle(img).position == \"static\") img.style.position = \"relative\";
+box.insertBefore(canvas, box.firstChild);
+function gone() { canvas.remove(); }
+img.addEventListener(\"load\", gone, { once: true });
+img.addEventListener(\"error\", gone, { once: true });
+}
+function all(root) { var l = (root || document).querySelectorAll(\"img[data-blurhash], img[data-lqip]\"); for (var i = 0; i < l.length; i++) show(l[i]); }
+window.centauriImages = { decode: decode, show: show, all: all };
+if (document.readyState == \"loading\") document.addEventListener(\"DOMContentLoaded\", function () { all(); }); else all();
+})();
+"
+
+defn script(r)
+  (** GET /_images/placeholder.js: the script, cached a day, its ETag its version, a 304 when the cache has it. *)
+  tag = "\"placeholder-1\""
+  headers = [{Name: "etag", Value: tag}, {Name: "cache-control", Value: "public, max-age=86400"}, {Name: "x-content-type-options", Value: "nosniff"}]
+  if app.Matches(http.HeaderValue("if-none-match", r.Headers), tag)
+    return app.Raw({Status: 304, Body: "", Headers: headers})
+  end
+  app.Raw({Status: 200, Body: Script, Headers: list.Append({Name: "content-type", Value: "text/javascript; charset=utf-8"}, headers)})
 end
 
 (* Uploads *)
@@ -726,6 +805,6 @@ defn Module(kinds = [])
       package images/endpoints), and the admin's endpoints (AdminImages, AdminImageAgain, AdminImageDelete). The jobs run as every
       job of the app (jobs.Module, or the one auth brings). *)
   app.Module("images", kinds = list.Concat([Variant], kinds), settings = Settings, jobs = [Make, Drop], verify = verified,
-    serve = [app.Serve(ie.ImageFile, served), app.Serve(ie.AdminImages, adminImages), app.Serve(ie.AdminImageAgain, adminAgain),
+    serve = [app.Serve(ie.ImageFile, served), app.Serve(ie.ImageScript, script), app.Serve(ie.AdminImages, adminImages), app.Serve(ie.AdminImageAgain, adminAgain),
       app.Serve(ie.AdminImageDelete, adminDelete)])
 end
