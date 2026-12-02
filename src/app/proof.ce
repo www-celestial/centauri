@@ -320,3 +320,18 @@ defn RouteHoursWritten(env, routes)
   end
   result.Ok(missing)
 end
+
+defn RouteHoursPruned(env)
+  (** The hours of the routes older than APP_ISSUES_KEEP days let go, 500 at most at once: what the admin's sampler
+      asks at each new hour, so that they stay bounded whatever the uptime. An Ok of how many went. *)
+  low = Hour(env.Now()) - env.Settings.IssuesKeep * 24
+  old = cepheus.Find(2, (h, at) -> {Where: [[h, RouteHour.Hour, at], cepheus.Below(at, low)], Give: {Id: h}, Limit: 500}, env.Db)?
+  ops = []
+  for x in old
+    ops = list.Concat(ops, Gone(RouteHour, x.Id, env.Db)?)
+  end
+  if value.Len(ops) > 0
+    cepheus.Write(ops, env.Db, why = "route hours kept")?
+  end
+  result.Ok(value.Len(old))
+end

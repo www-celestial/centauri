@@ -2,7 +2,10 @@
    a second's point, a minute's made of its seconds (sums, the last values, the quantiles of all its requests within
    1 %), the rings bounded whatever the uptime, and what a screen gets as they move: the rows that came, and the very
    rows that left its window. *)
+use deps/www-celestial/cepheus/cesia/cepheus
 use src/app
+use src/apptest
+use src/auth
 use std/bug
 use std/dict
 use std/fiber
@@ -10,6 +13,8 @@ use std/json
 use std/list
 use std/math
 use std/result
+use std/sys
+use std/text
 use std/value
 
 (* The metrics of a process as std/metrics writes them. *)
@@ -39,6 +44,30 @@ end
 defn isTotalsOfTheMetrics()
   t = totals(raw)
   t.Requests == 9 and t.Errors == 2 and t.Limit == 3 and t.Signin == 1 and t.Origin == 0 and t.SignedIn == 4 and t.FailedSignIns == 5
+end
+
+defn isEachRouteCountedThenWritten()
+  (** The requests of each route from the counters (exact) and their times from the lines kept, summed over the
+      seconds of a minute, written at the first second of the next as the requests of the route in that hour; nothing
+      kept with APP_ISSUES off. *)
+  before = totals(raw)
+  bug.Assert(value.Equal(before.Routes["GET /a"], {Requests: 9, Errors: 2}), "a route's counts: $(before.Routes)")
+  now = dict.Merge(before, {Routes: {"GET /a": {Requests: 12, Errors: 3}, "POST /b": {Requests: 1, Errors: 0}}})
+  t = apptest.Start(app.Of([auth.Module()], name = "routes"))!
+  rs = {At: 60000, Of: dict.Dict()}
+  rs = routed(t.Env, rs, 60001, true, now, before, {Ms: [5, 7, 2, 900], Routes: ["GET /a", "GET /a", "GET /a", "POST /b"]})
+  rs = routed(t.Env, rs, 60002, false, now, now, {Ms: [], Routes: []})
+  a = rs.Of["GET /a"]
+  bug.Assert(a.Requests == 3 and a.Errors == 1 and list.Sum(dict.Values(a.Sketch)) == 3 and rs.Of["POST /b"].Requests == 1, "the minute: $rs")
+  rs = routed(t.Env, rs, 60061, false, now, now, {Ms: [], Routes: []})
+  sys.Sleep(0.05)
+  rows = cepheus.Find(3, (h, k, d) -> {Where: [[h, app.RouteHour.Key, k], [h, app.RouteHour.Detail, d]], Give: {Key: k, Detail: d}, Sort: [k]}, t.Db)!
+  bug.Assert(value.Len(rs.Of) == 0 and rs.At == 60060, "the next minute begun: $rs")
+  bug.Assert(value.Len(rows) == 2 and text.StartsWith("GET /a|16|", rows[1].Key), "a thing a route: $rows")
+  d = json.Parse(rows[1].Detail)!
+  bug.Assert(d.Requests == 3 and d.Errors == 1 and d.Hour == 16 and d.Route == "GET /a", "its hour: $d")
+  off = routed({Settings: {Issues: "off"}}, {At: 60000, Of: dict.Dict()}, 60001, true, now, before, {Ms: [5], Routes: ["GET /a"]})
+  value.Len(off.Of) == 0
 end
 
 defn isSecondsPointTheGrowth()

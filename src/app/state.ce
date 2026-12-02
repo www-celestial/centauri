@@ -182,7 +182,8 @@ kept(at, id, method, route, status, ms, ip, user, state) = fiber.Send({Op: "requ
 Tail(after, state) = ask(state, {Op: "tail", After: after})
 
 (** The times in milliseconds of the requests among the lines kept since the line numbered after, the oldest first, as
-    Tail would give them but for the rest of their lines: {Seq, Ms}, what the dashboard's sampler reads each second. *)
+    Tail would give them but for the rest of their lines: {Seq, Ms, Routes}, Routes the route of each time, what the
+    dashboard's sampler reads each second. *)
 Times(after, state) = ask(state, {Op: "times", After: after})
 
 (** Forgets every session the state keeps: a sign-out, a role changed, a user disabled are then read again from the
@@ -227,7 +228,8 @@ defn own(ch, slots, most, kept, keys, st)
       fiber.Send({Seq: seq, Lines: [shown(lines[math.Mod(at - n + k - 1 + kept, kept) + 1]) for k in 1..n]}, m.Reply)
     else if op == "times"
       n = list.Min([list.Max([seq - m.After, 0]), kept, seq])
-      fiber.Send({Seq: seq, Ms: [x.Ms for x in [lines[math.Mod(at - n + k - 1 + kept, kept) + 1] for k in 1..n] if dict.Get("Op", x) == "request"]}, m.Reply)
+      rs = [x for x in [lines[math.Mod(at - n + k - 1 + kept, kept) + 1] for k in 1..n] if dict.Get("Op", x) == "request"]
+      fiber.Send({Seq: seq, Ms: [x.Ms for x in rs], Routes: [x.Route for x in rs]}, m.Reply)
     else if op == "slot"
       if free > 0
         free -= 1

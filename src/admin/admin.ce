@@ -96,8 +96,9 @@ end
 
 defn totals(raw)
   (** The counters of std/metrics the dashboard reads, summed over their labels: requests, those of status 5xx, the
-      refusals by reason, and the sign-ins that opened a session and those refused. *)
-  out = {Requests: 0, Errors: 0, Origin: 0, Limit: 0, Signin: 0, Role: 0, SignedIn: 0, FailedSignIns: 0}
+      refusals by reason, and the sign-ins that opened a session and those refused; and Routes, the requests and 5xx
+      of each route. *)
+  out = {Requests: 0, Errors: 0, Origin: 0, Limit: 0, Signin: 0, Role: 0, SignedIn: 0, FailedSignIns: 0, Routes: dict.Dict()}
   for line in text.Lines(raw)
     if text.StartsWith("centauri_", line)
       cut = text.Split(" ", line)
@@ -105,8 +106,16 @@ defn totals(raw)
       v = if value.IsNumber(v) v else 0 end
       if text.StartsWith("centauri_requests_total", line)
         out.Requests += v
-        if text.Contains("status=\"5", line)
+        five = text.Contains("status=\"5", line)
+        if five
           out.Errors += v
+        end
+        route = labelOf("route", line)
+        if value.IsText(route)
+          c = dict.GetOr(route, {Requests: 0, Errors: 0}, out.Routes)
+          c.Requests += v
+          c.Errors += if five v else 0 end
+          out.Routes[route] = c
         end
       else if text.StartsWith("centauri_refused_total", line)
         for reason in ["Origin", "Limit", "Signin", "Role"]
@@ -124,6 +133,19 @@ defn totals(raw)
     end
   end
   out
+end
+
+defn labelOf(name, line)
+  (** The value of a label in a line of the metrics' text, or missing.
+
+        labelOf("route", "centauri_requests_total{route=\"GET /x\",status=\"200\"} 3") --> "GET /x" *)
+  at = text.ByteFind("$name=\"", 1, line)
+  if value.IsMissing(at)
+    return missing
+  end
+  from = at + text.ByteLength(name) + 2
+  shut = text.ByteFind("\"", from, line)
+  if value.IsMissing(shut) missing else text.ByteSlice(from, shut - 1, line) end
 end
 
 defn quantile(sorted, q)
@@ -295,10 +317,10 @@ end
 
 defn begun(env)
   (** What the sampler of a process holds from one second to the next, as it starts: the board it wrote last, the
-      counters and the number of the last line of the log read, the jobs, the minute and the ten minutes going on, and
-      its ticks. *)
+      counters and the number of the last line of the log read, the jobs, the minute and the ten minutes going on, its
+      ticks, and the requests of each route in the minute going on. *)
   {Board: board(env), Before: totals(metrics.Text()), Seq: app.Times(0, env.State).Seq, Jobs: {Ready: 0, Running: 0, Dead: 0}, Minute: missing, Ten: missing,
-    Tick: 0, Cpu: sys.Usage().Cpu, Wall: sys.Now()}
+    Tick: 0, Cpu: sys.Usage().Cpu, Wall: sys.Now(), Routes: {At: minuteOf(env.Now()), Of: dict.Dict()}}
 end
 
 defn ticked(env, st)
@@ -309,7 +331,8 @@ defn ticked(env, st)
   st.Tick += 1
   times = app.Times(st.Seq, env.State)
   (* every request writes a line: while none came, no counter moved, and the metrics are not read *)
-  now = if times.Seq == st.Seq st.Before else totals(metrics.Text()) end
+  moved = times.Seq != st.Seq
+  now = if moved totals(metrics.Text()) else st.Before end
   st.Seq = times.Seq
   ms = list.Sort(times.Ms)
   if math.Mod(st.Tick, 5) == 1
@@ -321,6 +344,7 @@ defn ticked(env, st)
   folder = dict.Get("AdminDisk", env.Settings)
   p = second(math.Floor(env.Now()), now, st.Before, ms, app.Failures(env.State), st.Jobs, app.Screens(env.State))
   p = usage(p, u, share(u.Cpu - st.Cpu, wall - st.Wall), if value.IsMissing(folder) missing else sys.Disk(folder) end)
+  st.Routes = routed(env, st.Routes, p.At, moved, now, st.Before, times)
   st.Before = now
   st.Cpu = u.Cpu
   st.Wall = wall
@@ -331,6 +355,50 @@ defn ticked(env, st)
   st.Minute = t.Minute
   st.Ten = t.Ten
   st
+end
+
+defn routed(env, rs, at, moved, now, before, times)
+  (** The requests of each route in the minute going on, with those of the second at: their count and their 5xx from
+      the counters (exact; moved, whether they were read again), the sketch of their times from the lines of the log
+      (those the state kept: all but past 500 a second).
+      At the first second of another minute, those of the minute before are written (app.RouteHoursWritten, in a fiber
+      of their own: the sampler waits for no database), what the proof of an issue reads, and at the first of an hour
+      those older than APP_ISSUES_KEEP days let go; nothing with APP_ISSUES off. *)
+  if dict.GetOr("Issues", "on", env.Settings) == "off"
+    return rs
+  end
+  if minuteOf(at) != rs.At
+    if value.Len(rs.Of) > 0
+      hour = app.Hour(rs.At)
+      of = dict.Dict([{Key: p.Key, Value: dict.Merge(p.Value, {Hour: hour})} for p in dict.Pairs(rs.Of)])
+      newHour = hour != app.Hour(minuteOf(at))
+      fiber.Spawn(defn ()
+        got = app.RouteHoursWritten(env, of)
+        if result.IsErr(got)
+          log.Warn("the requests of the routes of a minute can't be written", {Error: dict.GetOr("Message", "", got.Error)})
+        end
+        if newHour
+          _ = app.RouteHoursPruned(env)
+        end
+      end)
+    end
+    rs = {At: minuteOf(at), Of: dict.Dict()}
+  end
+  if not moved
+    return rs
+  end
+  routes = dict.GetOr("Routes", [], times)
+  for p in dict.Pairs(now.Routes)
+    was = dict.GetOr(p.Key, {Requests: 0, Errors: 0}, before.Routes)
+    if p.Value.Requests > was.Requests
+      c = dict.GetOr(p.Key, {Requests: 0, Errors: 0, Sketch: dict.Dict()}, rs.Of)
+      c.Requests += p.Value.Requests - was.Requests
+      c.Errors += p.Value.Errors - was.Errors
+      c.Sketch = app.Sketched(c.Sketch, list.Sort([times.Ms[k] for k in 1..value.Len(routes) if routes[k] == p.Key]))
+      rs.Of[p.Key] = c
+    end
+  end
+  rs
 end
 
 defn advanced(b, minute, ten, p, ms, next)
