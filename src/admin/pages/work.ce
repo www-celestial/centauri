@@ -1,5 +1,6 @@
 (* The work of the app: its jobs (by state and kind: run again, cancelled), the deliveries of its webhooks (jobs of
-   the kind centauri.hook) and their endpoints, its files, and its settings (where each comes from, the secrets
+   the kind centauri.hook) and their endpoints, its files and images (the images module: their variants made again,
+   deleted, opened), and its settings (where each comes from, the secrets
    masked by the server: the page never gets one). *)
 use deps/www-celestial/ceres/src/web
 use src/api
@@ -63,12 +64,61 @@ defn Hooks(p)
 end
 
 defn Files(p)
-  (** The files of the app: each kind of files (app.Files) and its things, their names, types and sizes. *)
+  (** The files of the app: its images when it has the images module, then each kind of files (app.Files) and its
+      things, their names, types and sizes. *)
   kinds = Call(api.AdminKinds, {}, p)
   web.Stack([
     web.Header(Say("Files")),
+    Replied(kinds, ks -> if list.Any([k.Name == "centauri_image_variant" for k in ks]) Images(p) else missing end, waiting = ""),
     Replied(kinds, ks -> fileKinds([k for k in ks if isFiles(k)], p)),
   ], gap = 8)
+end
+
+defn Images(p)
+  (** The images of the app (the images module), the latest first, of a state or a kind: their size, format, bytes,
+      state and variants; the one chosen opened (its largest WebP, in a new tab), its variants made again, or deleted
+      with them; and the jobs that make the variants. The pages draw no image themselves: Ceres has no widget of
+      one, so an image opens in the browser's own tab. *)
+  state = web.Signal(missing)
+  named = web.Signal("")
+  ask = () -> Call(api.AdminImages, {State: web.Get(state), Kind: given(web.Get(named))}, p)
+  got = web.Signal(ask())
+  asking = web.Signal(missing)
+  said = web.Signal(missing)
+  find = () -> web.Set(got, ask())
+  rows = web.Memo(() -> if value.IsArray(OkOf(web.Get(web.Get(got)))) web.Get(web.Get(got)).Value else [] end)
+  table = web.Table(rows, [web.Column(Say("Id"), i -> i.Id, sort = "Id", width = 80), web.Column(Say("Kind"), i -> i.Kind, sort = "Kind", width = 120),
+    web.Column(Say("Name"), i -> i.Name, sort = "Name"), web.Column(Say("Pixels"), i -> "$(i.Width) x $(i.Height)", width = 100),
+    web.Column(Say("Format"), i -> i.Format, sort = "Format", width = 60), web.Column(Say("Size"), i -> Num(i.Size), sort = "Size", width = 90),
+    web.Column(Say("State"), i -> i.State, sort = "State", width = 80), web.Column(Say("Variants"), i -> i.Variants, sort = "Variants", width = 70)],
+    height = 260, label = Say("Images"))
+  web.Stack([
+    web.Text(Say("Images"), font = "strong"),
+    web.Row([Label(Say("State"), width = 40), web.Select(state, ["waiting", "ready", "failed"], x -> x, x -> x, placeholder = Say("all"), name = Say("State"), width = 110),
+      Label(Say("Kind"), width = 35), web.Input(named, label = Say("Kind"), width = 180, onEnter = find), web.Button(Say("Show"), find, key = "C-f")], gap = 6, wrap = true),
+    () -> shownReply(web.Get(web.Get(got)), v -> web.Text(Say("{N} images (200 at most).", {N: Num(value.Len(v))}), color = gray), "…"),
+    table,
+    () -> imageActions(Chosen(table, rows), p, asking, said, find),
+    Question(asking),
+    () -> said1(web.Get(said)),
+    web.Text(Say("The jobs that make the variants"), font = "strong"),
+    Jobs(p, kind = "centauri.images", title = "Variants"),
+  ], gap = 8)
+end
+
+defn imageActions(i, p, asking, said, find)
+  (** What can be done to the image chosen: opened, its variants made again, deleted with them. *)
+  if value.IsMissing(i)
+    return web.Text(Say("Choose an image in the table for its actions."), color = gray)
+  end
+  done = defn (r)
+    web.Set(said, r)
+    find()
+  end
+  web.Row([web.Text(Say("Image {Id} ({Kind}):", {Id: i.Id, Kind: i.Kind}), font = "strong"),
+    if i.Link != "" web.Button(Say("Open"), () -> js.Call("./admin.js", "Open", [i.Link])) else missing end,
+    Confirm(asking, Say("Make the variants of image {Id} again", {Id: i.Id}), () -> done(Call(api.AdminImageAgain, {id: i.Id}, p))),
+    Confirm(asking, Say("Delete image {Id} and its variants", {Id: i.Id}), () -> done(Call(api.AdminImageDelete, {id: i.Id}, p)))], gap = 8, wrap = true)
 end
 
 isFiles(k) = list.All([n in [f.Name for f in k.Fields] for n in ["Name", "Size", "Type", "Parts"]])   (* Is a kind one of app.Files? *)

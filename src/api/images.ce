@@ -1,0 +1,19 @@
+(* The admin's endpoints of the images module (src/images), here with the admin's others so that the admin pages,
+   which every app with an admin takes, need no package of images: an app without the module serves none of them. *)
+use std/check
+
+(** An image as the admin sees it: its kind, tenant, name, size and format, its state, the variants made, its
+    BlurHash, and Link, the address of its largest WebP to open it. *)
+ImageRow = check.Record({Id: check.Id(), Kind: check.Text(1, 100), Tenant: check.Id(optional = true), Name: check.Text(0, 300),
+  Width: check.Int(0), Height: check.Int(0), Format: check.Text(0, 10), Size: check.Int(0), State: check.Text(0, 20),
+  Variants: check.Int(0), BlurHash: check.Text(0, 100), Link: check.Text(0, 2000)})
+
+(** The images of the app, the latest first, of a kind or a state when given. *)
+AdminImages = Get("/admin/images", query = check.Record({Kind: check.Text(1, 100, optional = true), State: check.Text(1, 20, optional = true)}),
+  out = check.List(ImageRow, 0, 200), role = Super, about = "The images and their variants.")
+
+(** An image's variants made again (after a change of ImageWidths or ImageFormats, or a job that died). *)
+AdminImageAgain = Post("/admin/images/:id/again", role = Super, about = "Makes the variants of an image again.")
+
+(** An image deleted, its variants too. *)
+AdminImageDelete = Delete("/admin/images/:id", role = Super, about = "Deletes an image and its variants.")

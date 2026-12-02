@@ -449,15 +449,15 @@ defn isAdminShown()
   p = up(a, photo)?
   t.RunJobs()?
   s = t.Super()?
-  rows = s.Call(ie.AdminImages)?
+  rows = s.Call(api.AdminImages)?
   bug.Assert(value.Len(rows) == 1 and rows[1].Variants == 12 and rows[1].State == "ready" and got(t, rows[1].Link).Status == 200, "the admin's row: $rows")
-  s.Call(ie.AdminImageAgain, {id: p.Id})?
-  bug.Assert(s.Call(ie.AdminImages)?[1].State == "waiting", "waiting again")
+  s.Call(api.AdminImageAgain, {id: p.Id})?
+  bug.Assert(s.Call(api.AdminImages)?[1].State == "waiting", "waiting again")
   t.RunJobs()?
   bug.Assert(value.Len(variantsOf(t, p.Id)) == 12, "made again")
-  s.Call(ie.AdminImageDelete, {id: p.Id})?
+  s.Call(api.AdminImageDelete, {id: p.Id})?
   t.RunJobs()?
-  value.Len(s.Call(ie.AdminImages)?) == 0
+  value.Len(s.Call(api.AdminImages)?) == 0
 end
 
 defn isUploadCutThenGoneOn()
