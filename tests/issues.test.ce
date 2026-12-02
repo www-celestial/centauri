@@ -110,7 +110,8 @@ end
 
 defn isPersonalDataMasked()
   (** A card number, an e-mail, a token and the query of an address in an error, of the server and of a page, are
-      masked in its title, its message, its stack and its samples. *)
+      masked in its title, its message, its stack and its samples; a sample names no account unless
+      APP_TELEMETRY_USER=on. *)
   t = apptest.Start(App)?
   ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
   _ = ana.Raw("POST", "/pay")
@@ -120,6 +121,7 @@ defn isPersonalDataMasked()
   boss = t.Super()?
   all = json.Text([boss.Call(api.AdminIssue, {id: r.Id})! for r in rows])
   bug.Assert(value.Len(rows) == 2, "two issues")
+  bug.Assert(not text.Contains("\\\"User\\\"", all), "no account in a sample unless APP_TELEMETRY_USER=on: $all")
   not list.Any([text.Contains(x, all) for x in ["4111111111111111", "ana@example.com", "eyJhbGci", "secret=42", "s3cr3tvalue"]])
 end
 
@@ -307,7 +309,7 @@ defn isAlertedOnceByMailAndHook()
   t.RunJobs()?
   mails = [m for m in t.Mails() if text.Contains("issue", m.Subject)]
   bug.Assert(value.Len(mails) == 2 and mails[1].Subject == "notes: 2 issues, 2 new" and mails[2].Subject == "notes: 1 issue, 1 regressed", "the mails: $mails")
-  bug.Assert(text.Contains("<b>another</b>", mails[1].Text) and text.Contains("http://app.test/admin/issues/", mails[1].Text), "a plain text with links: $(mails[1].Text)")
+  bug.Assert(text.Contains("<b>another</b>", mails[1].Text) and text.Contains("http://app.test/admin/#/issues/", mails[1].Text), "a plain text with links: $(mails[1].Text)")
   got = [fiber.Receive(hook.Box, timeout = 2)! for k in 1..3]
   types = list.Sort([json.Parse(x.Body)!.type for x in got])
   x = got[1]

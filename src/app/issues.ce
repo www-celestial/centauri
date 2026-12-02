@@ -346,7 +346,7 @@ defn issueOf(env, e)
     Side: dict.GetOr("Side", "server", e), Version: if value.IsText(dict.Get("Version", e)) e.Version else VersionOf(env) end, Route: route,
     User: dict.Get("User", e), Tenant: dict.Get("Tenant", e), Trace: dict.Get("Trace", e), Browser: dict.Get("Browser", e), Os: dict.Get("Os", e),
     Untrusted: dict.Get("Untrusted", e) == true, Count: if value.IsInt(dict.Get("Count", e)) and e.Count > 0 list.Min(e.Count, 1000) else 1 end,
-    Request: dict.Get("Request", e)}
+    Request: dict.Get("Request", e), Who: dict.GetOr("TelemetryUser", "off", s) == "on"}
 end
 
 defn Report(x, e)
@@ -505,8 +505,9 @@ defn gathered(groups, i, at, keys)
   g.Browsers = countedIn(g.Browsers, i.Browser, n)
   g.Oses = countedIn(g.Oses, i.Os, n)
   g.Hours = countedIn(g.Hours, Hour(at), n)
+  (* a sample names its account only as APP_TELEMETRY_USER lets the app's telemetry: the counts need no name *)
   ev = {At: at, Version: i.Version, Message: i.Message, Stack: i.Stack, Route: i.Route, Trace: i.Trace, Side: i.Side, Browser: i.Browser, Os: i.Os,
-    User: i.User, Tenant: i.Tenant, Request: i.Request, Untrusted: i.Untrusted}
+    User: if i.Who i.User else missing end, Tenant: if i.Who i.Tenant else missing end, Request: i.Request, Untrusted: i.Untrusted}
   if not dict.Has(i.Version, g.Firsts)
     g.Firsts[i.Version] = ev
   end
