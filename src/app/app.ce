@@ -340,6 +340,19 @@ defn keeping(env)
   end
 end
 
+defn adminPort(port)
+  (** /metrics on 127.0.0.1:port, until a stop signal. Under cesia run --workers one worker holds the port, and gives the
+      counts of every worker; the others try again every 5 seconds, so that one takes it when that worker ends, as after
+      a HUP, whose new workers start while the old still hold it. *)
+  while not sys.StopAsked()
+    served = http.Serve(http.App() then http.Get("/metrics", r -> http.Plain(metrics.Text())), port = port, host = "127.0.0.1")
+    if result.IsOk(served)
+      return missing
+    end
+    sys.Sleep(5)
+  end
+end
+
 defn Run(a)
   (** Serves an app until a stop signal: reads its settings from the environment (each from APP_ and its name; a
       wrong or missing one stops the start, with all of them named), connects to Cepheus with the kinds of every
@@ -398,7 +411,7 @@ defn Run(a)
   end
   fiber.Spawn(() -> keeping(env))
   if s.AdminPort > 0
-    fiber.Spawn(() -> http.Serve(http.App() then http.Get("/metrics", r -> http.Plain(metrics.Text())), port = s.AdminPort, host = "127.0.0.1"))
+    fiber.Spawn(() -> adminPort(s.AdminPort))
   end
   log.Info("ready", {App: a.Name, Profile: s.Profile, Port: s.Port, Ms: (sys.Now() - started) * 1000})
   served = Listen(env)
