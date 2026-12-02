@@ -98,7 +98,7 @@ defn adminIssue(r)
     Routes: countsList(dict.Get("Routes", d), 20), Browsers: countsList(dict.Get("Browsers", d), 10), Oses: countsList(dict.Get("Oses", d), 10),
     Resolve: dict.Get("Resolve", d), Ignore: dict.Get("Ignore", d), Regressions: dict.GetOr("Regressions", 0, d), RegressedAt: dict.Get("RegressedAt", d),
     RegressedIn: dict.Get("RegressedIn", d), Notes: dict.GetOr("Notes", [], d), Samples: samples,
-    TraceLink: if value.IsText(link) and value.IsText(trace) text.Replace("{trace}", trace, link) else missing end}
+    TraceLink: if value.IsText(link) and value.IsText(trace) text.Replace("{trace}", trace, link) else missing end, Now: r.Now}
   if value.IsDict(dict.Get("Resolve", d))
     out.Proof = Proof(r.Env, i, d, deploys)?
   end

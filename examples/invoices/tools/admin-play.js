@@ -22,6 +22,8 @@ window.adminPlay = (() => {
     'Invoices': 'Factures', 'User ': 'Utilisateur ', 'Tenant ': 'Tenant ', 'Roles of the invitation': 'Rôles de l’invitation',
     "The changes of this page aren't saved.": 'Les changements de cette page ne sont pas enregistrés.',
     'Changes not saved. Leave without saving?': 'Changements non enregistrés. Partir sans enregistrer ?', 'All kinds': 'Toutes les sortes',
+    'Issues': 'Incidents', 'Issue': 'Incident', 'Regressed': 'Revenus', 'Resolve': 'Résoudre', 'Events an hour': 'Événements par heure',
+    'since 1.4 started': 'depuis le démarrage de 1.4', 'All': 'Tout', 'Regressed in 1.4': 'Revenu dans 1.4',
   }
   const say = s => (document.documentElement.lang.startsWith('fr') && FR[s]) || s
   const wait = ms => new Promise(r => setTimeout(r, ms))
@@ -185,6 +187,16 @@ window.adminPlay = (() => {
     },
     async askRevoke () {
       return line(await choose('Accounting robot') && await press('button', 'Revoke key*') && await says('Accounting robot)?'), 'a key chosen, its revoking asked')
+    },
+    // an issue opened from the list (a chip first when given, as Regressed), its sheet showing what is said
+    async openIssue (arg) {
+      const [title, chip, said] = arg.split('|')
+      await go('Issues'); await wait(1200)
+      if (chip) { await press('radio', n => n.startsWith(say(chip))); await wait(1200) }
+      const opened = await choose(title)
+      await wait(1500)
+      const seen = await says(said) && await says('Events')
+      return line(opened && seen, `an issue opened in its sheet: ${said}`)
     },
     async live () {
       await press('button', 'Live'); await wait(1500)

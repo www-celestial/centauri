@@ -64,6 +64,8 @@ docSteps = [["lang", "en", missing, missing],
   ["openUser", missing, "user-factors", {top: ["heading", "User *"], bottom: ["button", "No"]}], ["yes", missing, missing, missing],
   ["openTenant", missing, "tenant-invite", {top: ["heading", "Tenant *"], bottom: ["text", "Done."]}],
   ["visit", "Events", "events", {top: ["heading", "Events"], height: 330}], ["live", missing, "events-live", {top: ["heading", "Events"], height: 250}],
+  ["visit", "Issues", "issues", {window: true}], ["openIssue", "This dictionary has no key|All|since 1.4 started", "issue-proof", {window: true}],
+  ["openIssue", "Can't read the field|Regressed|Regressed in 1.4", "issue-regressed", {window: true}],
   ["visit", "Log", "log", {top: ["heading", "Log"], height: 300}],
   ["visit", "Jobs", missing, missing], ["askRetry", missing, "jobs-retry", {top: ["heading", "Jobs"], bottom: ["button", "No"]}], ["yes", missing, missing, missing],
   ["visit", "Webhooks", "webhooks", {top: ["heading", "Webhooks"], height: 330}], ["visit", "Files", "files", {top: ["heading", "Files"], height: 220}],
@@ -115,7 +117,8 @@ defn main()
   n = waitReady(conn, 1, start)
   evaluated(conn, n, sys.Read("tools/admin-play.js")?)?
   steps = [["lang", lang, "signin"], ["signIn", missing, "signin"], ["signedIn", missing, "dashboard"], ["lang", lang, "dashboard"], ["visit", "Dashboard", "dashboard"], ["visit", "Users", "users"], ["disable", missing, "users-disabled"],
-    ["visit", "Tenants", "tenants"], ["visit", "Events", "events"], ["visit", "Log", "log"], ["visit", "Jobs", "jobs"], ["visit", "Webhooks", "webhooks"],
+    ["visit", "Tenants", "tenants"], ["visit", "Events", "events"], ["visit", "Issues", "issues"], ["openIssue", "This dictionary has no key|All|since 1.4 started", "issue-proof"],
+    ["openIssue", "Can't read the field|Regressed|Regressed in 1.4", "issue-regressed"], ["visit", "Log", "log"], ["visit", "Jobs", "jobs"], ["visit", "Webhooks", "webhooks"],
     ["visit", "Files", "files"], ["visit", "Settings", "settings"], ["visit", "All kinds", "data"], ["edit", missing, "data-invoice"], ["markup", missing, "data-invoice"], ["guard", missing, "data-guard"], ["history", missing, "history"],
     ["visit", "Unpaid", "unpaid"], ["pay", missing, "unpaid-paid"], ["visit", "Audit", "audit"], ["audit", missing, "audit-after"],
     ["visit", "Keys", "keys"], ["revoke", missing, "keys-revoked"], ["visit", "Flags", "flags"], ["flag", missing, "flags-on"], ["user", missing, "user-factors"], ["signOut", missing, "signout"], ["signedOut", missing, "signout"]]

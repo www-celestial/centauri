@@ -36,8 +36,8 @@ IssueProof = check.Record({Mode: check.Text(0, 20), Version: check.Text(0, 100),
 
 (** An issue whole: its row, its first message and stack, its counts an hour ([hour since 1970, count], the oldest
     first), the starts of each version, its versions, routes, browsers and systems with their counts, its resolve
-    and its ignore, its regressions, its notes, its samples (the newest first), the proof, and the address of its
-    trace when APP_ISSUES_TRACE_LINK names one. *)
+    and its ignore, its regressions, its notes, its samples (the newest first), the proof, the address of its trace
+    when APP_ISSUES_TRACE_LINK names one, and the server's time, where its chart ends. *)
 AdminIssue = Get("/admin/issues/:id", out = check.Record({Issue: IssueRow, Message: check.Text(0, 2000), Stack: check.Text(0, 8000),
   Hours: check.List(check.List(check.Int(0), 2, 2), 0, 20000), Deploys: check.List(check.Record({Version: check.Text(0, 100), At: check.Time()}), 0, 1000),
   Versions: check.List(check.Record({Version: check.Text(0, 100), Events: check.Int(0), First: check.Time()}), 0, 20),
@@ -48,7 +48,8 @@ AdminIssue = Get("/admin/issues/:id", out = check.Record({Issue: IssueRow, Messa
   Ignore: check.Record({Until: check.Time(optional = true), Count: check.Int(0, optional = true), At: check.Time(), By: check.Id(optional = true)}, optional = true),
   Regressions: check.Int(0), RegressedAt: check.Time(optional = true), RegressedIn: check.Text(0, 100, optional = true),
   Notes: check.List(check.Record({At: check.Time(), By: check.Id(optional = true), Text: check.Text(0, 2000, lines = true)}), 0, 50),
-  Samples: check.List(IssueSample, 0, 200), Proof: check.Record(IssueProof.Fields, optional = true), TraceLink: check.Text(0, 1200, optional = true)}),
+  Samples: check.List(IssueSample, 0, 200), Proof: check.Record(IssueProof.Fields, optional = true), TraceLink: check.Text(0, 1200, optional = true),
+  Now: check.Time()}),
   role = Super, about = "An issue: its events, versions, routes, samples and the proof of its fix.")
 
 (** What changes the state of an issue: resolve (now: any later event of this version or after brings it back),

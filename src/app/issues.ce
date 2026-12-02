@@ -353,7 +353,8 @@ defn Report(x, e)
       request r of a handler, or env; e is {Message} and any of Kind (cesia for a bug, err:… for an Err, the type of a
       page's error), Place (else made of its stack), Stack, File, Route, Side (server, client, job), User, Tenant,
       Trace (the trace id; the fiber's own when missing), Browser, Os, Version (the app's own when missing),
-      Untrusted, Count, Request, and Fingerprint, the app's own name of its group. Nothing is written in the caller's
+      Untrusted, Count, Request, At (when it happened, in seconds since 1970, not after now: an error an app learns
+      of later, as from a queue; now when missing), and Fingerprint, the app's own name of its group. Nothing is written in the caller's
       fiber: the recorder of the process gets it, and the caller goes on at once. What app.Fail's fingerprint and
       Centauri's own 500s, bugs and failed jobs come through. *)
   env = if dict.Has("Env", x) x.Env else x end
@@ -386,7 +387,7 @@ defn Report(x, e)
   i = issueOf(env, told)
   rec = recorder(env)
   fiber.Remember("issues.waiting", n + 1, 1e300, env.Own)
-  fiber.Send({Issue: i, At: env.Now()}, rec.Ch)
+  fiber.Send({Issue: i, At: if value.IsNumber(dict.Get("At", e)) and e.At <= env.Now() e.At else env.Now() end}, rec.Ch)
   i.Fp
 end
 
