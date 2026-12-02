@@ -36,6 +36,12 @@ three endpoints of the role super in their own package `src/api/images` (`AdminI
 - `examples/notes`: the module `profile`, a profile photo from its upload to its deletion. The book: [A profile
   photo](docs/book/photos.md).
 
+Every core: an app under `cesia run --workers N` is one server. Its limits, its sessions kept, its values remembered,
+the admin's log and `/metrics` are the server's, in the memory its workers share (Cesia's `fiber.Table` and
+`fiber.Ring` with `shared`); 4 workers no longer give 4 times each limit, and a sign-out, a role taken or a key revoked
+is seen by every worker at its next request. A request pushes its line of the admin's log without a message to the
+state's fiber, and an event of the door is written once a minute by the server. One process serves as before.
+
 Issues: every error of the app grouped, resolved in a version, its regressions alerted, the proof of a fix. Nothing
 breaks: three kinds more (`centauri_issue`, `centauri_issue_event`, `centauri_route_hour`), the endpoints of the role
 super `api.AdminOfIssues`, and a page of the admin; `APP_ISSUES=off` records nothing.
