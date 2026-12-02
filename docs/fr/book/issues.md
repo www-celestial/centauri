@@ -240,7 +240,20 @@ Chaque menace avec son test, dans `tests/issues.test.ce` :
 
 ## 9. À côté de Sentry et GlitchTip
 
-Ce que cela coûte, mesuré par `bench/issues.ce` : COST_TABLE
+Ce que cela coûte, mesuré par `bench/issues.ce` dans le programme, sans le réseau (7 tours de 2 000 appels, l'ordre
+alterné, le temps du regroupement et des écritures de l'enregistreur compté dedans ; épinglé sur un cœur physique, une
+charge de 5 à 6 sur 8 cœurs venue d'autres travaux, chaque lancement dans un scope de 3 Go) :
+
+| un appel | `APP_ISSUES=off` | on |
+|---|---|---|
+| une requête qui répond 200 | 22,1 µs [14,0, 27,3] | 19,1 µs [14,8, 25,2] : la même (Mann-Whitney, p = 0,62) |
+| une requête dont l'`Err` est un 500 | 36,2 µs [29,5, 46,7] | 98,8 µs [88,6, 313,7] (p < 0,001) |
+| une erreur d'une page, avec sa pile d'appels | 0,6 µs | 170,2 µs [65,2, 416,9] (p < 0,001) |
+
+Médianes [min, max]. Une requête qui répond ne paie rien : à côté du main de Centauri sur `bench/micro.ce`, les sept
+requêtes de ce banc ne montrent aucune différence que la mesure voie (p de 0,05 à 0,90, et celle à 0,05 plus rapide de
+ce côté-ci). Une erreur paie son masquage, son empreinte et sa part des écritures, 60 à 170 µs, une fois. Un incident
+garde 375 à 693 octets de valeurs dans Cepheus, un échantillon 281 en moyenne.
 
 Ce que chacun regroupe, sur un même ensemble de 29 erreurs réalistes de 14 bugs (nombres, identifiants, clés entre
 guillemets, adresses, jetons ; le corpus et son rejeu sont dans les notes de mesure du travail) : Centauri fait **14**
