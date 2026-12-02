@@ -152,6 +152,11 @@ Cesia (std/otel) :
 | une route de l'app prise par celle de Centauri | une app qui sert elle-même `POST /telemetry` la garde ; ses pages ne disent alors rien | telemetry `isOwnTelemetryRouteKept` |
 | la clé d'un fournisseur dans un log | `APP_OTEL_HEADERS` est un secret : masqué dans l'admin, jamais écrit dans un log | app `isAdminOfTheApp` (les réglages masqués) |
 
+Les menaces des incidents (une avalanche d'une même erreur, des groupes inventés, des données personnelles dans un
+message, du balisage, des erreurs qu'invente une page, une rafale d'alertes, un tenant qui lit les incidents de la
+plateforme), chacune avec sa défense et son test dans `tests/issues.test.ce`, sont dans
+[Incidents](issues.md#8-ce-que-tentent-un-attaquant-ou-une-avalanche).
+
 Ce que Centauri ne fait pas encore : le troisième mur, un token de Cepheus par rôle qui ne lit que ses kinds (G16 ; un
 kind : une sorte de chose dans la base de données, comme les factures ou les clients), pour les rôles qui ne doivent
 jamais voir certains kinds (un comptable extérieur) ; la vérification d'un nouveau mot de passe contre les listes de

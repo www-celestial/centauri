@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+Issues: every error of the app grouped, resolved in a version, its regressions alerted, the proof of a fix. Nothing
+breaks: three kinds more (`centauri_issue`, `centauri_issue_event`, `centauri_route_hour`), the endpoints of the role
+super `api.AdminOfIssues`, and a page of the admin; `APP_ISSUES=off` records nothing.
+
+- Every error grouped by its fingerprint into an issue (`src/app/issues.ce`): a handler's `Err` of the server, a
+  handler or a live action that stops on a bug (Cesia's `failed` of `http.Serve` and `live.Route`: the client gets a
+  500 of Problem Details with its request's number, the bug goes to the log and its issue), a job's failed try, a
+  page's error, and `app.Report(r, error)` for an app's own. The fingerprint: the kind, the file of the app (its line
+  left out) or the route, and the message with its numbers, ids, quoted values and addresses masked; an `Err`'s
+  `Fingerprint` or `APP_ISSUES_GROUPS` for an app's own groups. Counts exact, samples bounded (`APP_ISSUES_RATE`,
+  `APP_ISSUES_SAMPLES`), issues bounded (`APP_ISSUES_MOST`, then one issue `overflow`), users and tenants as keyed
+  hashes (exact to 64, then a HyperLogLog), personal data masked before anything is kept. A request that doesn't fail
+  pays nothing; one that fails sends one message to the recorder of its process, which writes each issue at most once
+  a second, supervised.
+- States: open, resolved now, in a version or in the next, ignored for a time or until more events, regressed.
+  `APP_VERSION` (OpenTelemetry's `service.version` and the admin's brand too) and a `deploy` event at each new
+  version. The proof of a fix: the events since the version started, the requests on its routes (written each minute
+  by the admin's sampler, `centauri_route_hour`), the rule of three, the chance of none had nothing changed, the rate
+  and the routes' p99 before and after.
+- Alerts in the admin module (`src/admin/alerts.ce`): new, regressed, spike (`APP_ISSUES_ALERTS`), one mail a minute
+  to the super-admins or `APP_ISSUES_MAIL`, a webhook signed as Standard Webhooks to `APP_ISSUES_HOOK`
+  (`APP_ISSUES_HOOK_SECRET`), claimed once whatever the processes, `APP_ISSUES_ALERTS_MOST` an hour; nothing for what
+  only pages told unless `APP_ISSUES_CLIENT_ALERTS=on`. `hooks.Stamp`.
+- The admin's page Issues: chips of the states with counts, search, bulk actions, an issue's sheet with its chart
+  (deploys and resolve marked), the proof, its samples and notes; Issues in the side bar, the new issues and the
+  regressions in the dashboard's strip. The invoices filled with a month of issues; `bench/issues.ce`.
+- `app.Masked` masks a whole JSON Web Token, and leaves a word with no digit at once.
+
 OpenTelemetry and the telemetry of the pages. Nothing breaks: `APP_OTEL` is off by default; the pages' telemetry is
 on, adds three kinds that the admin lists and a route, `POST /telemetry`, and keeps only what the CNIL lets a site
 measure without asking.

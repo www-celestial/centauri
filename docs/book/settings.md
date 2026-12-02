@@ -104,6 +104,9 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_TELEMETRY_CLIENT`, `APP_TELEMETRY_SAMPLE`, `APP_TELEMETRY_EVERY` | `on`, 1, 30 s | the pages tell their app their speed, errors, device and journey ([telemetry](telemetry.md#4-what-the-pages-tell)) |
 | `APP_TELEMETRY_CONSENT`, `APP_TELEMETRY_IP`, `APP_TELEMETRY_USER` | `ask`, `none`, `off` | the address and the account of a visitor, kept only as said, and with `ask` only once he said yes |
 | `APP_TELEMETRY_GEO`, `APP_TELEMETRY_GEO_FILE`, `APP_TELEMETRY_KEEP`, `APP_TELEMETRY_MOST` | `city`, none, 30 days, 6000 | the country and city from a database of DB-IP, the days the telemetry is kept, the batches a minute a process takes |
+| `APP_VERSION` | the version of `app.Of` | the version that runs: each event of an issue carries it, each new one is a deploy ([issues](issues.md#3-the-fix-resolved-in-14)) |
+| `APP_ISSUES`, `APP_ISSUES_CLIENT`, `APP_ISSUES_MOST`, `APP_ISSUES_SAMPLES`, `APP_ISSUES_RATE`, `APP_ISSUES_KEEP`, `APP_ISSUES_GROUPS`, `APP_ISSUES_TRACE_LINK` | `on`, `on`, 5000, 10, 10, 30 days, none, none | the errors of the app grouped into issues, those of the pages too, their bounds, the app's own groups, the address of a trace ([issues](issues.md#7-the-settings)) |
+| `APP_ISSUES_ALERTS`, `APP_ISSUES_MAIL`, `APP_ISSUES_HOOK`, `APP_ISSUES_HOOK_SECRET`, `APP_ISSUES_ALERT_WAIT`, `APP_ISSUES_ALERTS_MOST`, `APP_ISSUES_CLIENT_ALERTS`, `APP_ISSUES_SPIKE`, `APP_ISSUES_SPIKE_MIN` | `new,regressed,spike`, the super-admins, none, none, 60 s, 20, `off`, 10, 20 | the alerts of the issues by mail and by a signed webhook, gathered, capped an hour ([issues](issues.md#6-alerts)) |
 
 ## 2. Three profiles
 

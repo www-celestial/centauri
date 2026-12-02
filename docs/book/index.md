@@ -53,7 +53,7 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 18. [Security](security.md): each threat of the OWASP Top 10, and the others, with Centauri's defense and its test.
 19. [The administration](administration.md): the endpoints of the super-admin pages, and what they show.
 20. [The admin pages](admin.md): the pages of the super-admin in the browser, in WebAssembly (a live dashboard, users,
-    tenants, events, log, jobs, webhooks, files, settings, the data of every kind changed in place, the audit trail,
+    tenants, events, issues, log, jobs, webhooks, files, settings, the data of every kind changed in place, the audit trail,
     the keys of programs, the feature flags, a user's second factors), a picture at each step, your own admin page for
     the invoices, and the pages in French, with Django's admin beside.
 21. [Speed](speed.md): what Centauri adds to a start, to a request and under load, beside std/http alone, Go and
@@ -61,5 +61,8 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 22. [Telemetry](telemetry.md): a slow click found through its trace, from the page to the reads of Cepheus, in Jaeger
     (`APP_OTEL`, OpenTelemetry's traces, metrics and logs); what the pages tell their app of each visit, their speed,
     errors, devices and journey, what the law lets it keep without asking (`APP_TELEMETRY_*`), and what it costs.
+23. [Issues](issues.md): a bug found among the app's errors, fixed, resolved in version 1.4 and proven fixed by the
+    requests of its routes since, then a regression caught and alerted (`APP_VERSION`, `APP_ISSUES_*`), with Sentry and
+    GlitchTip beside.
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).

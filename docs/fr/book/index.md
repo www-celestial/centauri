@@ -81,7 +81,7 @@ et finit sur des tests qui passent. L'app entière est dans
     plateforme, au-dessus des tenants), et ce qu'ils montrent.
 20. [Les pages d'administration](admin.md) : les pages du super-admin dans le navigateur, en WebAssembly (le code
     compilé que le navigateur exécute). Elles montrent un tableau de bord en direct, les utilisateurs, les tenants, les
-    événements, le log (le journal du processus), les jobs, les webhooks, les fichiers, les réglages, les données de
+    événements, les incidents, le log (le journal du processus), les jobs, les webhooks, les fichiers, les réglages, les données de
     chaque kind changées sur place, la piste d'audit, les clés de programme, les feature flags, les seconds facteurs
     d'un utilisateur. Avec une image à chaque étape, votre propre page d'administration pour les factures, et les pages
     en français, avec l'admin de Django à côté.
@@ -91,6 +91,9 @@ et finit sur des tests qui passent. L'app entière est dans
     de la page jusqu'aux lectures de Cepheus, dans Jaeger (`APP_OTEL`, les traces, les métriques et les logs
     d'OpenTelemetry) ; ce que les pages disent à leur app de chaque visite, leur vitesse, leurs erreurs, leurs appareils
     et leur parcours, ce que la loi la laisse garder sans demander (`APP_TELEMETRY_*`), et ce que cela coûte.
+23. [Incidents](issues.md) : un bug trouvé parmi les erreurs de l'app, corrigé, résolu dans la version 1.4 et prouvé
+    corrigé par les requêtes de ses routes depuis, puis une régression rattrapée et alertée (`APP_VERSION`,
+    `APP_ISSUES_*`), avec Sentry et GlitchTip à côté.
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

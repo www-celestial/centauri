@@ -111,6 +111,9 @@ Les réglages de Centauri lui-même, à côté de ceux des comptes ([S'inscrire 
 | `APP_TELEMETRY_CLIENT`, `APP_TELEMETRY_SAMPLE`, `APP_TELEMETRY_EVERY` | `on`, 1, 30 s | les pages disent à leur app leur vitesse, leurs erreurs, leur appareil et leur parcours ([la télémétrie](telemetry.md#4-ce-que-disent-les-pages)) |
 | `APP_TELEMETRY_CONSENT`, `APP_TELEMETRY_IP`, `APP_TELEMETRY_USER` | `ask`, `none`, `off` | l'adresse et le compte d'un visiteur, gardés seulement comme on l'a dit, et avec `ask` seulement une fois qu'il a dit oui |
 | `APP_TELEMETRY_GEO`, `APP_TELEMETRY_GEO_FILE`, `APP_TELEMETRY_KEEP`, `APP_TELEMETRY_MOST` | `city`, aucun, 30 jours, 6000 | le pays et la ville d'après une base de DB-IP, les jours où la télémétrie est gardée, les batches (les lots qu'envoie une page) par minute que prend un processus |
+| `APP_VERSION` | la version de `app.Of` | la version qui tourne : chaque événement d'un incident la porte, chaque nouvelle est un déploiement ([les incidents](issues.md#3-la-correction-résolue-dans-14)) |
+| `APP_ISSUES`, `APP_ISSUES_CLIENT`, `APP_ISSUES_MOST`, `APP_ISSUES_SAMPLES`, `APP_ISSUES_RATE`, `APP_ISSUES_KEEP`, `APP_ISSUES_GROUPS`, `APP_ISSUES_TRACE_LINK` | `on`, `on`, 5000, 10, 10, 30 jours, aucun, aucun | les erreurs de l'app regroupées en incidents, celles des pages aussi, leurs bornes, les groupes de l'app, l'adresse d'une trace ([les incidents](issues.md#7-les-réglages)) |
+| `APP_ISSUES_ALERTS`, `APP_ISSUES_MAIL`, `APP_ISSUES_HOOK`, `APP_ISSUES_HOOK_SECRET`, `APP_ISSUES_ALERT_WAIT`, `APP_ISSUES_ALERTS_MOST`, `APP_ISSUES_CLIENT_ALERTS`, `APP_ISSUES_SPIKE`, `APP_ISSUES_SPIKE_MIN` | `new,regressed,spike`, les super-admins, aucun, aucun, 60 s, 20, `off`, 10, 20 | les alertes des incidents par mail et par un webhook signé, rassemblées, plafonnées par heure ([les incidents](issues.md#6-les-alertes)) |
 
 ## 2. Trois profils
 

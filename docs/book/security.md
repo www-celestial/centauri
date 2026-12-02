@@ -144,6 +144,10 @@ in `tests/otel.test.ce` (otel), `tests/telemetry.test.ce` (telemetry) and Cesia'
 | a route of the app taken by Centauri's | an app that serves `POST /telemetry` itself keeps it; its pages then tell nothing | telemetry `isOwnTelemetryRouteKept` |
 | the key of a vendor in a log | `APP_OTEL_HEADERS` is a secret: masked in the admin, never logged | app `isAdminOfTheApp` (settings masked) |
 
+The threats of the issues (a flood of one error, groups made up, personal data in a message, markup, errors a page
+makes up, a spam of alerts, a tenant reading the platform's issues), each with its defense and its test in
+`tests/issues.test.ce`, are in [Issues](issues.md#8-what-an-attacker-or-a-flood-tries).
+
 What Centauri does not do yet: the third wall, a token of Cepheus per role that reads only its kinds (G16), for roles
 that must never see some kinds (an outside accountant); checking a new password against the lists of leaked ones. The
 neutral answer of a sign-up came with L2 (`SignUpAnswer`, with mail); multi-factor and passkeys (L3) are done now:
