@@ -5,7 +5,8 @@
 Images: a photo uploaded, its variants for `srcset` made by a job, served at signed addresses, its placeholder,
 replaced and deleted with its variants. Nothing breaks: a new module (`images.Module`, package `src/images`, its
 contracts in `src/images/endpoints`) that an app lists or not; the files API grows without a change of what it did;
-three endpoints of the role super in `api` (`api.AdminImages`, `api.AdminImageAgain`, `api.AdminImageDelete`).
+three endpoints of the role super in their own package `src/api/images` (`AdminImages`, `AdminImageAgain`,
+`AdminImageDelete`), so an app without images loads none of them at start.
 
 - `images.Kind(name)`: a kind of files with what std/image read of each image (width and height upright, format,
   frames, transparency, the hash of its bytes, state, placeholder). `images.Store` keeps an upload of
