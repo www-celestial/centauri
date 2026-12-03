@@ -168,6 +168,66 @@ No request failed. The ranges overlap: under load, what a request saves in the p
 the collector. What the tables change there is the memory, 11 MB less: most likely the messages and answers of 256
 requests in flight, which no longer wait in the state's channel (not measured apart).
 
+Measured again on 2026-12-04, the tables cost the server under load more than the message did: a request no longer waits
+for the state's answer, it runs its door in place, and the program gains, but /hello, 64 kept connections, one process
+on one core, served 13 % fewer requests a second than the commit before the tables (a1b2628, 2026-11-25), its p50 18 %
+higher, for the same instructions a request. What changed is the order in which the code runs. std/http runs each
+handler in a fiber of its own, which waits its turn behind the requests already ready, so that a round of the scheduler
+reads every ready connection, then runs every handler, then writes every answer. Centauri's handler then ran each
+request in one stretch, and its code is too long for the core's caches: by the time the next request runs it, it has
+pushed itself out of the 32 KB of L1i and out of the branch predictors. The message to the state cut that stretch in
+two, by chance.
+
+Centauri now cuts it on purpose: a turn of the scheduler (`sys.Sleep(0)`, which queues the fiber again at once, with no
+timer and no look at the network) ends a request's first stage, before its admission at the door (`door`,
+`src/app/state.ce`). The doors of a round's requests then run one after the other while their code is in the caches, and
+so do the routes after them: cohort scheduling (Larus and Parkes, *Using Cohort Scheduling to Enhance Server
+Performance*, 2002). A turn costs 0.2 to 0.3 µs; a spawned fiber that is waited for costs three times that. A second
+turn, after the route, was measured too and is not enabled: it gains more requests a second, but holds more memory under
+load (below).
+
+/hello under load, Centauri at 4027490 without a turn, with the turn at the door, with one after the route, with both,
+beside a1b2628, on Cesia's main (4283f378), 2026-12-04: the server on CPUs 0 and 4 (one core), the client on 1 and 5; a
+new server each round, 1 s of load to warm it, then 2 s measured; the variants in turn, medians; the server's events a
+request, counted in user space over the 2 s; load 1.9 to 2.8:
+
+| 64 connections (7 rounds) | requests/s | p50 | cycles | instructions | L1i misses | mispredicted branches |
+|---|---:|---:|---:|---:|---:|---:|
+| a1b2628 (the state by a message) | 26,524 | 2.35 ms | 109.3k | 163.3k | 1.0k | 0.5k |
+| no turn | 23,090 | 2.83 ms | 128.9k | 157.2k | 1.5k | 0.8k |
+| a turn at the door: Centauri now | 25,412 | 2.38 ms | 114.7k | 161.4k | 1.1k | 0.5k |
+| a turn after the route (not enabled) | 25,346 | 2.35 ms | 114.5k | 161.9k | 1.2k | 0.6k |
+| both (not enabled) | 27,233 | 2.15 ms | 105.7k | 162.5k | 0.9k | 0.4k |
+
+| requests/s (5 rounds) | a1b2628 | no turn | door (now) | route | both |
+|---|---:|---:|---:|---:|---:|
+| 8 connections | 22,683 | 20,701 | 22,246 | 21,665 | 23,090 |
+| 1 connection | 8,964 | 9,674 | 9,231 | 9,642 | 10,126 |
+
+The turn at the door takes back most of what the tables lost under load: 10 % more requests a second than one stretch,
+the p50 16 % lower, a quarter fewer L1i misses and a third fewer mispredicted branches, for 3 % more instructions. With
+8 connections it gains 7 %; with one there is no round to share, and the events a request are the same for all five
+(175k to 181k cycles). The gate (2026-12-03, 4027490 against the turn at the door, 11 rounds, load 1.8 to 2.9) saw
+nothing it could measure in the program (a public JSON 13.24 µs, then 13.31; a thing by its id, signed in, 25.51 then
+25.34), 9 % more requests a second under load, the p50 16 % lower, and the same memory under load, 49.7 MB then 49.9,
+within its noise. With `cesia run --workers 4` (four processes on the same core; 7 and 5 rounds, load 2.2 to 4.6), the
+turn at the door gains 4 %: 64 connections, 23,694 requests a second against 22,741 without it; 256 connections, 23,748
+against 22,799. Both turns, measured in another window: 25,519 against 23,374, and 25,589 against 22,886.
+
+Both turns gain 7 % more than the turn at the door alone: 27,233 requests a second, the p50 2.15 ms, 40 % fewer L1i
+misses and half the mispredicted branches of one stretch. But the requests of a round then wait after their route at the
+same time, with what their route made, and the gate saw 50.3 MB under load against 49.7 for 4027490 (11 rounds), beyond
+its noise; nothing measured may get worse, memory included, so the second turn waits until it costs none. Measured in
+turn beside the door alone, the two gave 49.4 MB against 49.9: how much a request holds across that turn is still to be
+found.
+
+To measure it again: start the server with `APP_LIMIT_IP=1000000 APP_GET_DB=same taskset -c 0,4 cesia run --allow
+native=cepheus,ffi=sodium,env,net bench/serve.ce`, wait for its first 200, run Cesia's `http_load` (`taskset -c 1,5
+http_load --port PORT --connections 64 --threads 2 --seconds 2 --path /hello`) once to warm it and once to measure, with
+`perf stat -e cycles,instructions,branch-misses,L1-icache-load-misses -p PID` over the second. Without the turn: the
+`sys.Sleep(0)` of `door` taken out; the turn after the route: a `sys.Sleep(0)` in `front` (`src/app/serve.ce`) after the
+request's route.
+
 ## The first month: what L2 adds, and what its pieces cost
 
 L2 must not make a request of L1 slower. Measured as L1 was, `bench/micro.ce` in the program, 21 runs alternated

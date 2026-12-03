@@ -47,6 +47,21 @@ the admin's log and `/metrics` are the server's, in the memory its workers share
 is seen by every worker at its next request. A request pushes its line of the admin's log without a message to the
 state's fiber, and an event of the door is written once a minute by the server. One process serves as before.
 
+Speed: a start does less, and a request takes a turn at its door. Nothing breaks: no API changes, and every feature
+does what it did; what a start no longer does, the first use of the feature does.
+
+- `/openapi.json` (profiles dev and test) is written at its first request and kept for the process, no longer at the
+  start: 15 million instructions fewer at the start of an app with accounts; prod, which never serves it, never pays it.
+- std/otel is loaded only by an app with OpenTelemetry on, std/tls only by an app with a certificate (`APP_CERT`): the
+  code that names them moved to functions of their own, which only those apps call.
+- A request's first stage ends before its admission at the door, with a turn of the scheduler (`sys.Sleep(0)` in
+  `door`, `src/app/state.ce`): the doors of a round's requests run one after the other, while their code is in the
+  core's caches (cohort scheduling). With the state's tables a door no longer waited for the state's answer, and a
+  server under load had lost 13 % of its requests a second. /hello with 64 connections on one core: 25,412 requests a
+  second against 23,090 without the turn, the p50 2.38 ms against 2.83; with one connection the same; about 0.2 µs a
+  request in the program. The book's Speed tells how it was measured, how to measure it again, and why a second turn,
+  after the route, waits.
+
 Issues: every error of the app grouped, resolved in a version, its regressions alerted, the proof of a fix. Nothing
 breaks: three kinds more (`centauri_issue`, `centauri_issue_event`, `centauri_route_hour`), the endpoints of the role
 super `api.AdminOfIssues`, and a page of the admin; `APP_ISSUES=off` records nothing.
