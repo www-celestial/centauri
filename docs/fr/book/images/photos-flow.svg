@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="372" viewBox="0 0 760 372">
+<title>Une photo, de son envoi à la page : images.Store la garde avec le job de ses variantes dans un même groupe ; le job fait 12 variantes ; la page reçoit une image dont les adresses signées sont servies et gardées en cache un an</title>
+<style>text{font-family:system-ui, sans-serif;font-size:12px;fill:#1f2328}.h{font-weight:600;font-size:13px}.s{fill:#57606a}.m{font-family:ui-monospace, monospace;font-size:11px}.a{stroke:#57606a;stroke-width:1.4}.h2{fill:#57606a}.p{fill:#eef3fb;stroke:#3366cc}.d{fill:#f3f0ff;stroke:#7048e8}.j{fill:#fff4e6;stroke:#e8590c}.b{fill:#ebfbee;stroke:#2f9e44}</style>
+<rect width="760" height="372" fill="#fff"/>
+<text class="h" x="16" y="24">Une photo de profil, de son envoi à la page</text>
+<rect class="p" x="16" y="44" width="170" height="112" rx="8"/>
+<text class="h" x="28" y="66">la page</text>
+<text class="m" x="28" y="88">POST /me/photo</text>
+<text class="s" x="28" y="106">le fichier comme corps,</text>
+<text class="s" x="28" y="122">4 MB depuis un téléphone</text>
+<text class="s" x="28" y="142">reçoit une image : waiting</text>
+<rect class="d" x="236" y="44" width="250" height="150" rx="8"/>
+<text class="h" x="248" y="66">images.Store, dans la requête</text>
+<text x="248" y="88">1. le format, d&#39;après ses octets</text>
+<text x="248" y="106">2. sa taille, d&#39;après son en-tête, dans le</text>
+<text x="262" y="122">worker emmuré : aucun pixel décodé</text>
+<text x="248" y="140">3. l&#39;original, scellé, privé</text>
+<text x="248" y="158">4. un groupe : l&#39;image, le job,</text>
+<text x="262" y="174">le profil, l&#39;ancienne supprimée</text>
+<rect class="d" x="536" y="44" width="208" height="112" rx="8"/>
+<text class="h" x="548" y="66">Cepheus</text>
+<text x="548" y="88">l&#39;image et son job,</text>
+<text x="548" y="106">écrits ensemble ou pas du tout</text>
+<text class="s" x="548" y="130">le vault : octets scellés</text>
+<text class="s" x="548" y="146">avec la clé du tenant</text>
+<rect class="j" x="536" y="214" width="208" height="134" rx="8"/>
+<text class="h" x="548" y="236">job centauri.images</text>
+<text x="548" y="258">décodée une fois, droite, sRGB</text>
+<text x="548" y="276">160, 320, 640, 1280 px</text>
+<text x="548" y="294">x AVIF, WebP, JPEG = 12 fichiers</text>
+<text x="548" y="312">sans métadonnées, jamais agrandie</text>
+<text x="548" y="330">puis BlurHash, état ready</text>
+<rect class="b" x="236" y="236" width="250" height="112" rx="8"/>
+<text class="h" x="248" y="258">/_images/SIG/ID/640x0-inside.webp</text>
+<text x="248" y="280">SIG : HMAC du tenant, de l&#39;image,</text>
+<text x="248" y="296">version, taille, fit, format</text>
+<text class="s" x="248" y="318">public, max-age=31536000, immutable</text>
+<text class="s" x="248" y="334">ETag, nosniff, sandbox</text>
+<rect class="p" x="16" y="236" width="170" height="112" rx="8"/>
+<text class="h" x="28" y="258">le navigateur, un CDN</text>
+<text x="28" y="280">prend AVIF, puis la</text>
+<text x="28" y="296">largeur de son écran</text>
+<text class="s" x="28" y="318">le BlurHash en attendant,</text>
+<text class="s" x="28" y="334">en cache un an ensuite</text>
+<line class="a" x1="186" y1="100" x2="225" y2="100"/><polygon class="h2" points="232,100 224,96 224,104"/>
+<line class="a" x1="486" y1="100" x2="525" y2="100"/><polygon class="h2" points="532,100 524,96 524,104"/>
+<line class="a" x1="640" y1="156" x2="640" y2="203"/><polygon class="h2" points="640,210 636,202 644,202"/>
+<line class="a" x1="536" y1="292" x2="497" y2="292"/><polygon class="h2" points="490,292 498,288 498,296"/>
+<line class="a" x1="236" y1="292" x2="197" y2="292"/><polygon class="h2" points="190,292 198,288 198,296"/>
+<line class="a" x1="100" y1="156" x2="100" y2="225"/><polygon class="h2" points="100,232 96,224 104,224"/>
+<text class="s" x="106" y="200">Srcset d&#39;adresses signées</text>
+</svg>

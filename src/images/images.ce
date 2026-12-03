@@ -4,12 +4,11 @@
     files too; its placeholder (a BlurHash, or the image 16 pixels wide); and the variants served at addresses the
     server signs, cached for a year by every cache, a new version of the image having new addresses. A size the app
     never gave is made at the first request of a signed address and kept as a variant: nobody can ask for 10,000
-    sizes. Decoding runs in std/image's worker, walled in by a sandbox. An app lists Module, with its kinds of images,
-    as app.Of([auth.Module(), images.Module(kinds = [Photos]), people.Module]); the chapter Images of the book shows a
-    profile photo from its upload to its deletion.
+    sizes. Decoding runs in std/image's worker, walled in by a sandbox. An app lists Module, given its kinds of images,
+    beside its own modules in app.Of; the chapter A profile photo of the book shows one from its upload to its
+    deletion.
 
-      Photos = Kind("photo")
-      Module(kinds = [Photos]).Name --> "images" *)
+      Module().Name --> "images" *)
 use deps/www-celestial/cepheus/cesia/cepheus
 use src/api
 use src/app

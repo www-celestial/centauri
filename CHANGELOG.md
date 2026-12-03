@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+Images: a photo uploaded, its variants for `srcset` made by a job, served at signed addresses, its placeholder,
+replaced and deleted with its variants. Nothing breaks: a new module (`images.Module`, package `src/images`, its
+contracts in `src/images/endpoints`) that an app lists or not; the files API grows without a change of what it did;
+three endpoints of the role super in `api` (`api.AdminImages`, `api.AdminImageAgain`, `api.AdminImageDelete`).
+
+- `images.Kind(name)`: a kind of files with what std/image read of each image (width and height upright, format,
+  frames, transparency, the hash of its bytes, state, placeholder). `images.Store` keeps an upload of
+  `endpoints.ImageUpload`: its format read from its bytes by `image.Type` (an SVG or a page of HTML sent as a PNG is a
+  `415`; SVG refused unless `APP_IMAGE_SVG=raster`), its size read from its header in std/image's walled worker before
+  a pixel is decoded (`APP_IMAGE_PIXELS`, a bomb is a `413`), the original private and sealed, and in the same group
+  the job of its variants, the app's own facts and the deletion of the image it replaces.
+- The job `centauri.images`: each width of `APP_IMAGE_WIDTHS` under the image's own (never enlarged) in each format of
+  `APP_IMAGE_FORMATS` (AVIF at the effort 2 of 10: 13 to 20 times faster than its encoder's own, for 2 to 3 % more
+  bytes; WebP, JPEG; PNG for transparency; WebP and GIF for an animation kept), upright, in sRGB,
+  without metadata, each under a unique key (a job run twice makes only what is missing); then BlurHash or LQIP
+  (`APP_IMAGE_PLACEHOLDER`, BlurHash by default: 28 bytes in a page against 175 to 199, the same time to make, and no
+  `data:` in the CSP). A job that fails is tried again; past its tries the image is `failed`.
+- `/_images/SIG/ID/WxH-FIT.FORMAT`: HMAC-SHA-256 under the app's key of the tenant, the image, the version of its
+  bytes and the variant, compared in constant time; `Cache-Control: public, max-age=31536000, immutable` (`private`
+  and the tenant only with `APP_IMAGE_ACCESS=tenant`), a strong ETag and `304`, `nosniff`, a sandbox. `images.Url`
+  signs a size the app never listed, made at its first request within `APP_IMAGE_MAX_SIDE`, `APP_IMAGE_SIZES` and
+  `APP_IMAGES_AT_ONCE` (`APP_IMAGE_RESIZE=off`: none), with an expiry when asked.
+- `images.Picture` (srcset of each format, fallback, size, placeholder, state), `images.Html` (the `<picture>`
+  element, every value escaped), `/_images/placeholder.js` (draws each BlurHash on a canvas while its image loads),
+  `images.Delete` (its addresses `404` at once, its variants and bytes taken away by `centauri.images.drop`).
+- The files API, for any file: `app.Files(name, more)` for a kind's own fields, `app.FileOf`, `app.Store`'s `ops`
+  written in the group of the file, `app.Gather`, `app.Contents`, `app.Remove`, `app.Sent` (the answer `Download`
+  gives, with a `304` for `If-None-Match` when asked), `app.Matches`, `app.Brands`; the types read from the first bytes
+  add JPEG XL, TIFF, AVIF, HEIC and SVG.
+- The admin's Files page: the images, opened, their variants made again, deleted; the jobs of the variants.
+- `examples/notes`: the module `profile`, a profile photo from its upload to its deletion. The book: [A profile
+  photo](docs/book/photos.md).
+
 Issues: every error of the app grouped, resolved in a version, its regressions alerted, the proof of a fix. Nothing
 breaks: three kinds more (`centauri_issue`, `centauri_issue_event`, `centauri_route_hour`), the endpoints of the role
 super `api.AdminOfIssues`, and a page of the admin; `APP_ISSUES=off` records nothing.

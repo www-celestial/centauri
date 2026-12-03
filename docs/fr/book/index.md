@@ -94,6 +94,11 @@ et finit sur des tests qui passent. L'app entière est dans
 23. [Incidents](issues.md) : un bug trouvé parmi les erreurs de l'app, corrigé, résolu dans la version 1.4 et prouvé
     corrigé par les requêtes de ses routes depuis, puis une régression rattrapée et alertée (`APP_VERSION`,
     `APP_ISSUES_*`), avec Sentry et GlitchTip à côté.
+24. [Une photo de profil](photos.md) : une photo envoyée depuis un téléphone, son format lu dans ses octets et sa
+    taille dans son en-tête avant qu'un pixel soit décodé, ses variantes pour `srcset` faites par un job (AVIF, WebP et
+    JPEG, redressées, jamais agrandies, sans l'endroit où le téléphone était), servies à des adresses signées gardées en
+    cache un an, un BlurHash pendant qu'elle charge, remplacée et supprimée avec ses variantes (`images.Kind`,
+    `images.Store`, `images.Picture`, `APP_IMAGE_*`), avec Active Storage de Rails et Next.js à côté.
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

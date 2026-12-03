@@ -1,0 +1,143 @@
+(* The figures of the chapter A profile photo of the book, drawn by std/image into docs/book/images, and with their
+   words in French into docs/fr/book/images: the variants of a photo as srcset offers them, and the placeholders a page shows while it loads (the photo, its BlurHash drawn as
+   the script of /_images/placeholder.js draws it, its LQIP). Each is what the images module makes, with its default settings:
+   the widths 160 to 1280, WebP at 80, BlurHash of 4 x 3 components, LQIP 16 pixels wide at 40. Run from the root:
+     cesia run --allow write=docs/book/images,write=docs/fr/book/images tools/photos-figures.ce *)
+use std/encode
+use std/image
+use std/io
+use std/list
+use std/math
+use std/text
+use std/value
+
+(* The words of the figures, in each book. *)
+books = [{Out: "docs/book/images", Said: ["160 px: 1x screens", "320 px: 2x and 3x screens", "640 px: a card of 320 px at 2x", "1280 px: a laptop's width"],
+    Photo: "The photo: its WebP of 640 px\n{N} bytes, after it loads", Hash: "BlurHash: {N} bytes in the page\ndrawn by the script on a canvas",
+    Lqip: "LQIP: {N} bytes in the page\nneeds img-src data:"},
+  {Out: "docs/fr/book/images", Said: ["160 px : écrans 1x", "320 px : écrans 2x et 3x", "640 px : une carte de 320 px en 2x", "1280 px : la largeur d'un portable"],
+    Photo: "La photo : son WebP de 640 px\n{N} octets, une fois chargée", Hash: "BlurHash : {N} octets dans la page\ndessiné par le script sur un canvas",
+    Lqip: "LQIP : {N} octets dans la page\ndemande img-src data:"}]
+
+(* A photo of 640 x 400 computed pixel by pixel, as the chapter Images of Cesia's book draws its scene: a sky from deep
+   blue to orange, a sun, two rows of mountains, a lake that mirrors them; then made 1600 x 1000, as a camera's. *)
+w = 640
+h = 400
+horizon = 250
+bytes255 = [k for k in 0..255]
+clamp(v) = bytes255[math.Round(list.Max([0, list.Min([255, v])])) + 1]   (* a whole number from 0 to 255 *)
+ridge(x, base, a, f, p) = base - a * math.Sin(x * f + p) - a / 3 * math.Sin(x * f * 2.7 + p * 1.3)
+
+defn sky(x, y)
+  t = y / horizon
+  sun = math.Sqrt((x - 450) ^ 2 + (y - 170) ^ 2)
+  glow = list.Max([0, 1 - sun / 160])
+  if sun < 34
+    return [255, 236, 190]
+  end
+  [clamp(20 + 230 * t ^ 1.6 + 60 * glow), clamp(40 + 120 * t ^ 2 + 50 * glow), clamp(110 - 40 * t + 20 * glow)]
+end
+
+defn land(x, y)
+  if y > ridge(x, 205, 22, 0.011, 0.4) and y < horizon
+    return [clamp(60 - (y - 180) / 3), 50, 80]
+  end
+  if y > ridge(x, 235, 14, 0.019, 2.0) and y < horizon
+    return [28, 30, 52]
+  end
+  missing
+end
+
+defn at(x, y)
+  if y < horizon
+    l = land(x, y)
+    return if value.IsMissing(l) sky(x, y) else l end
+  end
+  m = horizon - (y - horizon) - 1 + math.Round(2 * math.Sin(y * 0.9))
+  my = list.Max([0, m])
+  l = land(x, my)
+  c = if value.IsMissing(l) sky(x, my) else l end
+  [clamp(c[1] * 0.78), clamp(c[2] * 0.7), clamp(c[3] * 0.72 + 14)]
+end
+
+scene = image.FromPixels({Width: w, Height: h, Bands: 3, Bytes: text.FromBytes(list.Flatten([list.Flatten([at(x, y) for x in 0..w - 1]) for y in 0..h - 1]))})
+photo = image.Read(image.Encode("jpeg", image.Resize(scene, width = 1600, enlarge = true), quality = 90)!)!
+
+(* A tile: an image on a light card, its label in one or two lines under it. *)
+defn tile(img, label, wide, high)
+  card = image.New(list.Max([wide, 190]) + 20, high + 62, "#f4f4f6")
+  framed = image.Compose(img, card, position = "top", margin = 10)
+  image.Compose(image.Text(label, font = "sans 12", color = "#333333", align = "center"), framed, position = "bottom", margin = 8)
+end
+
+defn row(tiles, widths, high)
+  cards = [list.Max([x, 190]) + 30 for x in widths]
+  sheet = image.New(list.Reduce((a, x) -> a + x, 0, cards) - 10, high + 62, "#ffffff")
+  left = 0
+  for k in 1..value.Len(tiles)
+    sheet = image.Compose(tiles[k], sheet, left = left, top = 0)
+    left = left + cards[k]
+  end
+  sheet
+end
+
+(* The variants: each width made from the photo as the job makes them (never larger than it, WebP at 80, no metadata),
+   shown at a quarter of its size, with the screens that take it for an avatar of 96 CSS pixels. *)
+widths = [160, 320, 640, 1280]
+made = [image.Read(image.Encode("webp", image.Resize(photo, width = x), quality = 80, keep = [])!)! for x in widths]
+sizes = [image.Info(m)! for m in made]
+quarter = [list.Max([40, math.Div(x, 4)]) for x in widths]
+for book in books
+  tiles = [tile(image.Resize(made[k], width = quarter[k]), "$(book.Said[k])\n$(sizes[k].Width) x $(sizes[k].Height)", quarter[k], 200) for k in 1..4]
+  image.Save("$(book.Out)/photos-variants.png", row(tiles, quarter, 200))!
+end
+
+(* BlurHash decoded as the page's script decodes it (BlurHash's reference: base 83, sRGB, a sum of cosines). *)
+alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
+n83(s, a, b) = list.Reduce((v, k) -> v * 83 + text.Find(text.ByteSlice(k, k, s), alphabet) - 1, 0, a..b)
+lin(v) = if v / 255 <= 0.04045 v / 255 / 12.92 else ((v / 255 + 0.055) / 1.055) ^ 2.4 end
+srgb(v) = clamp(if v <= 0.0031308 v * 3294.6 else (1.055 * list.Max([0, list.Min([1, v])]) ^ (1 / 2.4) - 0.055) * 255 end)
+sq(v) = ((v - 9) / 9) ^ 2 * (if v < 9 (-1) else 1 end)
+
+defn unhash(s, wide, high)
+  f = n83(s, 1, 1)
+  ny = math.Div(f, 9) + 1
+  nx = math.Mod(f, 9) + 1
+  most = (n83(s, 2, 2) + 1) / 166
+  dc = n83(s, 3, 6)
+  colors = [[lin(math.Div(dc, 65536)), lin(math.Mod(math.Div(dc, 256), 256)), lin(math.Mod(dc, 256))]]
+  for i in 1..nx * ny - 1
+    v = n83(s, 5 + 2 * i, 6 + 2 * i)
+    colors = list.Append([sq(math.Div(v, 361)) * most, sq(math.Mod(math.Div(v, 19), 19)) * most, sq(math.Mod(v, 19)) * most], colors)
+  end
+  px = []
+  for y in 0..high - 1
+    for x in 0..wide - 1
+      c = [0, 0, 0]
+      for j in 0..ny - 1
+        for i in 0..nx - 1
+          k = math.Cos(math.Pi * x * i / wide) * math.Cos(math.Pi * y * j / high)
+          o = colors[i + j * nx + 1]
+          c = [c[1] + o[1] * k, c[2] + o[2] * k, c[3] + o[3] * k]
+        end
+      end
+      px = list.Append(srgb(c[3]), list.Append(srgb(c[2]), list.Append(srgb(c[1]), px)))
+    end
+  end
+  image.FromPixels({Width: wide, Height: high, Bands: 3, Bytes: text.FromBytes(px)})
+end
+
+base = image.FromPixels(image.Pixels(image.Srgb(image.Resize(photo, width = 1280)))!)
+hash = image.BlurHash(base, x = 4, y = 3)!
+lqip = image.Encode("webp", image.Resize(base, width = 16, height = 16), quality = 40, keep = [])!
+uri = "data:image/webp;base64,$(encode.Base64(lqip))"
+shown = image.Resize(made[3], width = 320)
+drawn = image.Resize(unhash(hash, 32, 32), width = 320, height = 200, fit = "fill", kernel = "linear", enlarge = true)
+small = image.Resize(image.Read(lqip)!, width = 320, height = 200, fit = "fill", kernel = "linear", enlarge = true)
+webp = text.ByteLength(image.Encode("webp", made[3], quality = 80, keep = [])!)
+said(t, n) = text.Replace("{N}", "$n", t)   (* A label with its number. *)
+for book in books
+  image.Save("$(book.Out)/photos-placeholder.png", row([tile(shown, said(book.Photo, webp), 320, 200), tile(drawn, said(book.Hash, text.ByteLength(hash)), 320, 200),
+    tile(small, said(book.Lqip, text.ByteLength(uri)), 320, 200)], [320, 320, 320], 200))!
+end
+io.Print("BlurHash $hash, LQIP $(text.ByteLength(uri)) bytes")

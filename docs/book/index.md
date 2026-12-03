@@ -64,5 +64,10 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 23. [Issues](issues.md): a bug found among the app's errors, fixed, resolved in version 1.4 and proven fixed by the
     requests of its routes since, then a regression caught and alerted (`APP_VERSION`, `APP_ISSUES_*`), with Sentry and
     GlitchTip beside.
+24. [A profile photo](photos.md): a photo sent from a phone, its format read from its bytes and its size from its
+    header before a pixel is decoded, its variants for `srcset` made by a job (AVIF, WebP and JPEG, upright, never
+    enlarged, without the phone's place), served at signed addresses cached for a year, a BlurHash while it loads,
+    replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`), with
+    Rails' Active Storage and Next.js beside.
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).
