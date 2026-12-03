@@ -1,26 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### A write with the cookie of a session says where it comes from
-
-- A request that changes something (any method but `GET`, `HEAD`, `OPTIONS`), carries the cookie of a session and
-  sends neither `Origin` nor `Sec-Fetch-Site` gets a `403` of Problem Details that says what to send: it counted as the
-  app's own, and OWASP's CSRF cheat sheet says that missing headers are no evidence of a request of the same origin
-  (every browser sends `Origin` with such a request, and `Sec-Fetch-Site` since 2023). `Origin: null` was, and stays,
-  another site. A refusal is an event `origin` and a count of `centauri_refused_total{reason="origin"}`.
-- What an old client now gets: a browser, nothing new; a program with a key (`Authorization: Bearer`), nothing new; a
-  read, or a request without the cookie of a session, nothing new; a program that signed in with a password and sends
-  its cookie to write, a `403`: it sends `Origin: <APP_ORIGIN>` (or uses a key). `APP_NO_ORIGIN=allow` (default
-  `refuse`) gives the old behaviour to a site that must serve such clients, with its risk ([security](docs/book/security.md)).
-- `apptest`'s requests carry `Sec-Fetch-Site: same-origin`, as a page of a browser sends them; `t.Handle` sends a
-  request as it is.
-- What it costs: a request that writes nothing pays one test more, of its method, about 240 instructions of the 97,000
-  of a GET in the program (0.25 %, the least of 11 processes); a write with `Origin` or `Sec-Fetch-Site`, or without
-  the cookie of a session, nothing more. The door looks for the cookie only on a write with neither header: 1.4 µs
-  (`app.Unproven`, a session's cookie among 4); refused, with its event and count, such a write costs 16.1 µs, against
-  58.2 µs for a write that passes (the median of 11 rounds in one process).
-
 ## 0.5.0 (2026-12-03)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
@@ -154,6 +133,25 @@ HTTP/3 and WebTransport, two settings, both off by default: nothing changes unti
 - The book: [When the connection drops](docs/book/connection.md) gains what QUIC adds and when it falls back, with a
   measured migration (Cesia's server keeps the connection: 155 ms to the next byte over 25 ms each way and 1 % lost,
   against 222 ms for a new connection) and why HTTP/3 stays off by default; settings and security rows.
+
+### A write with the cookie of a session says where it comes from
+
+- A request that changes something (any method but `GET`, `HEAD`, `OPTIONS`), carries the cookie of a session and
+  sends neither `Origin` nor `Sec-Fetch-Site` gets a `403` of Problem Details that says what to send: it counted as the
+  app's own, and OWASP's CSRF cheat sheet says that missing headers are no evidence of a request of the same origin
+  (every browser sends `Origin` with such a request, and `Sec-Fetch-Site` since 2023). `Origin: null` was, and stays,
+  another site. A refusal is an event `origin` and a count of `centauri_refused_total{reason="origin"}`.
+- What an old client now gets: a browser, nothing new; a program with a key (`Authorization: Bearer`), nothing new; a
+  read, or a request without the cookie of a session, nothing new; a program that signed in with a password and sends
+  its cookie to write, a `403`: it sends `Origin: <APP_ORIGIN>` (or uses a key). `APP_NO_ORIGIN=allow` (default
+  `refuse`) gives the old behaviour to a site that must serve such clients, with its risk ([security](docs/book/security.md)).
+- `apptest`'s requests carry `Sec-Fetch-Site: same-origin`, as a page of a browser sends them; `t.Handle` sends a
+  request as it is.
+- What it costs: a request that writes nothing pays one test more, of its method, about 240 instructions of the 97,000
+  of a GET in the program (0.25 %, the least of 11 processes); a write with `Origin` or `Sec-Fetch-Site`, or without
+  the cookie of a session, nothing more. The door looks for the cookie only on a write with neither header: 1.4 µs
+  (`app.Unproven`, a session's cookie among 4); refused, with its event and count, such a write costs 16.1 µs, against
+  58.2 µs for a write that passes (the median of 11 rounds in one process).
 
 ### The admin as the pages of a web app
 
