@@ -493,11 +493,16 @@ defn quality(format, s)
   end
 end
 
+(* The effort of AVIF when ImageEffort is 0: 2 of std/image's 1 to 10. The four widths of a photo of 1500 x 1000, and
+   of one of 1780 x 2728, in 324 and 610 ms against the encoder's own 4.2 and 12.3 s, for 1.7 and 3.3 % more bytes; at
+   effort 1, 13 % more bytes for the second (5 runs each, the median). *)
+avifEffort = 2
+
 defn encoded(format, img, s)
   (** An Ok of the bytes of a variant: no metadata at all (the pixels are sRGB already, the colour profile goes too),
-      a JPEG progressive. *)
-  image.Encode(format, img, quality = quality(format, s), effort = if s.ImageEffort == 0 missing else s.ImageEffort end,
-    progressive = format == "jpeg", keep = [])
+      a JPEG progressive; the effort of ImageEffort, or with 0 AVIF's at avifEffort and the others' encoders' own. *)
+  effort = if s.ImageEffort > 0 s.ImageEffort else if format == "avif" avifEffort else missing end
+  image.Encode(format, img, quality = quality(format, s), effort = effort, progressive = format == "jpeg", keep = [])
 end
 
 defn variant(kind, img, spec, made, r)
@@ -573,6 +578,17 @@ defn made(job, env)
     return result.Ok(missing)   (* deleted, or made already *)
   end
   img.Id = job.Image
+  out = making(kind, img, env)
+  last = dict.GetOr("Try", 1, dict.GetOr("Job", {}, env)) >= Make.Tries
+  if result.IsErr(out) and last
+    e = out.Error
+    return failed(kind, img, "Its variants can't be made: $(if value.IsDict(e) dict.GetOr("Message", "$e", e) else "$e" end)", env)
+  end
+  out
+end
+
+defn making(kind, img, env)
+  (** The variants of an image made, then its placeholder and its state: an Err goes back to the job, tried again. *)
   s = env.Settings
   why = dict.GetOr("Why", "images", env)
   r = asJob(env, tenantOf(img), why)
@@ -588,8 +604,7 @@ defn made(job, env)
     px = image.Pixels(image.Srgb(image.Resize(base, width = ws[value.Len(ws)])))
     if result.IsErr(px)
       code = dict.Get("Code", px.Error)
-      last = dict.GetOr("Try", 1, dict.GetOr("Job", {}, env)) >= Make.Tries
-      return if code in ["format", "decode", "pixels", "frames"] or last failed(kind, img, "It can't be decoded: $(dict.GetOr("Message", code, px.Error))", env) else px end
+      return if code in ["format", "decode", "pixels", "frames"] failed(kind, img, "It can't be decoded: $(dict.GetOr("Message", code, px.Error))", env) else px end
     end
     base = image.FromPixels(px.Value)
   end

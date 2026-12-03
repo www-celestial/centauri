@@ -1,0 +1,59 @@
+(** What a photo costs, in this program, without the network (apptest, a fork in memory): its upload (images.Store:
+    the format from its bytes, the size from its header, the original kept, its job written), the job that makes its
+    12 variants (AVIF, WebP and JPEG at 160, 320, 640 and 1280 pixels) and its BlurHash, a variant served from what
+    the job kept, a 304 to a cache that asks again, and a size made at the first request of its signed address. The
+    photo is a file of the machine given as argument (a JPEG of a camera); one JSON line a measure, a round each:
+    cesia run --allow native=cepheus,ffi=sodium,env,read bench/images.ce PHOTO [ROUNDS] *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use src/images
+use src/images/endpoints as ie
+use std/dict
+use std/http
+use std/io
+use std/json
+use std/list
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Photos = images.Kind("photo")
+Add = ie.ImageUpload("/photos", most = 52428800, out = ie.Picture, role = "member")
+App = app.Of([auth.Module(), images.Module(kinds = [Photos]),
+  app.Module("bench", kinds = [Photos], serve = [app.Serve(Add, (r, file) -> images.Picture(images.Own(Photos, images.Store(Photos, file, r)?, r)?, r.Env))])], name = "bench")
+
+defn ms(f)
+  (** The milliseconds of f(), and what it gave. *)
+  t = sys.Now()
+  out = f()
+  {Ms: (sys.Now() - t) * 1000, Out: out}
+end
+
+args = sys.Args
+photo = sys.Read(args[1])!
+rounds = if value.Len(args) >= 2 text.Number(args[2]) else 11 end
+t = apptest.Start(App)!
+a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})!
+send = () -> apptest.Answer(a.Raw("POST", "/photos?name=photo.jpg", body = photo, headers = [{Name: "content-type", Value: "image/jpeg"}]))
+first = send()!
+t.RunJobs()!
+for k in 1..rounds
+  up = ms(send)
+  p = up.Out!
+  job = ms(() -> t.RunJobs())
+  webp = [s for s in p.Sources if s.Type == "image/webp"][1]
+  url = text.Split(" ", text.Trim(text.Split(",", webp.Srcset)[3]))[1]
+  got = t.Anyone().Raw("GET", url)
+  served = ms(() -> apptest.Drained(t.Anyone().Raw("GET", url)))
+  tag = http.HeaderValue("etag", got.Headers)
+  again = ms(() -> t.Anyone().Raw("GET", url, headers = [{Name: "if-none-match", Value: tag}]).Status)
+  img = dict.Put("Id", p.Id, cepheus.Get(Photos, p.Id, t.Db)!)
+  square = images.Url(img, t.Env, width = 200, height = 200, fit = "attention", format = "avif")
+  made = ms(() -> t.Anyone().Raw("GET", square).Status)
+  io.Print(json.Text({Round: k, Bytes: text.ByteLength(photo), UploadMs: up.Ms, JobMs: job.Ms, Variant640WebpBytes: text.ByteLength(served.Out),
+    ServedMs: served.Ms, NotModifiedMs: again.Ms, NotModified: again.Out, OnDemandMs: made.Ms, OnDemand: made.Out}))
+end
