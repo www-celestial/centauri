@@ -478,14 +478,14 @@ defn isUploadCutThenGoneOn()
   n = text.ByteLength(big)
   bug.Assert(n > 140000, "a photo of $n bytes")
   c = net.Connect("127.0.0.1", port)?
-  net.Write(c, "POST /me/photo?name=me.png HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nContent-Type: image/png\r\nIdempotency-Key: photo-1\r\nContent-Length: $n\r\n\r\n")?
+  net.Write(c, "POST /me/photo?name=me.png HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nSec-Fetch-Site: same-origin\r\nContent-Type: image/png\r\nIdempotency-Key: photo-1\r\nContent-Length: $n\r\n\r\n")?
   net.Write(c, text.ByteSlice(1, 140000, big))?
   sys.Sleep(3)
   net.Close(c)
   head = http.Fetch("http://localhost:$port/me/photo", method = "HEAD", headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "idempotency-key", Value: "photo-1"}])?
   held = text.Number(http.HeaderValue("upload-offset", head.Headers))
   bug.Assert(held == 131072, "two parts held: $held")
-  rest = http.Fetch("http://localhost:$port/me/photo?name=me.png", method = "POST", body = text.ByteSlice(held + 1, n, big), headers = [hostH, {Name: "cookie", Value: cookie},
+  rest = http.Fetch("http://localhost:$port/me/photo?name=me.png", method = "POST", body = text.ByteSlice(held + 1, n, big), headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "sec-fetch-site", Value: "same-origin"},
     {Name: "content-type", Value: "image/png"}, {Name: "idempotency-key", Value: "photo-1"}, {Name: "upload-offset", Value: "$held"}, {Name: "upload-length", Value: "$n"}])?
   bug.Assert(rest.Status == 201, "kept whole: $(rest.Status) $(rest.Body)")
   p = json.Parse(rest.Body)!
