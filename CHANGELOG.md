@@ -147,7 +147,11 @@ HTTP/3 and WebTransport, two settings, both off by default: nothing changes unti
   `refuse`) gives the old behaviour to a site that must serve such clients, with its risk ([security](docs/book/security.md)).
 - `apptest`'s requests carry `Sec-Fetch-Site: same-origin`, as a page of a browser sends them; `t.Handle` sends a
   request as it is.
-- Nothing else is paid: the door looks for the cookie only on a request that changes something and has neither header.
+- What it costs: a request that writes nothing pays one test more, of its method, about 240 instructions of the 97,000
+  of a GET in the program (0.25 %, the least of 11 processes); a write with `Origin` or `Sec-Fetch-Site`, or without
+  the cookie of a session, nothing more. The door looks for the cookie only on a write with neither header: 1.4 µs
+  (`app.Unproven`, a session's cookie among 4); refused, with its event and count, such a write costs 16.1 µs, against
+  58.2 µs for a write that passes (the median of 11 rounds in one process).
 
 ### The admin as the pages of a web app
 

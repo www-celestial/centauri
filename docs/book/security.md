@@ -43,6 +43,12 @@ POST /invoices          cookie: __Host-sid=...   Origin: null             403
 POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
 ```
 
+What it costs: a request that writes nothing pays one test more, of its method, about 240 instructions of the 97,000 of
+a GET in the program (0.25 %, the least of 11 processes); a write with `Origin` or `Sec-Fetch-Site`, or without the
+cookie of a session, nothing more. The door looks for the cookie only on a write with neither header: 1.4 µs
+(`app.Unproven`, a session's cookie among 4 cookies); refused, with its event and its count, such a write costs 16.1 µs,
+against 58.2 µs for a write that passes (the median of 11 rounds in one process).
+
 The threats of L2, the first month (the jobs, mail, files, live screens, webhooks and calls), each with its test in
 `tests/jobs.test.ce`, `tests/mail.test.ce`, `tests/checks.test.ce`, `tests/files.test.ce`, `tests/live.test.ce`,
 `tests/calls.test.ce`, `tests/migrate.test.ce`, and Cesia's `tests/net/http-pieces.ce`:

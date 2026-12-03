@@ -139,7 +139,7 @@ defn isStreamedOverTheNetwork()
   bug.Assert(back.Status == 206 and back.Body == text.ByteSlice(1048571, 1048581, body), "a range over the network: $(back.Status)")
   before = value.Len(cepheus.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
   c = net.Connect("127.0.0.1", port)?
-  net.Write(c, "POST /scans?name=cut.pdf HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nContent-Type: application/pdf\r\nContent-Length: 2500000\r\n\r\n")?
+  net.Write(c, "POST /scans?name=cut.pdf HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/pdf\r\nContent-Length: 2500000\r\n\r\n")?
   net.Write(c, text.ByteSlice(1, 1500000, body))?
   sys.Sleep(3)
   net.Close(c)

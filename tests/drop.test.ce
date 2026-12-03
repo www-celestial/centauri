@@ -336,7 +336,7 @@ defn isUploadLeftCutForgotten()
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   c = net.Connect("127.0.0.1", one.Port)!
-  net.Write(c, "POST /scans?name=left.pdf HTTP/1.1\r\nHost: localhost:$(one.Port)\r\nCookie: $ana\r\nContent-Type: application/pdf\r\nIdempotency-Key: k-left\r\nUpload-Length: 500000\r\nContent-Length: 500000\r\n\r\n")!
+  net.Write(c, "POST /scans?name=left.pdf HTTP/1.1\r\nHost: localhost:$(one.Port)\r\nCookie: $ana\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/pdf\r\nIdempotency-Key: k-left\r\nUpload-Length: 500000\r\nContent-Length: 500000\r\n\r\n")!
   net.Write(c, text.ByteSlice(1, 200000, pdf(500000)))!
   sys.Sleep(0.5)
   net.Close(c)

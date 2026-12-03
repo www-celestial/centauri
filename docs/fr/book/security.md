@@ -40,11 +40,11 @@ amené à écrire par une page d'un autre site (son cookie est `SameSite=Strict`
 une requête d'un autre site ; un plus ancien, non).
 
 ```text
-POST /invoices          cookie: __Host-sid=...                          403 (APP_NO_ORIGIN=refuse, par défaut)
+POST /invoices          cookie: __Host-sid=...                          403 (APP_NO_ORIGIN=refuse, the default)
 POST /invoices          cookie: __Host-sid=...   Origin: https://app      201
 POST /invoices          cookie: __Host-sid=...   Sec-Fetch-Site: same-origin   201
 POST /invoices          cookie: __Host-sid=...   Origin: null             403
-POST /invoices          Authorization: Bearer 12.k...                     201 (une clé : pas de cookie à voler)
+POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
 ```
 
 Les menaces de L2, le premier mois (les jobs, le courrier, les fichiers, les écrans en direct, les webhooks et les
