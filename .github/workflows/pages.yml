@@ -1,0 +1,72 @@
+name: pages
+
+# The site of Centauri, its book and the reference of its packages, as cesia doc --site makes them from this commit: built
+# for each pull request, and published on GitHub Pages from main (https://www-celestial.github.io/centauri/). It runs on
+# the Cesia that cesia.toml asks for, as its release gives it: the newest release of Cesia at or above that version, or the
+# nightly one while that version isn't released, so that the book is checked by a Cesia its readers can have. A block of
+# the book that doesn't check, a [Name] that leads nowhere, a French page that drifts from its English one, or a failed
+# download of Cesia or of a dependency stops the build, and the site in place stays as it was.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # By hand too, Run workflow on main: the site again, with a new release of Cesia.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    outputs:
+      built: ${{ steps.site.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Cesia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=cesia-linux-x86_64.tar.gz
+          need=$(sed -n 's/^cesia = "\(.*\)"$/\1/p' cesia.toml)
+          newest=$(gh release list --repo www-celestial/cesia-lang --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$need" "${newest#v}" | sort -V | head -1)" = "$need" ]; then tag=$newest; else tag=nightly; fi
+          echo "cesia.toml asks for Cesia $need: $tag"
+          gh release download "$tag" --repo www-celestial/cesia-lang --pattern "$archive*" --dir download
+          (cd download && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$(cut -d' ' -f1 < "$archive.sha256")" ])
+          mkdir -p "$HOME/.cesia"
+          tar -xzf "download/$archive" -C "$HOME/.cesia"
+          echo "$HOME/.cesia/bin" >> "$GITHUB_PATH"
+      - name: Site
+        id: site
+        run: |
+          cesia version
+          # The book uses Centauri as an app does, and Cepheus and Ceres beside it: in deps/, at the tags cesia.toml names.
+          cesia pkg install
+          cesia doc --site _site
+          echo "built=1" >> "$GITHUB_OUTPUT"
+      # What the build keeps for itself: what lets the next build skip a page that didn't change, and the tabs it checked.
+      - name: Only the pages
+        run: rm -rf _site/.run _site/.pages _site/.reference _site/.book _site/.tabs
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.built == '1'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

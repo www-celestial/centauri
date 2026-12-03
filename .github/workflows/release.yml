@@ -1,0 +1,32 @@
+name: release
+
+# A tag vX.Y.Z makes the release vX.Y.Z of Centauri: its notes, the section of CHANGELOG.md for that version, "## X.Y.Z" or
+# "## X.Y.Z (date)"; a tag whose version has no section there makes no release. No binary: GitHub joins the code as .zip
+# and .tar.gz, and a program takes it with cesia pkg add, on the Cesia that cesia.toml asks for.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Notes
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          awk -v v="## ${TAG_NAME#v}" '$0 == v || index($0, v " (") == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section ## ${TAG_NAME#v}."; exit 1; }
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: gh release create "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Centauri ${TAG_NAME#v}" --notes-file notes.md

@@ -99,11 +99,34 @@ endpoints and `/openapi.json` in dev.
 - **Webhooks** (`hooks`) as Standard Webhooks, sent and received; `app.Call` that never reaches the app's own network
   (SSRF); `Idempotency-Key`; migrations run once.
 
+## Install
+
+Centauri is a dependency like any other: a git repository and a tag, in the `[deps]` of an app's `cesia.toml`, beside
+Cepheus, whose package the app's kinds use:
+
+```toml
+[deps.centauri]
+from = "github.com/www-celestial/centauri"
+version = "v0.5.0"
+take = ["src/app", "src/api", "src/auth", "src/apptest"]
+
+[deps.cepheus]
+from = "github.com/www-celestial/cepheus"
+version = "v0.1.0"
+take = ["cesia/cepheus"]
+```
+
+or `cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest` then
+`cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus`. `cesia pkg` brings Cepheus's engine from its
+release, and Ceres when the app takes the admin pages (`src/admin`). Versions below v1.0.0 are experimental: an API may
+still change with what real apps teach. [`examples/notes`](https://github.com/www-celestial/centauri/tree/main/examples/notes)
+is the app above, with its tests: `cesia pkg install`, then `cesia test`.
+
 ## Status
 
-Version 0.4, the first three batches (L1, L2, L3) and the admin pages, in English and French, with this book in both.
-It needs Cesia's main (`std/crypto` signs and verifies RS256, PS256 and ES256 and computes HMAC-SHA1 through OpenSSL's
-libcrypto, and `std/cbor`), not yet in a release, and Ceres's main; `tools/deps.sh` puts Cepheus and Ceres in `deps/`. An app whose
-users sign in with a provider, a passkey or TOTP of SHA-1 (the default) allows `ffi=crypto` to its tasks.
+Version 0.5, the first three batches (L1, L2, L3) and the admin pages, in English and French, with this book in both.
+It needs Cesia 1.3 (`std/crypto` signs and verifies RS256, PS256 and ES256 and computes HMAC-SHA1 through OpenSSL's
+libcrypto, and `std/cbor`), Cepheus 0.1 and Ceres 0.1. An app whose users sign in with a provider, a passkey or TOTP of
+SHA-1 (the default) allows `ffi=crypto` to its tasks.
 
 MIT licence.

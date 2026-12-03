@@ -5,7 +5,7 @@
 # part of the page that the step shows; then the pictures of When the connection drops, the network cut for real
 # (examples/invoices/tools/drop-shot.ce: Chrome's offline mode, a proxy that drops the connections, a restart). ImageMagick, when here, makes each a PNG of 64 colors without its metadata.
 # CHROME names the browser, a Chrome or a chrome-headless-shell (chrome by default). Run it after a change of the admin
-# pages: tools/deps.sh examples/invoices first, as for the example's tests.
+# pages: tools/example.sh examples/invoices first, as for the example's tests.
 set -e
 cd "$(dirname "$0")/.."
 here=$(pwd)

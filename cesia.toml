@@ -3,7 +3,7 @@ name = "centauri"
 cesia = "1.3"
 
 # Centauri stands on Cepheus: its Cesia package, and its engine, which reaches a Cepheus server or forks a database in
-# memory. tools/deps.sh puts them in deps/ until Cepheus has a tagged release.
+# memory. cesia pkg install puts both in deps/, the engine from Cepheus's release.
 [deps.cepheus]
 from = "github.com/www-celestial/cepheus"
 version = "v0.1.0"

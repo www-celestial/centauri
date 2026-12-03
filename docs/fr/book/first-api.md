@@ -33,7 +33,7 @@ cesia = "1.3"
 
 [deps.centauri]
 from = "github.com/www-celestial/centauri"
-version = "v0.1.0"
+version = "v0.5.0"
 take = ["src/app", "src/api", "src/auth", "src/apptest"]
 
 [deps.cepheus]
@@ -49,9 +49,10 @@ allow = ["native=cepheus", "ffi=sodium", "env", "net"]
 allow = ["native=cepheus", "ffi=sodium"]
 ```
 
-Tant que les deux n'ont pas de release marquée d'un tag (une version publiée, nommée dans git),
-`tools/deps.sh examples/invoices` de Centauri les met dans `deps/` et écrit `cesia.lock` : l'empreinte de chaque
-fichier, que Cesia vérifie avant de le charger.
+`cesia pkg install` les met dans `deps/`, avec le moteur de Cepheus tiré de sa release (sa version publiée), et écrit
+`cesia.lock` : l'empreinte de chaque fichier, que Cesia vérifie avant de le charger. (`cesia pkg add
+github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest` écrit la première table et l'installe,
+comme le dit le README de Centauri.)
 
 Spring Boot : un `pom.xml` avec `spring-boot-starter-web`, `-data-jpa`, `-security`, `-validation`, le driver de
 PostgreSQL et Flyway ; puis `application.yml` pour la base de données.

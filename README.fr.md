@@ -126,12 +126,35 @@ membres, les invitations, les endpoints de l'administration et `/openapi.json` e
 - **Webhooks** (`hooks`) selon Standard Webhooks, envoyés et reçus ; `app.Call`, qui n'atteint jamais le réseau de
   l'app elle-même (SSRF) ; `Idempotency-Key` ; des migrations lancées une seule fois.
 
+## Installation
+
+Centauri est une dépendance comme une autre : un dépôt git et un tag (le nom git d'une version), dans les `[deps]` du
+`cesia.toml` d'une app, à côté de Cepheus, dont le package sert aux kinds de l'app :
+
+```toml
+[deps.centauri]
+from = "github.com/www-celestial/centauri"
+version = "v0.5.0"
+take = ["src/app", "src/api", "src/auth", "src/apptest"]
+
+[deps.cepheus]
+from = "github.com/www-celestial/cepheus"
+version = "v0.1.0"
+take = ["cesia/cepheus"]
+```
+
+ou `cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest` puis
+`cesia pkg add github.com/www-celestial/cepheus@v0.1.0 cesia/cepheus`. `cesia pkg` apporte le moteur de Cepheus tiré de
+sa release (sa version publiée), et Ceres quand l'app prend les pages d'administration (`src/admin`). Les versions avant
+v1.0.0 sont expérimentales : une API peut encore changer avec ce qu'apprennent de vraies apps.
+[`examples/notes`](https://github.com/www-celestial/centauri/tree/main/examples/notes) est l'app ci-dessus, avec ses
+tests : `cesia pkg install`, puis `cesia test`.
+
 ## État
 
-Version 0.4 : les trois premiers lots (L1, L2, L3) et les pages d'administration, en anglais et en français, avec ce
-livre dans les deux langues. Elle demande la branche main de Cesia (`std/crypto` signe et vérifie RS256, PS256 et ES256
-et calcule HMAC-SHA1 par la libcrypto d'OpenSSL, et `std/cbor`), pas encore dans une release, et celle de Ceres ;
-`tools/deps.sh` met Cepheus et Ceres dans `deps/`. Une app dont les utilisateurs se connectent avec un fournisseur, une
-passkey ou TOTP en SHA-1 (le défaut) autorise `ffi=crypto` à ses tâches.
+Version 0.5 : les trois premiers lots (L1, L2, L3) et les pages d'administration, en anglais et en français, avec ce
+livre dans les deux langues. Elle demande Cesia 1.3 (`std/crypto` signe et vérifie RS256, PS256 et ES256 et calcule
+HMAC-SHA1 par la libcrypto d'OpenSSL, et `std/cbor`), Cepheus 0.1 et Ceres 0.1. Une app dont les utilisateurs se
+connectent avec un fournisseur, une passkey ou TOTP en SHA-1 (le défaut) autorise `ffi=crypto` à ses tâches.
 
 Licence MIT.

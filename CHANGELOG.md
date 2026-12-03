@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-03)
+
+The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
+install` brings them with Cepheus's engine; `tools/deps.sh`, which copied them from checkouts, is gone. Its number
+follows the milestones below, 0.1.0 to 0.4.0, which were never tagged. Centauri needs Cesia 1.3, Cepheus 0.1 and Ceres
+0.1. Versions below v1.0.0 are experimental: an API may still change with what real apps teach.
 
 Images: a photo uploaded, its variants for `srcset` made by a job, served at signed addresses, its placeholder,
 replaced and deleted with its variants. Nothing breaks: a new module (`images.Module`, package `src/images`, its
@@ -180,7 +185,8 @@ app speaks to that user, and the actions of a live screen carry the browser's la
 - A picture at each step of the admin pages in the book, in English and in French, taken again by `tools/shots.sh`
   (`examples/invoices/tools/admin-shot.ce` with `DOCS`); the browser test of the admin plays in French too
   (`LANG=fr`), each page checked to fit the window and markup typed into a field kept a text.
-- `tools/deps.sh` puts every package of Centauri and its tools in an example; `bench/words.ce`, what a text said costs.
+- `tools/example.sh` puts every package of Centauri and its tools from the checkout in an example, over its release;
+  `bench/words.ce`, what a text said costs.
 - Fixes: the site check passes again (README's link to `examples/notes`, `jobs`' doc).
 
 ### When the connection drops

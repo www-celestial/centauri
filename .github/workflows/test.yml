@@ -1,0 +1,47 @@
+name: test
+
+# Centauri's tests on Ubuntu, for every push to main and every pull request, on the Cesia that cesia.toml asks for, as its
+# release gives it (the newest release at or above that version, or the nightly one while that version isn't released):
+# cesia pkg install brings Cepheus, with its engine from Cepheus's release, and Ceres, at the tags cesia.toml names; then
+# cesia test runs every test, whole apps in memory on forks of Cepheus, with no server and no network. Cesia's release
+# brings libsodium and OpenSSL, which the tests load; the runner has the openssl command and the zones of tzdata.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cesia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=cesia-linux-x86_64.tar.gz
+          need=$(sed -n 's/^cesia = "\(.*\)"$/\1/p' cesia.toml)
+          newest=$(gh release list --repo www-celestial/cesia-lang --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$need" "${newest#v}" | sort -V | head -1)" = "$need" ]; then tag=$newest; else tag=nightly; fi
+          echo "cesia.toml asks for Cesia $need: $tag"
+          gh release download "$tag" --repo www-celestial/cesia-lang --pattern "$archive*" --dir download
+          (cd download && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$(cut -d' ' -f1 < "$archive.sha256")" ])
+          mkdir -p "$HOME/.cesia"
+          tar -xzf "download/$archive" -C "$HOME/.cesia"
+          echo "$HOME/.cesia/bin" >> "$GITHUB_PATH"
+      - name: Test
+        run: |
+          cesia version
+          cesia pkg install
+          cesia test
