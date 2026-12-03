@@ -138,10 +138,16 @@ defn door(ip, state, session, store, user, endpoint, gen)
       its user (of its key, for a program's: user.Key, at user.Rate) and his tenant (user, without a session to look
       up), and of its endpoint ({Name, Per, Period, Burst}), all of them or none, as Allow counts them. Now is the time
       of the state, a test's clock too. The arguments that don't apply are missing, gen 0. *)
-  (* A turn to the other fibers, where the request waited for the state's answer when the state answered by a message:
-     a server under load then answers its connections in the same rounds as before. A request that ran its door
-     without one cost a server under load (64 connections, one core) 13 % of its requests a second and 18 % at p50;
-     the turn costs a request in the program about 0.2 µs. A turn at the start of the request instead gains nothing. *)
+  (* The end of a request's first stage, before its admission: a turn to the scheduler, which puts its fiber at the end
+     of the round, behind the requests already ready, and runs it again once each of them has reached the same point.
+     This is cohort scheduling (Larus and Parkes, 2002): the code of a stage runs for every request of a round in turn,
+     while it is in the core's caches. A request run in one stretch is too long for them: its code pushes itself out of
+     the 32 KB of L1i and out of the branch predictors before the next request runs it again. With 64 connections on
+     one core, /hello serves 10 % more requests a second with this turn than without, its p50 16 % lower, with a quarter
+     fewer L1i misses and a third fewer mispredicted branches; a server with one connection, which has no round, neither
+     gains nor loses. A turn costs a request in the program about 0.2 µs. sys.Sleep(0) is the turn: it queues the fiber
+     again at once, with no timer and no look at the network, and costs a third of a spawned fiber that is waited for.
+     A second turn after the route gains 7 % more, but holds the requests of a round at once: more memory under load. *)
   sys.Sleep(0)
   now = Now(state)
   c = missing
