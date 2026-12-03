@@ -1,5 +1,6 @@
 # Writes docs/book/images/photos-flow.svg and its French docs/fr/book/images/photos-flow.svg, the figure of the chapter
-# A profile photo: of the English and French books: boxes, texts, arrows drawn as lines and triangles.
+# A profile photo: boxes, texts, and arrows drawn as lines and triangles (the site shows no <marker>). Run from the root:
+#   python3 -I tools/photos-flow-svg.py docs/book/images/photos-flow.svg docs/fr/book/images/photos-flow.svg
 import sys
 L = {
  'en': dict(title="A photo from its upload to the page: images.Store keeps it with the job of its variants in one group; the job makes 12 variants; the page gets a picture whose signed addresses are served and cached for a year",
