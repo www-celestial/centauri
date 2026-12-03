@@ -4,6 +4,7 @@
    masked by the server: the page never gets one). *)
 use deps/www-celestial/ceres/src/web
 use src/api
+use src/api/images as ai
 use std/dict
 use std/js
 use std/json
@@ -81,7 +82,7 @@ defn Images(p)
       one, so an image opens in the browser's own tab. *)
   state = web.Signal(missing)
   named = web.Signal("")
-  ask = () -> Call(api.AdminImages, {State: web.Get(state), Kind: given(web.Get(named))}, p)
+  ask = () -> Call(ai.AdminImages, {State: web.Get(state), Kind: given(web.Get(named))}, p)
   got = web.Signal(ask())
   asking = web.Signal(missing)
   said = web.Signal(missing)
@@ -117,8 +118,8 @@ defn imageActions(i, p, asking, said, find)
   end
   web.Row([web.Text(Say("Image {Id} ({Kind}):", {Id: i.Id, Kind: i.Kind}), font = "strong"),
     if i.Link != "" web.Button(Say("Open"), () -> js.Call("./admin.js", "Open", [i.Link])) else missing end,
-    Confirm(asking, Say("Make the variants of image {Id} again", {Id: i.Id}), () -> done(Call(api.AdminImageAgain, {id: i.Id}, p))),
-    Confirm(asking, Say("Delete image {Id} and its variants", {Id: i.Id}), () -> done(Call(api.AdminImageDelete, {id: i.Id}, p)))], gap = 8, wrap = true)
+    Confirm(asking, Say("Make the variants of image {Id} again", {Id: i.Id}), () -> done(Call(ai.AdminImageAgain, {id: i.Id}, p))),
+    Confirm(asking, Say("Delete image {Id} and its variants", {Id: i.Id}), () -> done(Call(ai.AdminImageDelete, {id: i.Id}, p)))], gap = 8, wrap = true)
 end
 
 isFiles(k) = list.All([n in [f.Name for f in k.Fields] for n in ["Name", "Size", "Type", "Parts"]])   (* Is a kind one of app.Files? *)

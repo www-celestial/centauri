@@ -11,6 +11,7 @@
       Module().Name --> "images" *)
 use deps/www-celestial/cepheus/cesia/cepheus
 use src/api
+use src/api/images as ai
 use src/app
 use src/images/endpoints as ie
 use src/jobs
@@ -817,9 +818,9 @@ end
 defn Module(kinds = [])
   (** The module of images, with the app's kinds of images (Kind): the kind of their variants, the settings
       APP_IMAGE_*, the jobs that make the variants and take them away, the address of the variants (ImageFile of
-      package images/endpoints), and the admin's endpoints (AdminImages, AdminImageAgain, AdminImageDelete of package api). The jobs run as every
+      package images/endpoints), and the admin's endpoints (AdminImages, AdminImageAgain, AdminImageDelete of package api/images). The jobs run as every
       job of the app (jobs.Module, or the one auth brings). *)
   app.Module("images", kinds = list.Concat([Variant], kinds), settings = Settings, jobs = [Make, Drop], verify = verified,
-    serve = [app.Serve(ie.ImageFile, served), app.Serve(ie.ImageScript, script), app.Serve(api.AdminImages, adminImages), app.Serve(api.AdminImageAgain, adminAgain),
-      app.Serve(api.AdminImageDelete, adminDelete)])
+    serve = [app.Serve(ie.ImageFile, served), app.Serve(ie.ImageScript, script), app.Serve(ai.AdminImages, adminImages), app.Serve(ai.AdminImageAgain, adminAgain),
+      app.Serve(ai.AdminImageDelete, adminDelete)])
 end

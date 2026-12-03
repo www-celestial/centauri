@@ -40,17 +40,16 @@ magic = {"application/pdf": ["%PDF-"], "image/png": [text.FromBytes([137, 80, 78
   "image/jpeg": [text.FromBytes([255, 216, 255])], "image/gif": ["GIF87a", "GIF89a"], "application/zip": [text.FromBytes([80, 75, 3, 4])],
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [text.FromBytes([80, 75, 3, 4])],
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [text.FromBytes([80, 75, 3, 4])],
-  "application/vnd.oasis.opendocument.text": [text.FromBytes([80, 75, 3, 4])], "application/gzip": [text.FromBytes([31, 139])]}
+  "application/vnd.oasis.opendocument.text": [text.FromBytes([80, 75, 3, 4])], "application/gzip": [text.FromBytes([31, 139])],
+  "image/jxl": [text.FromBytes([255, 10]), text.FromBytes([0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10])],
+  "image/tiff": [text.FromBytes([73, 73, 42, 0]), text.FromBytes([77, 77, 0, 42])]}
 
 (* The types whose content is text: believed when the first bytes are UTF-8 without a NUL. *)
 textual = ["text/plain", "text/csv", "application/json", "text/markdown"]
 
-(* The images of the web beyond magic's: JPEG XL (a bare codestream, or its container), TIFF (either byte order), and
-   the brands of the first box (ftyp) of an ISO base media file that say AVIF, or HEIC and the other HEIF images. *)
-imageMagic = {"image/jxl": [text.FromBytes([255, 10]), text.FromBytes([0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10])],
-  "image/tiff": [text.FromBytes([73, 73, 42, 0]), text.FromBytes([77, 77, 0, 42])]}
-heifBrands = {"image/avif": ["avif", "avis"], "image/heic": ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"],
-  "image/heif": ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"]}
+(* The brands of the first box (ftyp) of an ISO base media file that say AVIF, or HEIC and the other HEIF images. *)
+heif = ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"]
+heifBrands = {"image/avif": ["avif", "avis"], "image/heic": heif, "image/heif": heif}
 
 defn baseType(t)
   (** A media type without its parameters, in small letters: "text/csv; charset=utf-8" is text/csv. *)
@@ -73,9 +72,6 @@ defn Sniffed(declared, first)
   end
   if t == "image/webp"
     return text.ByteLength(first) >= 12 and text.StartsWith("RIFF", first) and text.ByteSlice(9, 12, first) == "WEBP"
-  end
-  if dict.Has(t, imageMagic)
-    return list.Any([text.StartsWith(m, first) for m in imageMagic[t]])
   end
   if dict.Has(t, heifBrands)
     return list.Any([b in heifBrands[t] for b in Brands(first)])
