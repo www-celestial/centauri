@@ -109,32 +109,36 @@ programme), en déplace et en marque davantage.
 
 `cesia run --workers 4` sert le port avec quatre processus, les workers. /hello comme plus haut, sur les mêmes 4 fils ;
 chaque serveur seul sur la machine pour sa mesure : démarré, chauffé 2 s, mesuré 5 s, arrêté ; le main de Cesia du
-2026-12-02 avec le Centauri d'avant cette version (« avant »), puis cette version (« maintenant »), à tour de rôle,
-11 tours (charge de 2,3 à 9,4, la mesure comprise) ; les connexions que chaque processus tenait dans un tour :
+2026-12-03 avec le main de Centauri (« avant »), puis cette version des deux (« maintenant »), à tour de rôle, 11 tours
+(charge de 1,8 à 6,2, la mesure comprise) ; requêtes par seconde, la médiane [la plus basse, la plus haute], et les
+connexions que chaque processus tenait dans le tour médian :
 
 | serveur | avant | maintenant | connexions par processus, avant / maintenant |
 |---|---:|---:|---|
-| std/http, 1 processus | 30 223 [20 007, 33 025] | 30 570 [14 994, 34 583] | |
-| Centauri, 1 processus | 15 213 [13 242, 16 357] | 15 848 [11 083, 17 080] | |
-| std/http, 4 workers | 71 599 [59 204, 74 667] | 67 035 [58 770, 76 980] | 92 69 57 38 / 64 64 64 64 |
-| Centauri, 4 workers | 29 286 [24 264, 36 778] | 30 938 [28 366, 35 759] | 94 68 61 33 / 64 64 64 64 |
+| std/http, 1 processus | 35 570 [31 939, 38 170] | 37 009 [34 059, 38 663] | |
+| Centauri, 1 processus | 18 381 [17 148, 18 968] | 19 003 [18 115, 19 754] | |
+| std/http, 4 workers | 68 383 [55 988, 84 436] | 68 689 [62 054, 80 645] | 76 65 63 52 / 65 65 63 63 |
+| Centauri, 4 workers | 34 663 [29 350, 38 738] | 36 703 [23 952, 39 432] | 81 69 59 47 / 65 65 64 62 |
 
-Aucune requête n'a échoué, et aucun écart ne dépasse le bruit de cette machine (test de Mann-Whitney, p de 0,1 à 1) :
-std/http avec 4 workers va de 50 000 à 85 000 requêtes par seconde d'un tour à l'autre, et 11 tours de plus lui ont
-donné 62 600 avant et 67 600 maintenant. Mesurés à l'ancienne (les dix serveurs démarrés ensemble, 21 tours), Go 1.26
+Aucune requête n'a échoué. Un processus de Centauri sert 3,4 % de plus (test de Mann-Whitney, p 0,003), et std/http
+4,0 % (p 0,07) ; avec 4 workers, Centauri +5,9 % et std/http +0,4 % restent dans le bruit de cette machine (p de 0,5
+à 1) : std/http avec 4 workers va de 56 000 à 84 000 requêtes par seconde d'un tour à l'autre. Mesurés à l'ancienne (les dix serveurs démarrés ensemble, 21 tours), Go 1.26
 net/http sert 87 909 et Spring Boot 65 147 sur les mêmes 4 fils.
 
 - **Les connexions se répartissent.** Une nouvelle connexion réveillait un worker, qui prenait toutes celles qui
-  attendaient : une rafale de connexions gardées allait aux premiers workers réveillés, l'un en tenant trois fois plus
-  que le dernier. Un worker ne prend plus une connexion que s'il n'en tient pas plus que les autres, à deux près.
+  attendaient : une rafale de connexions gardées allait aux premiers workers réveillés, l'un en tenant jusqu'à trois fois
+  plus que le dernier. Un worker ne prend plus une connexion que s'il n'en tient pas plus que les autres, à deux près.
 - **Un seul état pour le serveur.** Les limites, les sessions gardées, les valeurs retenues, le journal de l'admin et
   `/metrics` étaient ceux de chaque worker : `--workers 4` donnait quatre fois chaque limite, et une déconnexion
   n'atteignait les autres workers qu'après `APP_SESSION_CACHE`. Ils sont maintenant ceux du serveur
   ([Réglages](settings.md) ; `fiber.Table` et `fiber.Ring` de Cesia avec `shared`), dans une mémoire qu'un plugin de
-  Cesia (un morceau chargé à la demande) projette au premier tableau partagé d'un worker : 0,41 ms, une fois.
-- **Une requête coûte un peu moins.** Compté dans le programme (instructions du processeur, médianes de 3 passes de
-  5 000) : une requête publique 63 218 avant, 61 242 maintenant ; une requête connectée 99 152 et 97 483 ; une page de
-  20 lignes 469 181 et 465 038.
+  Cesia (un morceau chargé à la demande) projette au premier tableau partagé d'un worker : 0,41 ms, une fois. La ligne
+  d'une requête dans le journal de l'admin y va en octets, ses clés copiées d'un coup : 0,24 us (en texte JSON,
+  2,4 us) ; une lecture d'un tableau partagé vérifie un mot qu'un verrou pris par un autre worker ne retire pas de
+  son cache.
+- **Une requête coûte un peu moins.** Mesuré dans le programme par la porte de vitesse de Cesia (le *gate* : 11 tours,
+  l'ancien et le nouveau à tour de rôle) : une requête publique 13,93 us avant, 13,59 maintenant ; une requête connectée
+  26,75 et 25,83 ; une page de 20 lignes 107,9 et 105,6 ; un serveur sous charge tient 50,7 Mio, pas 51,2.
 
 **Où les géants gagnent, et pourquoi.** Go sert un quart de plus que std/http avec 4 workers, et Spring Boot deux fois
 plus que Centauri : leur code est compilé, alors que 40 % d'une requête de Centauri tourne dans l'interpréteur de Cesia

@@ -90,32 +90,34 @@ of it.
 ## On every core
 
 `cesia run --workers 4` serves the port with four processes. /hello as above, on the same 4 threads; each server alone
-on the machine for its measure: started, warmed 2 s, measured 5 s, stopped; Cesia's main of 2026-12-02 with Centauri
-before this version ("before"), and this version ("now"), in turn, 11 rounds (load 2.3 to 9.4, the measure's own
-included); the connections that each process held in a round:
+on the machine for its measure: started, warmed 2 s, measured 5 s, stopped; Cesia's main of 2026-12-03 with Centauri's
+main ("before"), and this version of both ("now"), in turn, 11 rounds (load 1.8 to 6.2, the measure's own included);
+requests a second, the median [the least, the most], and the connections that each process held in the median round:
 
 | server | before | now | connections a process, before / now |
 |---|---:|---:|---|
-| std/http, 1 process | 30,223 [20,007, 33,025] | 30,570 [14,994, 34,583] | |
-| Centauri, 1 process | 15,213 [13,242, 16,357] | 15,848 [11,083, 17,080] | |
-| std/http, 4 workers | 71,599 [59,204, 74,667] | 67,035 [58,770, 76,980] | 92 69 57 38 / 64 64 64 64 |
-| Centauri, 4 workers | 29,286 [24,264, 36,778] | 30,938 [28,366, 35,759] | 94 68 61 33 / 64 64 64 64 |
+| std/http, 1 process | 35,570 [31,939, 38,170] | 37,009 [34,059, 38,663] | |
+| Centauri, 1 process | 18,381 [17,148, 18,968] | 19,003 [18,115, 19,754] | |
+| std/http, 4 workers | 68,383 [55,988, 84,436] | 68,689 [62,054, 80,645] | 76 65 63 52 / 65 65 63 63 |
+| Centauri, 4 workers | 34,663 [29,350, 38,738] | 36,703 [23,952, 39,432] | 81 69 59 47 / 65 65 64 62 |
 
-No request failed, and no change is beyond the noise of this machine (Mann-Whitney p 0.1 to 1): std/http with 4
-workers moves between 50,000 and 85,000 requests a second from one round to the next, and 11 more rounds gave it
-62,600 before and 67,600 now. Measured the earlier way (the ten servers started together, 21 rounds), Go 1.26 net/http
+No request failed. One process of Centauri serves 3.4 % more (Mann-Whitney p 0.003), and std/http 4.0 % (p 0.07);
+with 4 workers, Centauri +5.9 % and std/http +0.4 % sit within the noise of this machine (p 0.5 to 1): std/http with 4
+workers moves between 56,000 and 84,000 requests a second from one round to the next. Measured the earlier way (the ten servers started together, 21 rounds), Go 1.26 net/http
 serves 87,909 and Spring Boot 65,147 on the same 4 threads.
 
 - **The connections spread.** A new connection woke one worker, which took every connection waiting: a burst of kept
-  connections went to the first workers awake, one of them holding three times the last. A worker now takes a
+  connections went to the first workers awake, one of them holding up to three times the last. A worker now takes a
   connection only while it holds no more than the others, give or take two.
 - **One state for the server.** The limits, the sessions kept, the values remembered, the admin's log and `/metrics`
   were each worker's: `--workers 4` gave four times each limit, and a sign-out reached the other workers only after
   `APP_SESSION_CACHE`. They are now the server's ([Settings](settings.md); Cesia's `fiber.Table` and `fiber.Ring` with
-  `shared`), in a memory that a plugin of Cesia maps at a worker's first shared table: 0.41 ms once.
-- **A request costs a little less.** Counted in the program (instructions of the processor, the medians of 3 runs of
-  5,000): a public request 63,218 before, 61,242 now; a signed-in one 99,152 and 97,483; a page of 20 rows 469,181 and
-  465,038.
+  `shared`), in a memory that a plugin of Cesia maps at a worker's first shared table: 0.41 ms once. A request's line
+  of the admin's log goes there as bytes, its keys copied at once: 0.24 us (as a JSON text, 2.4 us); a read of a
+  shared table checks a word that a lock taken by another worker doesn't take from its cache.
+- **A request costs a little less.** Measured in the program by Cesia's speed gate (11 rounds, old and new in turn): a
+  public request 13.93 us before, 13.59 now; a signed-in one 26.75 and 25.83; a page of 20 rows 107.9 and 105.6; a
+  server under load holds 50.7 MiB, not 51.2.
 
 **Where the giants win, and why.** Go serves a quarter more than std/http on 4 workers, and Spring Boot twice as many as
 Centauri: their code is compiled, where 40 % of a request of Centauri runs in Cesia's interpreter (its door: the checks
