@@ -103,21 +103,37 @@ defn isMovedBothWays()
   moved.Things == 2 and value.Equal(Get(K, a, to)!.Tags, ["x", "y"]) and again.Things == 2 and value.Equal(owners, [{T: "a"}]) and refused
 end
 
-defn isFoundByItsWords()
-  (** Full-text search on SQLite (FTS5, as tsvector on PostgreSQL and FULLTEXT on MariaDB): words in any case, a
-      phrase, OR, a prefix, a word left out, and the index kept with the writes; on Cepheus, unavailable. *)
-  D = Kind("doc", {Title: Text(search = "en"), Body: Text(search = "en"), N: Int()})
-  db = Open("sqlite::memory:", [D])!
+defn searched(db, D)
+  (** The answers of full-text searches on a database: words in any case, a phrase, OR, a prefix, a word left out, the
+      index kept with the writes, and the scores, the best first. *)
   a = Insert(D, {Title: "Late payments", Body: "The invoice is late and unpaid", N: 1}, db)!
   Insert(D, {Title: "Paid early", Body: "Thanks for paying the invoice", N: 2}, db)!
   c = Insert(D, {Title: "Garden", Body: "Roses and tulips", N: 3}, db)!
+  Insert(D, {Title: "Late, late, late", Body: "Late again: the invoice is late", N: 4}, db)!
   ns = (s) -> [x.N for x in Find(2, (d, n) -> {Where: [Match(d, [D.Title, D.Body], s), [d, D.N, n]], Give: {N: n}, Sort: [n]}, db)!]
-  words = value.Equal(ns("LATE"), [1]) and value.Equal(ns("invoice"), [1, 2]) and value.Equal(ns("invoice -late"), [2])
-  more = value.Equal(ns("\"late payments\""), [1]) and value.Equal(ns("roses OR early"), [2, 3]) and value.Equal(ns("tul*"), [3])
+  ranked = Find(3, (d, n, s) -> {Where: [Match(d, [D.Title, D.Body], "late", s), [d, D.N, n]], Give: {N: n, S: s}, Sort: [Desc(s)]}, db)!
+  out = [ns("LATE"), ns("invoice"), ns("invoice -late"), ns("\"late payments\""), ns("roses OR early"), ns("tul*"),
+    [x.N for x in ranked], [value.IsFloat(x.S) and x.S > 0 for x in ranked]]
   Update(D, c, {Body: "late roses"}, db)!
   Delete(D, a, db)!
-  kept = value.Equal(ns("late"), [3])
-  fork = Fork(Empty, [D])!
-  refused = Find(1, d -> {Where: [Match(d, [D.Title], "late")], Give: {D: d}}, fork).Error.Code == "unavailable"
-  words and more and kept and refused
+  list.Append(ns("late"), out)
+end
+
+defn isFoundByItsWords()
+  (** Full-text search on a fork of Cepheus (BM25F, its plugin cepheus_search) and on SQLite (FTS5, as tsvector on
+      PostgreSQL and FULLTEXT on MariaDB): the same things found, in the same order of score. *)
+  D = Kind("doc", {Title: Text(search = "en"), Body: Text(search = "en"), N: Int()})
+  fork = searched(Fork(Empty, [D])!, D)
+  sqlite = searched(Open("sqlite::memory:", [D])!, D)
+  want = [[1, 4], [1, 2, 4], [2], [1], [2, 3], [3], [4, 1], [true, true], [3, 4]]
+  value.Equal(fork, want) and value.Equal(sqlite, want)
+end
+
+defn isSearchUnavailableSaidHowToTurnOn()
+  (** A Cepheus without its plugin of search refuses a Match with "invalid": the data API says "unavailable", and how
+      to have it. *)
+  refused = result.Err({Kind: "cepheus", Code: "invalid", Message: "full-text search needs its plugin cepheus_search, which did not load: this program does not carry it"})
+  got = searching(refused)
+  other = searching(result.Err({Kind: "cepheus", Code: "invalid", Message: "Title is not a field"}))
+  got.Error.Code == "unavailable" and text.Contains("cesia pkg install", got.Error.Message) and other.Error.Code == "invalid" and searching(result.Ok(1)).Value == 1
 end

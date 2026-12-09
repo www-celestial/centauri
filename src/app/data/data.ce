@@ -14,7 +14,7 @@
     What only Cepheus gives has its SQL counterpart, or is said unavailable, an Err of Code "unavailable": its history
     is an audit table a kind (kind__history, as django-simple-history keeps it: History reads it); its vault, the
     files, goes to a folder or to S3 (Files, Put, Read: the setting FilesUrl); full-text search (Text(search = "fr"),
-    Match) is PostgreSQL's tsvector, MySQL's FULLTEXT or SQLite's FTS5; rules (Rule, Define) are asked again after
+    Match), Cepheus's BM25F with its plugin cepheus_search, is PostgreSQL's tsvector, MySQL's FULLTEXT or SQLite's FTS5; rules (Rule, Define) are asked again after
     each group; the classes of OWL (Same) and SPARQL are Cepheus's alone. SQL's own, a transaction of many statements (Transaction) and SQL itself (Sql), are
     unavailable on Cepheus, whose transaction is a group of Write, made safe by Expect.
 
@@ -168,9 +168,11 @@ In(x, values) = cepheus.In(x, values)
 Prefix(x, t) = cepheus.Prefix(x, t)
 
 (** A search, in Where: x is a thing whose values of fields (a searchable field, Text(search = "fr"), or a list of
-    them and of [field, weight] pairs) hold the query's words, and score its score, a variable or missing. The query:
-    words, all of which must match; "a phrase"; a OR b; -word; word* (a prefix). On Cepheus it needs a Cepheus with
-    full-text search. *)
+    them and of [field, weight] pairs) hold the query's words, and score its score, a variable or missing: a Float,
+    the higher the better, to Sort by Desc(score) for the best first. The query: words, all of which must match; "a
+    phrase"; a OR b; -word; word* (a prefix). On Cepheus it is Cepheus's own search, BM25F with its plugin
+    cepheus_search (word~ there is a word within one or two edits; SQL reads it as the word); a Cepheus without the
+    plugin answers an Err of Code "unavailable" that says how to turn it on. On SQL, see search.ce. *)
 Match(x, fields, query, score = missing) = {Match: x, Fields: fields, Query: query, Score: score}
 
 (** The empty database, to fork for a test (Cepheus's). *)
@@ -204,7 +206,7 @@ defn Open(url, kinds, token = missing, ca = missing, files = missing, max = 8, n
       migrations, the changes of fields that come before these kinds (Rename, Migrate, Drop, Alter), made first, each
       once whatever the programs that start: give them at every start, and each one done does nothing. *)
   if text.StartsWith("cepheus://", url)
-    return cepheus.Connect(url, kinds, token = token, ca = ca, migrations = migrations)
+    return searching(cepheus.Connect(url, kinds, token = token, ca = ca, migrations = migrations))
   end
   openSql(url, kinds, files, max, ns, changes = migrations)
 end
@@ -300,28 +302,17 @@ defn Find(n, question, db, timeout = missing)
   if isSql(db)
     return traced("find", db, () -> sqlFind(n, question, db, timeout))
   end
-  if matches(askSql(n, question))
-    return unavailable("Match is the full-text search of SQL: Cepheus's own (BM25) is not in its release yet; on Cepheus, use Prefix")
-  end
-  cepheus.Find(n, question, db, timeout = timeout)
+  searching(cepheus.Find(n, question, db, timeout = timeout))
 end
 
-defn matches(x)
-  (** Does a question hold a Match, anywhere in its Where? *)
-  if value.IsArray(x)
-    return list.Any([matches(y) for y in x])
+defn searching(got)
+  (** An answer of Cepheus as it is, but its refusal of full-text search for want of its plugin, cepheus_search (BM25F,
+      loaded beside the engine at its first use), which becomes an Err of Code "unavailable" that says how to have it:
+      a Match, a fork or a database with a searchable field (Text(search = "fr")) on a Cepheus without it. *)
+  if result.IsErr(got) and value.IsDict(got.Error) and text.Contains("needs its plugin cepheus_search", value.Text(dict.GetOr("Message", "", got.Error)))
+    return unavailable("$(got.Error.Message). To turn it on: cesia pkg install brings it with Cepheus's package (deps/www-celestial/cepheus/native/cepheus_search-TAG.cmxs, beside the engine, locked), or connect to a server of Cepheus, whose cepheus command carries it; without it, search with Prefix")
   end
-  if not value.IsDict(x)
-    return false
-  end
-  if dict.Has("Match", x) and dict.Has("Query", x)
-    return true
-  end
-  w = dict.Get("Where", x)
-  if value.IsArray(w)
-    return matches(w)
-  end
-  list.Any([matches(v) for v in dict.Values(x) if value.IsArray(v) or value.IsDict(v)])
+  got
 end
 
 defn Watch(n, question, db, size = 64, until = missing, timeout = missing)
@@ -332,7 +323,7 @@ defn Watch(n, question, db, size = 64, until = missing, timeout = missing)
     readsAll(askSql(n, question), db.Rights)?
     return Watch(n, question, db.Inner, size = size, until = until, timeout = timeout)
   end
-  if isSql(db) sqlWatch(n, question, db, size, until, timeout) else cepheus.Watch(n, question, db, size = size, until = until, timeout = timeout) end
+  if isSql(db) sqlWatch(n, question, db, size, until, timeout) else searching(cepheus.Watch(n, question, db, size = size, until = until, timeout = timeout)) end
 end
 
 defn Delete(kind, id, db, by = 0, why = "")
@@ -400,7 +391,7 @@ defn Fork(from, kinds = [], migrations = [])
   if isRestricted(from)
     return restrictedFork(from)
   end
-  if isSql(from) sqlFork(from) else cepheus.Fork(from, kinds, migrations = migrations) end
+  if isSql(from) sqlFork(from) else searching(cepheus.Fork(from, kinds, migrations = migrations)) end
 end
 
 defn Close(x)
