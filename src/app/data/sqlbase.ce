@@ -387,8 +387,9 @@ defn syncKind(k, was, db, pending = [])
   for f in k.Fields
     old = if value.IsMissing(was) missing else dict.Get(f.Field, was) end
     s = if "$(k.Name)/$(f.Field)" in pending old else shapeOf(f) end
-    if value.IsText(dict.Get("Was", old)) and not ("$(k.Name)/$(f.Field)" in pending)
-      s = dict.Put("Was", old.Was, s)   (* the type it had before its change, for the words of a program older than it *)
+    was1 = if value.IsDict(old) dict.Get("Was", old) else missing end
+    if value.IsText(was1) and not ("$(k.Name)/$(f.Field)" in pending)
+      s = dict.Put("Was", was1, s)   (* the type it had before its change, for the words of a program older than it *)
     end
     shapes = dict.Put(f.Field, s, shapes)
   end

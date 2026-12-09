@@ -154,8 +154,8 @@ defn isFilledOnceWhileWritten()
   old = data.Open(u, [V1], files = files)?
   ids = [data.Insert(V1, {Name: "n$k", Runs: "$k"}, old)? for k in 1..20]
   seen = fiber.Channel(size = 100)
-  changes = [app.Retype(V2, "Runs", x -> tallied(x, seen, ids[5], old)).Change]
   k1 = app.Kind("person", {Name: data.Text(), Runs: data.Int(), Fax: data.Text()})
+  changes = [app.Retype(k1, "Runs", x -> tallied(x, seen, ids[5], old)).Change]   (* of the kind opened, as an app's are *)
   tasks = [fiber.Spawn(() -> data.Open(u, [k1], files = files, migrations = changes)) for k in 1..2]
   dbs = [fiber.Wait(t).Value for t in tasks]
   bug.Assert(list.All([result.IsOk(d) for d in dbs]), "both start: $dbs")
