@@ -25,6 +25,7 @@
 use deps/www-celestial/cepheus/cesia/cepheus
 use std/dict
 use std/list
+use std/otel
 use std/result
 use std/text
 use std/value
@@ -177,6 +178,21 @@ Empty = cepheus.Empty
 
 isSql(db) = value.IsDict(db) and dict.Has("Sql", db)   (* A database of this package on SQL, not one of Cepheus. *)
 
+(* The names of the backends in OpenTelemetry's db.system.name. *)
+systems = {postgres: "postgresql", mysql: "mysql", sqlite: "sqlite"}
+
+defn traced(op, db, f)
+  (* A call on SQL in the trace of its request or job, as Cepheus's engine puts its own: the span "postgresql get" of
+     kind client, its db.system.name and db.operation.name, and error.type, the Code, when it fails. *)
+  span = otel.Begin("$(systems[db.Dialect]) $op", kind = "client", attributes = {"db.system.name": systems[db.Dialect], "db.operation.name": op})
+  got = f()
+  if value.IsSome(span)
+    failed = result.IsErr(got)
+    _ = otel.End(span, failed = failed, attributes = if failed and value.IsDict(got.Error) {"error.type": value.Text(dict.GetOr("Code", "", got.Error))} else {} end)
+  end
+  got
+end
+
 defn Open(url, kinds, token = missing, ca = missing, files = missing, max = 8, ns = missing)
   (** A database by its URL, with these kinds: an Ok of it, to give to every other call, or an Err. cepheus://host:port/app
       connects to Cepheus (token and ca as cepheus.Connect takes them); postgres:// (postgresql://), mysql:// (or
@@ -201,31 +217,31 @@ end
 defn Get(kind, id, db)
   (** The map of a thing's fields of a kind: an Ok of it, missing for a field without a value, a list for a field of
       many values; an Ok of missing when the thing has nothing of the kind. *)
-  if isSql(db) sqlGet(kind, id, db) else cepheus.Get(kind, id, db) end
+  if isSql(db) traced("get", db, () -> sqlGet(kind, id, db)) else cepheus.Get(kind, id, db) end
 end
 
 defn Insert(kind, fields, db, by = 0, why = "")
   (** A new thing with these fields, in one group: an Ok of its id. by, who writes; why, why: both kept with the
       group, in Cepheus's history or in the audit table. *)
-  if isSql(db) sqlInsert(kind, fields, db, by, why) else cepheus.Insert(kind, fields, db, by = by, why = why) end
+  if isSql(db) traced("insert", db, () -> sqlInsert(kind, fields, db, by, why)) else cepheus.Insert(kind, fields, db, by = by, why = why) end
 end
 
 defn Update(kind, id, fields, db, by = 0, why = "")
   (** New values for these fields of a thing, in one group: an Ok of the group's number. *)
-  if isSql(db) sqlUpdate(kind, id, fields, db, by, why) else cepheus.Update(kind, id, fields, db, by = by, why = why) end
+  if isSql(db) traced("update", db, () -> sqlUpdate(kind, id, fields, db, by, why)) else cepheus.Update(kind, id, fields, db, by = by, why = why) end
 end
 
 defn Write(ops, db, by = 0, why = "")
   (** A group of operations (Add, Retract, Expect, Incr), all or nothing: an Ok of {Group, Things}, its number and the
       ids of its new things, New(1) first. On SQL it is one transaction. *)
-  if isSql(db) sqlWrite(ops, db, by, why) else cepheus.Write(ops, db, by = by, why = why) end
+  if isSql(db) traced("write", db, () -> sqlWrite(ops, db, by, why)) else cepheus.Write(ops, db, by = by, why = why) end
 end
 
 defn Find(n, question, db, timeout = missing)
   (** The answers of a question of n variables, {Where, Give} and optionally Sort, Limit, After, Each: an Ok of a list
       of maps, as cepheus.Find gives them. On SQL the question is compiled to one SELECT. *)
   if isSql(db)
-    return sqlFind(n, question, db, timeout)
+    return traced("find", db, () -> sqlFind(n, question, db, timeout))
   end
   if matches(askSql(n, question))
     return unavailable("Match is the full-text search of SQL: Cepheus's own (BM25) is not in its release yet; on Cepheus, use Prefix")
@@ -260,18 +276,18 @@ end
 
 defn Delete(kind, id, db, by = 0, why = "")
   (** A thing's facts of a kind retracted in one group (for a file, its bytes too on SQL): an Ok of the group's number. *)
-  if isSql(db) sqlDelete(kind, id, db, by, why) else cepheus.Delete(kind, id, db, by = by, why = why) end
+  if isSql(db) traced("delete", db, () -> sqlDelete(kind, id, db, by, why)) else cepheus.Delete(kind, id, db, by = by, why = why) end
 end
 
 defn Put(kind, name, content, db, type = "application/octet-stream", owner = 0, cold = false, by = 0, why = "")
   (** Stores a file of a kind of Files: an Ok of its id. On SQL its bytes are sealed with the key of owner and kept in
       the folder or the bucket of FilesUrl. *)
-  if isSql(db) sqlPut(kind, name, content, db, type, owner, by, why) else cepheus.Put(kind, name, content, db, type = type, owner = owner, cold = cold, by = by, why = why) end
+  if isSql(db) traced("put", db, () -> sqlPut(kind, name, content, db, type, owner, by, why)) else cepheus.Put(kind, name, content, db, type = type, owner = owner, cold = cold, by = by, why = why) end
 end
 
 defn Read(kind, id, db, from = 0, len = missing)
   (** The bytes of a file: an Ok of a Text of them, all of them, or len of them from the byte from. *)
-  if isSql(db) sqlRead(kind, id, db, from, len) else cepheus.Read(kind, id, db, from = from, len = len) end
+  if isSql(db) traced("read", db, () -> sqlRead(kind, id, db, from, len)) else cepheus.Read(kind, id, db, from = from, len = len) end
 end
 
 (** The files of a kind: an Ok of a list of {Id, Name, Size, Type}. *)
@@ -279,7 +295,7 @@ List(kind, db) = Find(4, (f, n, s, t) -> {Where: [[f, kind.Name, n], [f, kind.Si
 
 defn Erase(owner, db)
   (** The key of an owner destroyed: no file sealed with it can be read again. An Ok of missing. *)
-  if isSql(db) sqlErase(owner, db) else cepheus.Erase(owner, db) end
+  if isSql(db) traced("erase", db, () -> sqlErase(owner, db)) else cepheus.Erase(owner, db) end
 end
 
 defn Fork(from, kinds = [])

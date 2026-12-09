@@ -26,7 +26,12 @@ defn searchIndex(k, f, db)
     return sql.Script("create index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) using gin (to_tsvector('$(pgConfig(f.Search))', coalesce($col, '')))", db.Sql)
   end
   if d == "mysql"
-    return sql.Script("create fulltext index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) ($col)", db.Sql)
+    (* FULLTEXT compares as its column does, and the columns of this package compare their bytes: the index is on a
+       copy of the column in utf8mb4_unicode_ci, which folds the case and the accents, as the other two do *)
+    ft = q("$(f.Column)__ft", d)
+    _ = sql.Script("alter table $(tbl(k.Name, db)) add column $ft longtext collate utf8mb4_unicode_ci as ($col) stored", db.Sql)
+    _ = dropIndex("$(k.Name)__$(f.Column)__search", k.Name, db)
+    return sql.Script("create fulltext index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) ($ft)", db.Sql)
   end
   fts(k, db)
 end
@@ -162,7 +167,7 @@ defn termSql(t, fs, a, db)
        else if value.Len(t.Words) > 1 piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ phraseto_tsquery('$(pgConfig(i.Search))', ?)", [phrase])
        else piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ plainto_tsquery('$(pgConfig(i.Search))', ?)", [phrase]) end)
     else if d == "mysql"
-      piece("match($col) against (? in boolean mode)", [if t.Prefix "$(t.Words[1])*" else "\"$phrase\"" end])
+      piece("match($a.$(q("$(i.Column)__ft", d))) against (? in boolean mode)", [if t.Prefix "$(t.Words[1])*" else "\"$phrase\"" end])
     else
       piece("$a.$(q("id", d)) in (select rowid from $(tbl("$(i.Kind)__search", db)) where $(q("$(i.Kind)__search", d)) match ?)",
         ["$(q(i.Column, "sqlite")) : \"$phrase\"$(if t.Prefix " *" else "" end)"])
@@ -186,7 +191,7 @@ defn scoreSql(ts, fs, a, db)
     return text.Join(" + ", ["$(f.Weight) * ts_rank_cd(to_tsvector('$(pgConfig(f.Info.Search))', coalesce($a.$(q(f.Info.Column, d)), '')), to_tsquery('$(pgConfig(f.Info.Search))', '$(text.Join(" | ", words))'))" for f in fs])
   end
   if d == "mysql"
-    return text.Join(" + ", ["$(f.Weight) * match($a.$(q(f.Info.Column, d))) against ('$(text.Join(" ", words))' in natural language mode)" for f in fs])
+    return text.Join(" + ", ["$(f.Weight) * match($a.$(q("$(f.Info.Column)__ft", d))) against ('$(text.Join(" ", words))' in natural language mode)" for f in fs])
   end
   k = db.Kinds[fs[1].Info.Kind]
   weights = text.Join(", ", ["$(fieldWeight(c, fs))" for c in k.Search])

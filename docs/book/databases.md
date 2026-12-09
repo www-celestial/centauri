@@ -49,7 +49,7 @@ after:   use deps/www-celestial/centauri/src/app/data      data.Find(2, (c, n) -
 On Cepheus, each call is Cepheus's own: an app that keeps calling `cepheus.*` keeps working on Cepheus, unchanged. On
 SQL, the same question is compiled to one `SELECT`:
 
-```cesia
+```cesia norun
 use deps/www-celestial/centauri/src/app/data
 use std/result
 Client = data.Kind("client", {Name: data.Text(), City: data.Text(), Tags: data.Text(many = true)})

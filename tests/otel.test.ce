@@ -141,7 +141,8 @@ defn isRequestTracedWithItsReads()
   bug.Assert(got.Status == 200 and text.Contains(server.traceId, timing) and text.StartsWith("traceparent;desc=", timing), "Server-Timing: $timing")
   bug.Assert(server.kind == 2 and attrOf(server, "http.route") == "/notes/:id" and attrOf(server, "http.response.status_code") == 200, "server: $server")
   bug.Assert(value.Len([s for s in out.Spans if text.Contains("$id", s.name)]) == 0, "no name holds the path")
-  bug.Assert("cepheus get" in [s.name for s in reads] and attrOf(list.First([s for s in reads if s.name == "cepheus get"]), "db.system.name") == "cepheus", "reads: $([s.name for s in reads])")
+  system = systemOf(x.T.Db)
+  bug.Assert("$system get" in [s.name for s in reads] and attrOf(list.First([s for s in reads if s.name == "$system get"]), "db.system.name") == system, "reads: $([s.name for s in reads])")
   res = server.Resource
   names = dict.Dict([{Key: a.key, Value: a.value.stringValue} for a in res.attributes])
   names["service.name"] == "notes" and names["service.version"] == "2.1.0" and names["deployment.environment.name"] == "test"
@@ -168,8 +169,11 @@ defn isCallAndJobInTheTrace()
   job = list.First([s for s in out.Spans if s.name == "process told"])
   bug.Assert(made.Status == 201 or made.Status == 200, "made $(made.Status)")
   bug.Assert(ran == 1 and job.kind == 5 and job.traceId != post.traceId and job.links[1].traceId == post.traceId, "job: $job")
-  value.Len([s for s in out.Spans if dict.GetOr("parentSpanId", "", s) == job.spanId and s.name == "cepheus get"]) == 1
+  value.Len([s for s in out.Spans if dict.GetOr("parentSpanId", "", s) == job.spanId and s.name == "$(systemOf(x.T.Db)) get"]) == 1
 end
+
+(* The database's name in the spans of its calls, OpenTelemetry's db.system.name: the suite runs on each backend. *)
+systemOf(db) = dict.Get(data.Backend(db), {cepheus: "cepheus", postgres: "postgresql", mysql: "mysql", sqlite: "sqlite"})
 
 defn told(r, heard)
   fiber.Send(http.HeaderValue("traceparent", r.Headers), heard)
