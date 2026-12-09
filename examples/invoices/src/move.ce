@@ -1,0 +1,5 @@
+(** Moves all the data of the invoices to another database, empty: APP_MOVE_TO=postgres://... cesia do move. *)
+use deps/www-celestial/centauri/src/app
+use src/invoices
+
+app.Move(invoices.App)

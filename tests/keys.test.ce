@@ -1,7 +1,7 @@
 (** The keys of programs against what goes wrong with them: a key that leaks in a log or an answer, a key copied from
     the database, a key used past its roles, on the accounts, past its end, after it was revoked, of another tenant,
     forged, or sent too often. Each test is an app in memory (apptest). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -15,18 +15,18 @@ use std/result
 use std/text
 use std/value
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
 Notes = api.Get("/notes", out = api.Page(NoteOut, 50), role = "member")
 Purge = api.Post("/notes/purge", role = "admin")
 
 defn add(r, x)
-  made = cepheus.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  made = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   app.Own(Note, made, r)
 end
 
-listed(r) = cepheus.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
+listed(r) = data.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
 
 App = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Serve(Notes, listed), app.Serve(Purge, r -> missing)])], name = "notes")
 
@@ -52,7 +52,7 @@ defn isKeyMadeShownOnceAndUsed()
   listing = a.Send(api.Keys)
   secret = text.Split(".", made.Key)[2]
   bug.Assert(listing.Status == 200 and text.Contains("billing robot", listing.Body) and not text.Contains(secret, listing.Body), "listed, no secret: $(listing.Body)")
-  k = cepheus.Get(auth.Key, made.Id, t.Db)?
+  k = data.Get(auth.Key, made.Id, t.Db)?
   not text.Contains(secret, json.Text(k)) and value.Equal(k.Roles, ["member"])
 end
 
@@ -60,7 +60,7 @@ defn isKeyOfTheDatabaseUseless()
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
   made = a.Call(api.NewKey, {Name: "robot", Roles: ["member"]})?
-  k = cepheus.Get(auth.Key, made.Id, t.Db)?
+  k = data.Get(auth.Key, made.Id, t.Db)?
   copied = program(t, "$(made.Id).$(k.Hash)", "GET", "/notes")
   forged = program(t, "$(made.Id).$(text.Repeat(64, "0"))", "GET", "/notes")
   session = program(t, text.Split("=", a.Cookie)[2], "GET", "/notes")

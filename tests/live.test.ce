@@ -3,7 +3,7 @@
     its actions are the app's endpoints, through the same door. And what an attacker tries: a screen without a
     session, from another site, a show of a role he hasn't, arguments that don't fit, another tenant's rows, a screen
     kept open after a sign-out. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/auth
@@ -22,17 +22,17 @@ use std/text
 use std/value
 use std/websocket as ws
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id(), Text: check.Text()}), role = "member")
 Mine = api.Live("notes.mine", args = check.Record({Start: check.Text(0, 20, optional = true, default = "")}), role = "member")
 Owners = api.Live("notes.owners", role = "owner")
 
 defn add(r, x)
-  id = cepheus.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  id = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   {Id: id, Text: x.Text}
 end
 
-mine(s, args) = cepheus.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
+mine(s, args) = data.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
 Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Live(Mine, mine), app.Live(Owners, mine)])
 App = app.Of([auth.Module(), Notes], name = "notes")
 
@@ -79,7 +79,7 @@ defn heard(c, seconds = 3)
 end
 
 defn isShownAsWritesComeAcrossServers()
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   two = served(db)
   ana = signUp(one.Port, "ana@example.com", "Ana")
@@ -108,7 +108,7 @@ defn isShownAsWritesComeAcrossServers()
 end
 
 defn isRefusedWithoutRights()
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com", "Ana")
   nobody = open(one.Port, missing, [{Show: "notes.mine", Args: {}}])?
@@ -128,7 +128,7 @@ defn isRefusedWithoutRights()
 end
 
 defn isEndedBySignOut()
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com", "Ana")
   c = open(one.Port, ana, [{Show: "notes.mine", Args: {}}])?

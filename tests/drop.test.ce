@@ -5,7 +5,7 @@
     a key reused for another body, a change over what someone changed meanwhile; an upload cut at 60 % goes on from the
     bytes the app holds, a download cut goes on and never mixes two versions; a key left running by a server that
     stopped, and the address of the page that changes (wifi to 4G). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -26,7 +26,7 @@ use std/text
 use std/value
 use std/websocket as ws
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
 EditNote = api.Put("/notes/:id", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
@@ -36,7 +36,7 @@ Scan = api.Upload("/scans", ["application/pdf"], most = 5000000, out = check.Rec
 Fetch = api.Get("/scans/:id", out = api.File(), role = "member")
 
 defn add(r, x)
-  id = cepheus.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  id = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   {Id: id, Text: x.Text}
 end
 
@@ -44,7 +44,7 @@ defn edit(r, x)
   (** PUT /notes/:id: a new text, refused when the page saw another one than the note has now (app.Unchanged). *)
   n = app.Own(Note, r.Params.id, r)?
   seen = app.Unchanged(Note, n.Id, n, r)?
-  cepheus.Write(list.Append(cepheus.Add(n.Id, Note.Text, x.Text), seen), r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Append(data.Add(n.Id, Note.Text, x.Text), seen), r.Db, by = r.User.Id, why = r.Why)?
   {Id: n.Id, Text: x.Text}
 end
 
@@ -53,7 +53,7 @@ defn scan(r, file)
   {Id: id, Size: app.Own(Scans, id, r)?.Size}
 end
 
-mine(s, args) = cepheus.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
+mine(s, args) = data.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
 Notes = app.Module("notes", kinds = [Note, Scans], serve = [app.Serve(AddNote, add), app.Serve(EditNote, edit), app.Live(Mine, mine),
   app.Serve(Scan, scan), app.Serve(Fetch, r -> app.Download(Scans, r.Params.id, r))])
 App = app.Of([auth.Module(), Notes], name = "notes")
@@ -86,7 +86,7 @@ signIn(port, email) = cookieOf(post(port, "/auth/signin", {Email: email, Passwor
 
 defn notes(db)
   (** The texts of the notes of the database. *)
-  [r.T for r in cepheus.Find(2, (n, t) -> {Where: [[n, Note.Text, t]], Give: {T: t}}, db)!]
+  [r.T for r in data.Find(2, (n, t) -> {Where: [[n, Note.Text, t]], Give: {T: t}}, db)!]
 end
 
 defn screen(port, cookie, token = missing, got = 0, more = [])
@@ -129,7 +129,7 @@ end
 defn isActionSentAgainRunOnce()
   (** A note added by an action whose reply a break lost, sent again: to the screen the app kept (it heard it: Heard
       says so, the page doesn't send it) and to a new screen with its key (the first answer, replayed); one note. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   s = screen(one.Port, ana)?
@@ -150,7 +150,7 @@ defn isKeyOfTheAccountAfterASignInAgain()
   (** A payment's request lost, its session ended, the account signed in again: the same key gets the first answer
       (the key is the account's, IdempotencyScope "account"), not a second note; another account's same key is its
       own; with IdempotencyScope "session", a new session runs it again, as before. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   first = post(one.Port, "/notes", {Text: "pay 12"}, cookie = ana, key = "k-pay")
@@ -162,7 +162,7 @@ defn isKeyOfTheAccountAfterASignInAgain()
   bug.Assert(first.Status == 201 and second.Status == 201 and second.Body == first.Body and http.HeaderValue("idempotent-replayed", second.Headers) == "true",
     "the first answer again: $(second.Status) $(second.Body)")
   bug.Assert(his.Status == 201 and his.Body != first.Body, "another account's key: $(his.Body)")
-  db2 = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db2 = data.Fork(data.Empty, App.Kinds)!
   old = served(db2, given = {IdempotencyScope: "session"})
   a1 = signUp(old.Port, "ana@example.com")
   _ = post(old.Port, "/notes", {Text: "pay 12"}, cookie = a1, key = "k-pay")
@@ -173,7 +173,7 @@ end
 
 defn isKeyForAnotherBodyRefused()
   (** The same key with another body: a 422, nothing written; the same body: the first answer. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   a = post(one.Port, "/notes", {Text: "milk"}, cookie = ana, key = "k1")
@@ -184,7 +184,7 @@ end
 defn isScreenOfAnotherAccountNotResumed()
   (** Bo comes with the token of Ana's screen: he gets a screen of his own, Ana's goes on; an action stamped with Ana's
       who on Bo's screen is refused (403), never run. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   bo = signUp(one.Port, "bo@example.com")
@@ -203,7 +203,7 @@ end
 defn isResumedFromANewAddress()
   (** The page's address changes between two connections (wifi to 4G, behind a proxy the app trusts): the same
       session, the same screen, resumed. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db, given = {TrustProxy: true})
   ana = signUp(one.Port, "ana@example.com")
   s = screen(one.Port, ana, more = [{Name: "x-forwarded-for", Value: "203.0.113.7"}])?
@@ -216,7 +216,7 @@ end
 defn isChangeOverAChangeRefused()
   (** A change queued while away, of a note someone changed meanwhile: refused, a conflict with the value seen and the
       value now; sent again over the value now, it is made. Over HTTP with Centauri-Base too. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   made = json.Parse(post(one.Port, "/notes", {Text: "milk"}, cookie = ana).Body)!
@@ -279,7 +279,7 @@ defn isUploadCutAtSixtyPercentResumed()
   (** A file of 1,000,000 bytes whose upload the network cuts at 60 %: the client asks the bytes held (HEAD,
       Upload-Offset, whole parts of 64 KiB), sends the rest, and the app makes one file, the same bytes, its parts
       those of the first try and of the rest; a wrong offset gets a 409 that says the right one. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   body = pdf(1000000)
@@ -290,11 +290,11 @@ defn isUploadCutAtSixtyPercentResumed()
   bug.Assert(carried > 1000000 and carried < 1100000, "60 % then the rest from the parts held, not all again: $carried bytes")
   bug.Assert(got.Status == 201, "made: $(got.Status) $(got.Body)")
   id = json.Parse(got.Body)!.Id
-  f = cepheus.Get(Scans, id, db)!
+  f = data.Get(Scans, id, db)!
   back = client.Download("http://localhost:$(one.Port)/scans/$id", headers = h, part = 300000)!
   wrong = http.Fetch("http://localhost:$(one.Port)/scans", method = "POST", body = "%PDF-", headers = list.Concat(h, [{Name: "content-type", Value: "application/pdf"},
     {Name: "idempotency-key", Value: "k-other"}, {Name: "upload-offset", Value: "5"}, {Name: "upload-length", Value: "10"}]))!
-  files = cepheus.Find(1, x -> {Where: [[x, Scans.Size, 1000000]], Give: {X: x}}, db)!
+  files = data.Find(1, x -> {Where: [[x, Scans.Size, 1000000]], Give: {X: x}}, db)!
   f.Size == 1000000 and back.Body == body and value.Len(files) == 1 and wrong.Status == 409 and http.HeaderValue("upload-offset", wrong.Headers) == "0"
 end
 
@@ -317,14 +317,14 @@ defn isKeyLeftRunningLetGoAfterItsLease()
   t = apptest.Start(App)!
   a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})!
   first = a.Raw("POST", "/notes", body = json.Text({Text: "milk"}), headers = [{Name: "content-type", Value: "application/json"}, {Name: "idempotency-key", Value: "k-run"}])
-  rows = cepheus.Find(1, o -> {Where: [[o, app.Once.State, "done"]], Give: {Id: o}}, t.Db)!
-  _ = cepheus.Write([cepheus.Add(rows[1].Id, app.Once.State, "running"), cepheus.Add(rows[1].Id, app.Once.At, 1)], t.Db)!
+  rows = data.Find(1, o -> {Where: [[o, app.Once.State, "done"]], Give: {Id: o}}, t.Db)!
+  _ = data.Write([data.Add(rows[1].Id, app.Once.State, "running"), data.Add(rows[1].Id, app.Once.At, 1)], t.Db)!
   stuck = a.Raw("POST", "/notes", body = json.Text({Text: "milk"}), headers = [{Name: "content-type", Value: "application/json"}, {Name: "idempotency-key", Value: "k-run"}])
   l = apptest.Start(App, settings = {IdempotencyLease: 60})!
   b = l.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})!
   _ = b.Raw("POST", "/notes", body = json.Text({Text: "milk"}), headers = [{Name: "content-type", Value: "application/json"}, {Name: "idempotency-key", Value: "k-run"}])
-  held = cepheus.Find(1, o -> {Where: [[o, app.Once.State, "done"]], Give: {Id: o}}, l.Db)!
-  _ = cepheus.Write([cepheus.Add(held[1].Id, app.Once.State, "running"), cepheus.Add(held[1].Id, app.Once.At, 1)], l.Db)!
+  held = data.Find(1, o -> {Where: [[o, app.Once.State, "done"]], Give: {Id: o}}, l.Db)!
+  _ = data.Write([data.Add(held[1].Id, app.Once.State, "running"), data.Add(held[1].Id, app.Once.At, 1)], l.Db)!
   taken = b.Raw("POST", "/notes", body = json.Text({Text: "milk"}), headers = [{Name: "content-type", Value: "application/json"}, {Name: "idempotency-key", Value: "k-run"}])
   first.Status == 201 and stuck.Status == 409 and taken.Status == 201
 end
@@ -332,7 +332,7 @@ end
 defn isUploadLeftCutForgotten()
   (** An upload cut that no client goes on with: its whole parts are kept IdempotencyTime, then the keeper deletes them
       with its record. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   ana = signUp(one.Port, "ana@example.com")
   c = net.Connect("127.0.0.1", one.Port)!
@@ -341,11 +341,11 @@ defn isUploadLeftCutForgotten()
   sys.Sleep(0.5)
   net.Close(c)
   sys.Sleep(0.5)
-  held = cepheus.Find(2, (u, h) -> {Where: [[u, app.Uploading.Held, h]], Give: {H: h}}, db)!
+  held = data.Find(2, (u, h) -> {Where: [[u, app.Uploading.Held, h]], Give: {H: h}}, db)!
   later = one.Env
   later.Now = () -> sys.Now() + 86401
   app.ForgetKeys(later)!
-  after = cepheus.Find(2, (u, h) -> {Where: [[u, app.Uploading.Held, h]], Give: {H: h}}, db)!
-  parts = cepheus.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)!
+  after = data.Find(2, (u, h) -> {Where: [[u, app.Uploading.Held, h]], Give: {H: h}}, db)!
+  parts = data.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)!
   value.Len(held) == 1 and held[1].H == 196608 and value.Len(after) == 0 and value.Len(parts) == 0
 end

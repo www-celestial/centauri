@@ -1,0 +1,104 @@
+(* The data API on SQLite answers as Cepheus does, call for call: the same ids, values, errors (but their Kind, "data"
+   on SQL), orders, aggregates, rules and links; and a move from one to the other keeps every thing. The same cases
+   run on PostgreSQL and MariaDB with tools/suite-on.sh. *)
+use std/list
+use std/result
+use std/text
+use std/value
+
+K = Kind("note", {Text: Text(), Tags: Text(many = true), N: Int(unique = true), At: Date(), M: Money(2), B: Bool(), L: Link(), F: Float()})
+J = Kind("other", {Name: Text(), Owner: Link(to = "note", onDelete = "cascade")})
+
+(* A value as the cases compare it: the Kind of an Err left out, a Cepheus property's number too. *)
+shown(x) = value.Text(x) then text.Replace("Kind: \"cepheus\"", "Kind: \"data\"") then cut
+
+defn cut(s)
+  (** A text without the numbers of properties Cepheus writes in its messages. *)
+  at = text.ByteFind(" (property ", 1, s)
+  if value.IsMissing(at)
+    return s
+  end
+  stop = text.ByteFind(")", at, s)
+  cut("$(text.ByteSlice(1, at - 1, s))$(text.ByteSlice(stop + 1, text.ByteLength(s), s))")
+end
+
+defn cases(db)
+  (** The answers of every case, in order, as texts. *)
+  out = []
+  a = Insert(K, {Text: "x", N: 1, At: 1.0005, M: 1.005, B: true, F: 2.5}, db)!
+  b = Insert(K, {Text: "x", N: 2, At: 2.0004}, db)!
+  out = list.Append("ids: $(shown([a, b]))", out)
+  out = list.Append("dup rows: $(shown(Find(2, (t, v) -> {Where: [[t, K.Text, v]], Give: {V: v}}, db)))", out)
+  out = list.Append("count: $(shown(Find(2, (t, v) -> {Where: [[t, K.Text, v]], Give: {V: v, N: Count()}}, db)))", out)
+  out = list.Append("count t: $(shown(Find(2, (t, v) -> {Where: [[t, K.Text, v]], Give: {N: Count(t)}}, db)))", out)
+  out = list.Append("get a: $(shown(Get(K, a, db)))", out)
+  out = list.Append("dates: $(shown(Find(2, (t, d) -> {Where: [[t, K.At, d]], Give: {T: t, D: d}, Sort: [t]}, db)))", out)
+  out = list.Append("unique: $(shown(Insert(K, {N: 1}, db)))", out)
+  out = list.Append("expect in group: $(shown(Write([Add(a, K.Text, "y"), Expect(a, K.Text, "y")], db)))", out)
+  out = list.Append("update missing: $(shown(Update(K, a, {Text: missing}, db)))", out)
+  out = list.Append("update many: $(shown(Update(K, a, {Tags: ["q"]}, db)))", out)
+  out = list.Append("retract wrong: $(shown(Write([Retract(b, K.Text, "nope")], db) then result.IsOk()))", out)
+  out = list.Append("get none: $(shown(Get(K, 99999, db)))", out)
+  out = list.Append("add many: $(shown(Write([Add(b, K.Tags, "t1"), Add(b, K.Tags, "t1"), Add(b, K.Tags, "t2")], db) then result.IsOk()))", out)
+  out = list.Append("get b2: $(shown(Get(K, b, db)))", out)
+  out = list.Append("sort opt: $(shown(Find(3, (t, n, x) -> {Where: [[t, K.N, n], Optional([t, K.Tags, x])], Give: {T: t, X: x}, Sort: [x]}, db)))", out)
+  out = list.Append("sort opt desc: $(shown(Find(3, (t, n, x) -> {Where: [[t, K.N, n], Optional([t, K.Tags, x])], Give: {T: t, X: x}, Sort: [Desc(x)]}, db)))", out)
+  out = list.Append("retract all: $(shown(Write([Retract(b, K.Text, "x"), Retract(b, K.N, 2), Retract(b, K.At, 2.0004)], db) then result.IsOk()))", out)
+  out = list.Append("get b3: $(shown(Get(K, b, db)))", out)
+  out = list.Append("bad type: $(shown(Insert(K, {N: "x"}, db)))", out)
+  out = list.Append("incr: $(shown(Write([Incr(a, K.N, by = 5)], db) then result.IsOk()))", out)
+  out = list.Append("get a4: $(shown(Get(K, a, db)))", out)
+  out = list.Append("above: $(shown(Find(2, (t, d) -> {Where: [[t, K.At, d], Above(d, 1.0001)], Give: {T: t}}, db)))", out)
+  out = list.Append("below: $(shown(Find(2, (t, d) -> {Where: [[t, K.At, d], Below(d, 1.0019)], Give: {T: t}}, db)))", out)
+  out = list.Append("limit: $(shown(Find(2, (t, v) -> {Where: [[t, K.Tags, v]], Give: {V: v}, Sort: [v], Limit: 1}, db)))", out)
+  out = list.Append("empty write: $(shown(Write([], db)))", out)
+  c = Insert(K, {Text: "c", N: 30}, db)!
+  j = Insert(J, {Name: "j", Owner: c}, db)!
+  out = list.Append("link to nothing: $(shown(Insert(K, {L: 99999999}, db)))", out)
+  out = list.Append("link: $(shown(Insert(K, {L: j, N: 40}, db) then result.IsOk()))", out)
+  out = list.Append("delete: $(shown(Delete(K, c, db) then result.IsOk()))", out)
+  out = list.Append("cascaded: $(shown(Get(J, j, db)))", out)
+  out = list.Append("expect missing: $(shown(Write([Expect(1, K.Text)], db) then result.IsOk()))", out)
+  out = list.Append("not: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n], Not([t, K.Text, "x"])], Give: {T: t}, Sort: [t]}, db)))", out)
+  out = list.Append("in: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n], In(n, [6, 40])], Give: {N: n}, Sort: [n]}, db)))", out)
+  out = list.Append("prefix: $(shown(Find(2, (t, x) -> {Where: [[t, K.Text, x], Prefix(x, "x")], Give: {X: x}}, db)))", out)
+  out = list.Append("unbound give: $(shown(Find(2, (t, x) -> {Where: [[t, K.N, 6]], Give: {T: t, X: x}}, db)))", out)
+  out = list.Append("sum: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n]], Give: {S: Sum(n), C: Count(), Mx: Max(n)}}, db)))", out)
+  out = list.Append("avg: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n]], Give: {A: Avg(n), Md: Median(n)}}, db)))", out)
+  out = list.Append("after: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n]], Give: {T: t, N: n}, Sort: [Desc(n)], After: {T: 0, N: 40}, Limit: 5}, db)))", out)
+  out = list.Append("or: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n], Or([t, K.Text, "x"], Above(n, 30))], Give: {N: n}, Sort: [n]}, db)))", out)
+  out = list.Append("money: $(shown(Find(2, (t, m) -> {Where: [[t, K.M, m]], Give: {M: m}}, db)))", out)
+  out = list.Append("bools: $(shown(Find(2, (t, x) -> {Where: [[t, K.B, x]], Give: {B: x}}, db)))", out)
+  out = list.Append("float: $(shown(Find(2, (t, x) -> {Where: [[t, K.F, x]], Give: {F: x}}, db)))", out)
+  out = list.Append("rank: $(shown(Find(2, (t, n) -> {Where: [[t, K.N, n]], Give: {N: n, R: Running(Count())}, Sort: [n]}, db)))", out)
+  R1 = Rule("big", 2, (t, n) -> {Where: [[t, K.N, n], Above(n, 35)], Then: [t, K.B, true]})
+  R2 = Rule("no13", 1, t -> {Where: [[t, K.N, 13]], Then: Never})
+  out = list.Append("define: $(shown(Define([R1, R2], db)))", out)
+  out = list.Append("derived: $(shown(Find(2, (t, b) -> {Where: [[t, K.B, b], [t, K.N, 40]], Give: {B: b}}, db)))", out)
+  out = list.Append("never: $(shown(Insert(K, {N: 13}, db) then result.IsErr()))", out)
+  e = Insert(K, {N: 50}, db)!
+  out = list.Append("derived2: $(shown(Get(K, e, db)!.B))", out)
+  out = list.Append("underived: $(shown(Write([Retract(e, K.N, 50), Add(e, K.N, 7)], db) then result.IsOk()))", out)
+  out = list.Append("derived3: $(shown(Get(K, e, db)!.B))", out)
+  out
+end
+
+defn isSqliteAsCepheus()
+  fork = cases(Fork(Empty, [K, J])!)
+  sqlite = cases(Open("sqlite::memory:", [K, J])!)
+  wrong = [k for k in 1..value.Len(fork) if fork[k] != sqlite[k]]
+  value.Len(fork) == value.Len(sqlite) and value.Len(wrong) == 0
+end
+
+defn isMovedBothWays()
+  from = Fork(Empty, [K, J])!
+  a = Insert(K, {Text: "a", Tags: ["x", "y"], N: 1, M: 2.5}, from)!
+  Insert(J, {Name: "j", Owner: a}, from)!
+  to = Open("sqlite::memory:", [K, J])!
+  moved = Move(from, to, [K, J])!
+  back = Fork(Empty, [K, J])!
+  again = Move(to, back, [K, J])!
+  owners = Find(3, (j, o, t) -> {Where: [[j, J.Owner, o], [o, K.Text, t]], Give: {T: t}}, back)!
+  refused = Move(from, to, [K, J]) then result.IsErr()
+  moved.Things == 2 and value.Equal(Get(K, a, to)!.Tags, ["x", "y"]) and again.Things == 2 and value.Equal(owners, [{T: "a"}]) and refused
+end

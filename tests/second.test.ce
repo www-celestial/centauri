@@ -2,7 +2,7 @@
     over a shoulder and typed again (taken once), codes guessed (5 a ticket, then the delay that doubles), a recovery
     code used twice, a ticket forged, a factor turned off by who holds a session only, the database copied (the
     secrets sealed, the recovery codes keyed). And the settings that ask it of everyone or of some roles. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -107,7 +107,7 @@ end
 defn isSecretSealed()
   t = apptest.Start(App)?
   w = withTotp(t)?
-  facts = json.Text([cepheus.Get(auth.Totp, id, t.Db) for id in 1..200])
+  facts = json.Text([data.Get(auth.Totp, id, t.Db) for id in 1..200])
   raw = auth.Unbase32(w.Secret)
   codes = [c for c in w.Codes if text.Contains(text.Replace("-", "", c), facts) or text.Contains(c, facts)]
   not text.Contains(w.Secret, facts) and not text.Contains(raw, facts) and value.Len(codes) == 0

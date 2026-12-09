@@ -19,7 +19,7 @@ centauri: APP_PORT: a whole number from 0 to 65535.
 $ APP_PROFILE=prod cesia do serve
 centauri: APP_ORIGIN: an https:// address is needed in prod.
 centauri: APP_SECRET: a secret of 32 bytes at least is needed in prod (the key of the cursors and of the challenges).
-centauri: APP_CEPHEUS_URL: the database is needed in prod, as cepheus://localhost:7400/app.
+centauri: APP_DATABASE_URL: the database is needed in prod, as postgres://app@localhost/app, mysql://app@localhost/app, sqlite:app.db or cepheus://localhost:7400/app; or APP_SETTINGS_FILE, whose setup page writes it.
 ```
 
 A secret (`check.Secret()`, as `APP_SECRET`, `APP_CEPHEUS_TOKEN`, and the providers' `APP_GOOGLE_SECRET`,
@@ -53,7 +53,8 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_PROFILE` | `dev` | `dev`, `test` or `prod` |
 | `APP_ORIGIN` | `http://localhost:PORT` | the address of the app as browsers see it: https in prod; its scheme decides `__Host-` and HSTS |
 | `APP_PORT`, `APP_HOST` | 8080, 127.0.0.1 | where it listens |
-| `APP_CEPHEUS_URL`, `APP_CEPHEUS_TOKEN`, `APP_CEPHEUS_CA` | | the database, its token, the certificate of its cluster's authority (TLS off its machine) |
+| `APP_DATABASE_URL`, `APP_FILES_URL`, `APP_SETTINGS_FILE` | | the database, Cepheus, PostgreSQL, MySQL, MariaDB or SQLite, and where the bytes of files go on SQL ([Databases](databases.md)); the file of settings the setup page writes |
+| `APP_CEPHEUS_URL`, `APP_CEPHEUS_TOKEN`, `APP_CEPHEUS_CA` | | the database on Cepheus, its token, the certificate of its cluster's authority (TLS off its machine) |
 | `APP_CEPHEUS_READ_TOKEN`, `APP_GET_DB` | `fork` in dev and test, `read` in prod with the token, else `same` | the database of a GET: a fork whose writes are caught, or a token that only reads |
 | `APP_SECRET` | random at each start | the key of the cursors, of the challenges and of the secrets of TOTP and the recovery codes, 32 bytes at least, the same for every worker and at every start: with another, no secret of TOTP can be read ([passkeys](passkeys.md#4-totp-and-recovery-codes)) |
 | `APP_CERT`, `APP_KEY` | | a certificate and its key in PEM: https |
@@ -122,9 +123,9 @@ Their only differences, and nothing else changes with them:
 |---|---|---|---|
 | detail of a 500 in its answer | yes | yes | no: the request's number only |
 | `/openapi.json` | yes | yes | no |
-| `APP_ORIGIN`, `APP_SECRET`, `APP_CEPHEUS_URL` | defaults | defaults | required, https |
+| `APP_ORIGIN`, `APP_SECRET`, `APP_DATABASE_URL` | defaults | defaults | required, https, or the setup page |
 | the database of a GET | a fork: a write is caught, a 500 that names the route | the same | a token that only reads, when given |
-| without `APP_CEPHEUS_URL` | a database in memory, which keeps nothing | (apptest's fork) | refused |
+| without `APP_DATABASE_URL` | a database in memory, which keeps nothing | (apptest's fork) | refused |
 | one log line a request | yes | no | yes |
 
 ## 3. Health and metrics

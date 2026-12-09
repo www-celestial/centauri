@@ -3,7 +3,7 @@
     addresses have an account through the sign-up or the forgotten password (the answers are the same, byte for
     byte), using a link twice, a link of one kind for another, an old link, filling a stranger's box, finding the
     codes in the database or the logs. Each test is an app in memory (apptest). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -111,7 +111,7 @@ defn isNoCodeKept()
   t.Anyone().Send(api.SignUp, ana)
   t.RunJobs()?
   code = t.Code(ana.Email)
-  rows = cepheus.Find(2, (c, h) -> {Where: [[c, auth.Code.Hash, h]], Give: {H: h}}, t.Db)?
+  rows = data.Find(2, (c, h) -> {Where: [[c, auth.Code.Hash, h]], Give: {H: h}}, t.Db)?
   jobsText = json.Text(t.Jobs("done")?)
   boss = t.Super()?
   logs = json.Text(boss.Call(api.AdminLogs)?)

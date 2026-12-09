@@ -193,13 +193,17 @@ defn linksWritten(links, map, keep, to, why)
     if value.Len(ops) == 0
       return result.Err({Kind: "data", Code: "invalid", Message: "$(value.Len(left)) links name things that have nothing but links to each other: they can't be moved to Cepheus"})
     end
-    for chunk in chunks(ops, page)
-      done = Write(chunk, to, why = why)?
-      n += value.Len(chunk)
-      if value.Len(fresh) > 0 and chunk == chunks(ops, page)[1]
-        for i in 1..value.Len(fresh)
-          out = dict.Put("$(fresh[i])", done.Things[i], out)
-        end
+    if value.Len(fresh) > 0
+      (* the things that have links alone get their ids in one group, all their links in it *)
+      done = Write(ops, to, why = why)?
+      n += value.Len(ops)
+      for i in 1..value.Len(fresh)
+        out = dict.Put("$(fresh[i])", done.Things[i], out)
+      end
+    else
+      for chunk in chunks(ops, page)
+        Write(chunk, to, why = why)?
+        n += value.Len(chunk)
       end
     end
     pending = left

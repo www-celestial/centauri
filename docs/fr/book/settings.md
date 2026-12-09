@@ -24,7 +24,7 @@ centauri: APP_PORT: a whole number from 0 to 65535.
 $ APP_PROFILE=prod cesia do serve
 centauri: APP_ORIGIN: an https:// address is needed in prod.
 centauri: APP_SECRET: a secret of 32 bytes at least is needed in prod (the key of the cursors and of the challenges).
-centauri: APP_CEPHEUS_URL: the database is needed in prod, as cepheus://localhost:7400/app.
+centauri: APP_DATABASE_URL: the database is needed in prod, as postgres://app@localhost/app, mysql://app@localhost/app, sqlite:app.db or cepheus://localhost:7400/app; or APP_SETTINGS_FILE, whose setup page writes it.
 ```
 
 Un secret (`check.Secret()`) n'est jamais écrit dans un log (le journal où le serveur note ce qu'il fait), et
@@ -60,7 +60,8 @@ Les réglages de Centauri lui-même, à côté de ceux des comptes ([S'inscrire 
 | `APP_PROFILE` | `dev` | `dev`, `test` ou `prod` |
 | `APP_ORIGIN` | `http://localhost:PORT` | l'adresse de l'app telle que les navigateurs la voient : https en prod ; son schéma décide de `__Host-` et de HSTS (un header qui dit au navigateur de ne venir qu'en https ; un header est une ligne d'information en tête d'une requête ou d'une réponse) |
 | `APP_PORT`, `APP_HOST` | 8080, 127.0.0.1 | là où l'app écoute |
-| `APP_CEPHEUS_URL`, `APP_CEPHEUS_TOKEN`, `APP_CEPHEUS_CA` | | la base de données ; son token (un jeton : un texte secret qui prouve un droit) ; le certificat de l'autorité de son cluster (l'ensemble de ses serveurs), pour TLS quand elle est sur une autre machine |
+| `APP_DATABASE_URL`, `APP_FILES_URL`, `APP_SETTINGS_FILE` | | la base de données, Cepheus, PostgreSQL, MySQL, MariaDB ou SQLite, et où vont les octets des fichiers en SQL ([Bases de données](databases.md)) ; le fichier de réglages qu'écrit la page d'installation |
+| `APP_CEPHEUS_URL`, `APP_CEPHEUS_TOKEN`, `APP_CEPHEUS_CA` | | la base de données Cepheus ; son token (un jeton : un texte secret qui prouve un droit) ; le certificat de l'autorité de son cluster (l'ensemble de ses serveurs), pour TLS quand elle est sur une autre machine |
 | `APP_CEPHEUS_READ_TOKEN`, `APP_GET_DB` | `fork` en dev et en test, `read` en prod avec le token, sinon `same` | la base de données d'un GET : un fork (une copie de la base, dans la mémoire du programme) dont les écritures sont attrapées, ou un token qui ne fait que lire |
 | `APP_SECRET` | aléatoire à chaque démarrage | la clé des curseurs (la marque d'où reprend la page suivante d'une liste), des challenges (les défis que le navigateur doit résoudre ou signer), et des secrets de TOTP (le code à six chiffres d'une app d'authentification, qui change toutes les 30 secondes) et des codes de secours. 32 octets au moins, la même pour chaque worker (un des processus de l'app) et à chaque démarrage : avec une autre, aucun secret de TOTP ne peut être lu ([passkeys](passkeys.md#4-totp-et-codes-de-secours)) |
 | `APP_CERT`, `APP_KEY` | | un certificat et sa clé, en PEM : https |
@@ -129,9 +130,9 @@ Voici leurs seules différences ; rien d'autre ne change avec eux :
 |---|---|---|---|
 | le détail d'un 500 (le code « erreur du serveur ») dans sa réponse | oui | oui | non : seulement le numéro de la requête |
 | `/openapi.json` | oui | oui | non |
-| `APP_ORIGIN`, `APP_SECRET`, `APP_CEPHEUS_URL` | défauts | défauts | requis, https |
+| `APP_ORIGIN`, `APP_SECRET`, `APP_DATABASE_URL` | défauts | défauts | requis, https, ou la page d'installation |
 | la base de données d'un GET | un fork : une écriture est attrapée, un 500 qui nomme la route (une adresse de l'API avec sa méthode HTTP, et la fonction qui y répond) | de même | un token qui ne fait que lire, quand il est donné |
-| sans `APP_CEPHEUS_URL` | une base de données en mémoire, qui ne garde rien | (le fork d'apptest) | refusé |
+| sans `APP_DATABASE_URL` | une base de données en mémoire, qui ne garde rien | (le fork d'apptest) | refusé |
 | une ligne de log par requête | oui | non | oui |
 
 ## 3. Santé et métriques

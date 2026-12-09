@@ -23,12 +23,17 @@ take = ["cesia/cepheus"]
 # (each APP_ variable that Centauri and the app read), its admin pages (admin/) and its port.
 [tasks.serve]
 file = "src/main.ce"
-allow = ["native=cepheus", "ffi=sodium", "ffi=ssl", "ffi=crypto", "env", "net", "read=/etc/invoices", "read=admin", "read=/usr/share/zoneinfo", "write=/var/lib/invoices/mail"]
+allow = ["native=cepheus", "ffi=sodium", "ffi=ssl", "ffi=crypto", "env", "net", "read=/etc/invoices", "read=admin", "read=/usr/share/zoneinfo", "write=/var/lib/invoices/mail", "read=/var/lib/invoices", "write=/var/lib/invoices"]
+
+# APP_MOVE_TO=postgres://... cesia do move: all the data to another database, empty, of any backend (the app stopped).
+[tasks.move]
+file = "src/move.ce"
+allow = ["native=cepheus", "ffi=sodium", "env", "net", "read=/var/lib/invoices", "write=/var/lib/invoices"]
 
 # APP_ADMIN_EMAIL=... APP_ADMIN_PASSWORD=... cesia do admin: a super-admin of the platform.
 [tasks.admin]
 file = "src/admin.ce"
-allow = ["native=cepheus", "ffi=sodium", "env", "net"]
+allow = ["native=cepheus", "ffi=sodium", "env", "net", "read=/var/lib/invoices", "write=/var/lib/invoices"]
 
 # The tests run whole apps in memory, on forks of Cepheus's Empty: no server, no network.
 [test]

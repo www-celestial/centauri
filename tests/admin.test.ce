@@ -3,7 +3,7 @@
     endpoints of the role super and the live shows. And what an attacker tries: the endpoints and the shows without a
     session or without the role, a request of another site, a secret read or changed through the data browser, a field
     of a kind changed to a value of another type. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/admin
 use src/api
 use src/app
@@ -27,8 +27,8 @@ use std/value
 use std/websocket as ws
 
 folder = ".cesia/admin-pages"
-Thing = app.Kind("gadget", {Tenant: cepheus.Link(), Name: cepheus.Text(unique = true), Count: cepheus.Int(), Price: cepheus.Money(2), Seen: cepheus.Date(),
-  Token: cepheus.Text()}, secret = ["Token"])
+Thing = app.Kind("gadget", {Tenant: data.Link(), Name: data.Text(unique = true), Count: data.Int(), Price: data.Money(2), Seen: data.Date(),
+  Token: data.Text()}, secret = ["Token"])
 Gadgets = app.Module("gadgets", kinds = [Thing])
 App = app.Of([auth.Module(), flags.Module([flags.Flag("beta")]), admin.Module(folder = folder), Gadgets], name = "gadgets")
 
@@ -110,8 +110,8 @@ end
 defn isEditCheckedByTheKind()
   t = apptest.Start(App)?
   boss = super(t)?
-  id = cepheus.Insert(Thing, {Name: "lamp", Count: 3, Price: 12.5, Seen: 1794528000, Token: "tok_live_0123456789"}, t.Db)?
-  other = cepheus.Insert(Thing, {Name: "desk", Count: 1}, t.Db)?
+  id = data.Insert(Thing, {Name: "lamp", Count: 3, Price: 12.5, Seen: 1794528000, Token: "tok_live_0123456789"}, t.Db)?
+  other = data.Insert(Thing, {Name: "desk", Count: 1}, t.Db)?
   edit = fields -> boss.Call(api.AdminEdit, {kind: "gadget", id: id, Fields: json.Text(fields)})
   typed = edit({Count: "many", Price: 1.005, Seen: "yesterday", Nothing: 1})
   bug.Assert(typed.Error.Status == 422 and value.Equal(list.Sort(dict.Keys(typed.Error.Fields)), ["Nothing"]), "a field the kind hasn't, first: $(typed.Error)")
@@ -126,14 +126,14 @@ defn isEditCheckedByTheKind()
   bug.Assert(thing.Count == 4 and thing.Price == 13.25 and thing.Name == "big lamp" and thing.Token == "(secret)", "changed: $thing")
   events = boss.Call(api.AdminEvents, {Kind: "data-edited"})?.Rows
   bug.Assert(value.Len(events) == 1 and text.Contains("Count", events[1].Detail) and not text.Contains("13.25", events[1].Detail), "the audit names the fields, never their values: $events")
-  cepheus.Get(Thing, id, t.Db)?.Token == "tok_live_0123456789" and cepheus.Get(Thing, other, t.Db)?.Name == "desk"
+  data.Get(Thing, id, t.Db)?.Token == "tok_live_0123456789" and data.Get(Thing, other, t.Db)?.Name == "desk"
 end
 
 defn isJobCancelledAndRetried()
   t = apptest.Start(App)?
   boss = super(t)?
-  ready = cepheus.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "ready", RunAt: 1794528000 + 3600, Tries: 0, Error: "", Key: "r1"}, t.Db)?
-  running = cepheus.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "running", RunAt: 0, Tries: 1, Error: "", Key: "r2"}, t.Db)?
+  ready = data.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "ready", RunAt: 1794528000 + 3600, Tries: 0, Error: "", Key: "r1"}, t.Db)?
+  running = data.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "running", RunAt: 0, Tries: 1, Error: "", Key: "r2"}, t.Db)?
   bug.Assert(boss.Call(api.AdminJobCancel, {id: running}).Error.Status == 409, "a running job is not cancelled")
   boss.Call(api.AdminJobCancel, {id: ready})?
   dead = boss.Call(api.AdminJobs, {State: "dead", Kind: "report"})?
@@ -230,7 +230,7 @@ defn frames(c, seconds)
 end
 
 defn isLiveForSuperOnly()
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   auth.MakeSuper("boss@example.com", "correct horse boss", one.Env.Keys, db)!
   boss = signedIn(one.Port, "boss@example.com", "correct horse boss")
@@ -263,7 +263,7 @@ defn isSeriesOneSamplerForEveryScreen()
       no start): a board a second whatever their number, the same rows for each. One of a window of one second gets
       back, as Removed, the very row that leaves it; one that comes later gets the points kept at once; the sign-ins
       and the screens open are counted; a window past the rings is refused. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)!
+  db = data.Fork(data.Empty, App.Kinds)!
   one = served(db)
   auth.MakeSuper("boss@example.com", "correct horse boss", one.Env.Keys, db)!
   boss = signedIn(one.Port, "boss@example.com", "correct horse boss")

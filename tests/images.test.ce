@@ -5,7 +5,7 @@
     variants, a name that climbs out of a folder, an address signed for another size, image, format, fit or tenant,
     expired, cut or missing, a job run twice, another tenant's photo. In memory (apptest), and over the network for an
     upload cut and gone on with. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/api/images as ai
 use src/app
@@ -32,7 +32,7 @@ use std/value
 
 (* The app of the tests: each member has a profile, which links his photo. *)
 Photos = images.Kind("photo")
-Profile = app.Kind("profile", {Tenant: cepheus.Link(), User: cepheus.Link(), Key: cepheus.Text(unique = true), Photo: cepheus.Link()})
+Profile = app.Kind("profile", {Tenant: data.Link(), User: data.Link(), Key: data.Text(unique = true), Photo: data.Link()})
 SetPhoto = ie.ImageUpload("/me/photo", most = 3000000, out = ie.Picture, role = "member")
 MyPhoto = api.Get("/me/photo", out = ie.Picture, role = "member")
 DropPhoto = api.Delete("/me/photo", role = "member")
@@ -42,11 +42,11 @@ AddPhoto = ie.ImageUpload("/photos", out = ie.Picture, role = "member")
 
 defn profileOf(r)
   (** The profile of who asks, with its Id, or missing. *)
-  rows = cepheus.Find(1, p -> {Where: [[p, Profile.Key, "$(r.User.Id)"]], Give: {Id: p}}, r.Db)?
+  rows = data.Find(1, p -> {Where: [[p, Profile.Key, "$(r.User.Id)"]], Give: {Id: p}}, r.Db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  p = cepheus.Get(Profile, rows[1].Id, r.Db)?
+  p = data.Get(Profile, rows[1].Id, r.Db)?
   result.Ok(dict.Put("Id", rows[1].Id, p))
 end
 
@@ -54,8 +54,8 @@ defn setPhoto(r, file)
   (** PUT of a photo: the new one kept, linked to the profile in the same group, the old one deleted with it. *)
   p = profileOf(r)?
   old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
-  ops = if value.IsMissing(p) app.Facts(Profile, cepheus.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: cepheus.New(1)})
-    else [cepheus.Expect(p.Id, Profile.Photo, old), cepheus.Add(p.Id, Profile.Photo, cepheus.New(1))] end
+  ops = if value.IsMissing(p) app.Facts(Profile, data.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: data.New(1)})
+    else [data.Expect(p.Id, Profile.Photo, old), data.Add(p.Id, Profile.Photo, data.New(1))] end
   id = images.Store(Photos, file, r, ops = ops, replaces = old)?
   images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
 end
@@ -73,7 +73,7 @@ defn dropPhoto(r)
   if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
     return app.Missing("You have no photo.")
   end
-  images.Delete(Photos, p.Photo, r, ops = [cepheus.Expect(p.Id, Profile.Photo, p.Photo), cepheus.Retract(p.Id, Profile.Photo, p.Photo)])
+  images.Delete(Photos, p.Photo, r, ops = [data.Expect(p.Id, Profile.Photo, p.Photo), data.Retract(p.Id, Profile.Photo, p.Photo)])
 end
 
 Module = app.Module("people", kinds = [Photos, Profile], serve = [app.Serve(SetPhoto, setPhoto), app.Serve(MyPhoto, myPhoto), app.Serve(DropPhoto, dropPhoto),
@@ -111,9 +111,9 @@ defn urls(p)
   list.Flatten([[text.Split(" ", text.Trim(one))[1] for one in text.Split(",", s)] for s in sets])
 end
 
-imageOf(t, id) = dict.Put("Id", id, cepheus.Get(Photos, id, t.Db)!)   (* An image as images.Own gives it. *)
+imageOf(t, id) = dict.Put("Id", id, data.Get(Photos, id, t.Db)!)   (* An image as images.Own gives it. *)
 
-variantsOf(t, id) = cepheus.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!   (* The variants of an image. *)
+variantsOf(t, id) = data.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!   (* The variants of an image. *)
 
 defn isMadeByTheJobAndServed()
   (** A photo of 1600 x 1200: its 4 widths in AVIF, WebP and JPEG made by the job, then each served with its type, read
@@ -184,7 +184,7 @@ defn isTypeReadFromTheBytes()
   bug.Assert(html.Error.Status == 415 and asPng.Error.Status == 415 and asSvg.Error.Status == 415 and asBytes.Error.Status == 415 and page.Error.Status == 415,
     "refused: $(html) $(asPng) $(asSvg) $(asBytes) $(page)")
   jpeg = up(a, photo, type = "application/octet-stream", name = "me.png")?
-  f = cepheus.Get(Photos, jpeg.Id, t.Db)?
+  f = data.Get(Photos, jpeg.Id, t.Db)?
   bug.Assert(f.Type == "image/jpeg" and f.Format == "jpeg", "a JPEG: $(f.Type)")
   r = apptest.Start(App, settings = {ImageSvg: "raster"})?
   c = r.SignUp(ana)?
@@ -230,8 +230,8 @@ defn isBombRefusedBeforeDecoding()
   a = t.SignUp(ana)?
   b = up(a, bomb, type = "image/png", name = "bomb.png")
   bug.Assert(b.Error.Status == 413, "a bomb: $b")
-  left = cepheus.Find(2, (f, n) -> {Where: [[f, Photos.Name, n]], Give: {N: n}}, t.Db)?
-  parts = cepheus.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
+  left = data.Find(2, (f, n) -> {Where: [[f, Photos.Name, n]], Give: {N: n}}, t.Db)?
+  parts = data.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
   bug.Assert(value.Len(left) == 0 and value.Len(parts) == 0, "nothing kept: $(value.Len(left)) $(value.Len(parts))")
   r = apptest.Start(App, settings = {ImagePixels: 1000000})?
   c = r.SignUp(ana)?
@@ -245,8 +245,8 @@ defn isNameKeptHarmless()
   a = t.SignUp(ana)?
   p = up(a, photo, name = "..%2F..%2Fetc%2Fpasswd.jpg")?
   t.RunJobs()?
-  f = cepheus.Get(Photos, p.Id, t.Db)?
-  v = cepheus.Get(images.Variant, variantsOf(t, p.Id)[1].Id, t.Db)?
+  f = data.Get(Photos, p.Id, t.Db)?
+  v = data.Get(images.Variant, variantsOf(t, p.Id)[1].Id, t.Db)?
   f.Name == "passwd.jpg" and text.StartsWith("passwd-", v.Name) and not text.Contains("/", v.Name)
 end
 
@@ -345,10 +345,10 @@ defn isJobRunTwiceKeptOnce()
   bug.Assert(value.Len(variantsOf(t, p.Id)) == 12, "12 variants")
   one = variantsOf(t, p.Id)[1].Id
   app.Remove(images.Variant, one, {Env: t.Env, Db: t.Db, User: missing, Why: "test"})!
-  cepheus.Write(list.Concat([cepheus.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
+  data.Write(list.Concat([data.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
   t.RunJobs()?
   bug.Assert(value.Len(variantsOf(t, p.Id)) == 12 and a.Call(MyPhoto)?.State == "ready", "12 again, none twice: $(value.Len(variantsOf(t, p.Id)))")
-  cepheus.Write(list.Concat([cepheus.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
+  data.Write(list.Concat([data.Add(p.Id, Photos.State, "waiting")], remake(p.Id)), t.Db)!
   t.RunJobs()?
   value.Len(variantsOf(t, p.Id)) == 12
 end
@@ -374,13 +374,13 @@ defn isReplacedThenDeleted()
   second = up(a, small, type = "image/png", name = "new.png")?
   bug.Assert(got(t, first.Src).Status == 404 and a.Call(MyPhoto)?.Id == second.Id, "the old one gone at once")
   t.RunJobs()?
-  bug.Assert(value.Len(variantsOf(t, first.Id)) == 0 and value.IsMissing(cepheus.Get(Photos, first.Id, t.Db)?), "its variants and bytes gone")
+  bug.Assert(value.Len(variantsOf(t, first.Id)) == 0 and value.IsMissing(data.Get(Photos, first.Id, t.Db)?), "its variants and bytes gone")
   bug.Assert(got(t, a.Call(MyPhoto)?.Src).Status == 200, "the new one served")
   a.Call(DropPhoto)?
   bug.Assert(got(t, second.Src).Status == 404 and a.Call(MyPhoto).Error.Status == 404, "deleted at once")
   t.RunJobs()?
-  parts = cepheus.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
-  value.Len(variantsOf(t, second.Id)) == 0 and value.IsMissing(cepheus.Get(Photos, second.Id, t.Db)?) and value.Len(parts) == 0
+  parts = data.Find(2, (p, x) -> {Where: [[p, app.Bytes.Bytes, x]], Give: {P: p}}, t.Db)?
+  value.Len(variantsOf(t, second.Id)) == 0 and value.IsMissing(data.Get(Photos, second.Id, t.Db)?) and value.Len(parts) == 0
 end
 
 defn isAnimationKept()
@@ -464,7 +464,7 @@ end
 defn isUploadCutThenGoneOn()
   (** Over the network: a photo cut halfway, sent with an Idempotency-Key, keeps its whole parts; HEAD tells where to
       go on; the rest sent from there makes the whole photo, decoded and kept. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)?
+  db = data.Fork(data.Empty, App.Kinds)?
   s = app.Read(App.Fields, {Profile: "test", Origin: "http://localhost", Pow: "off", UploadPart: 65536}, defaults = App.Defaults)?
   env = app.Start(App, s, db)?
   l = net.Listen(0)?

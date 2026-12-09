@@ -3,7 +3,7 @@
     pages comes from the server as L3 chose it (the account's, then the browser's, among the app's), and the actions of
     a live screen answer in the browser's language. And what an attacker tries: a translation with markup, which stays
     a text; a header Accept-Language made to inject, which changes nothing but the language. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/admin/pages
 use src/api
 use src/app
@@ -141,23 +141,23 @@ end
 
 (* ---- An action of a live screen, in the browser's language. *)
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id(), Text: check.Text()}), role = "member")
 Mine = api.Live("notes.mine", role = "member")
 
 defn add(r, x)
-  id = cepheus.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  id = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   {Id: id, Text: x.Text}
 end
 
-mine(s, args) = cepheus.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
+mine(s, args) = data.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
 Notes = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Live(Mine, mine)])], name = "notes")
 
 defn served(langs)
   (** The notes served on a free port: its port. *)
   l = net.Listen(0)!
   s = app.Read(Notes.Fields, {Profile: "test", Origin: "http://localhost:$(net.Port(l))", Pow: "off", Langs: langs}, defaults = Notes.Defaults)!
-  env = app.Start(Notes, s, cepheus.Fork(cepheus.Empty, Notes.Kinds)!)!
+  env = app.Start(Notes, s, data.Fork(data.Empty, Notes.Kinds)!)!
   fiber.Spawn(() -> http.Serve(app.App(env), listener = l, timeout = 5))
   net.Port(l)
 end

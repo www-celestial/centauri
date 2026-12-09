@@ -78,14 +78,16 @@ end
 defn freshDb(url, a)
   (** A database of a test's own on SQL: sqlite (a file in the test's folder), or postgres:// and mysql:// URLs, a
       schema of its own in them; the bytes of its files in the test's folder. An Ok of {Db, Url, Files}. *)
-  tag = encode.Hex(crypto.Random(6, crypto.Open()?))
+  tag = encode.Hex(crypto.Random(4, crypto.Open()?))
   folder = test.Temp()
   files = "file:$folder/files-$tag"
   if url == "sqlite" or text.StartsWith("sqlite:", url)
     u = "sqlite:$folder/db-$tag.db"
     return result.Ok({Db: data.Open(u, a.Kinds, files = files)?, Url: u, Files: files})
   end
-  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = "t$tag")?, Url: url, Files: files})
+  (* t, the second it was made, and the tag: a tool drops those of the tests that ended, by their age *)
+  ns = "t$(math.Div(math.Floor(sys.Now()), 1))_$tag"
+  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = ns)?, Url: url, Files: files})
 end
 
 defn made(t)

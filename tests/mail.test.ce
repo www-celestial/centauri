@@ -3,7 +3,7 @@
     server refuses for good or for now; by SMTP over TLS from the start and by STARTTLS, by the API of Postmark, and
     in a test's box. A server of SMTP and one of https, in this file, play the other side, with a certificate of an
     authority made for the tests by openssl, in .cesia/tls. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -109,18 +109,18 @@ defn session(c, mode, wrap, box)
       end
     else if word == "DATA"
       conn.Write("354 end with a dot\r\n")?
-      data = rest
-      while not text.Contains("\r\n.\r\n", data)
+      body = rest
+      while not text.Contains("\r\n.\r\n", body)
         more = conn.Read()?
         if more == ""
           fiber.Send(got, box)
           return missing
         end
-        data = "$data$more"
+        body = "$body$more"
       end
-      at = text.ByteFind("\r\n.\r\n", 1, data)
-      got.Data = text.ByteSlice(1, at + 1, data)
-      rest = text.ByteSlice(at + 5, text.ByteLength(data), data)
+      at = text.ByteFind("\r\n.\r\n", 1, body)
+      got.Data = text.ByteSlice(1, at + 1, body)
+      rest = text.ByteSlice(at + 5, text.ByteLength(body), body)
       conn.Write("250 queued as 42\r\n")?
     else if word == "QUIT"
       conn.Write("221 bye\r\n")?
@@ -191,8 +191,8 @@ defn isSentBySmtpsWithItsPassword()
   bug.Assert(got.Tls and got.Auth == "$(text.FromBytes([0]))ana@shop$(text.FromBytes([0]))pass word", "TLS, then the password: $got")
   bug.Assert(got.From == "MAIL FROM:<no-reply@shop.example>" and value.Equal(got.To, ["RCPT TO:<ana@example.com>"]), "one sender, one address: $got")
   bug.Assert(text.Contains("\r\n.\r\n", "\r\n$(got.Data)") == false, "no line of a lone dot inside the message")
-  data = text.Split("\r\n\r\n", got.Data)
-  encode.Unbase64(text.Replace("\r\n", "", data[2]))! == hello.Text
+  parts = text.Split("\r\n\r\n", got.Data)
+  encode.Unbase64(text.Replace("\r\n", "", parts[2]))! == hello.Text
 end
 
 defn isSentByStartTlsOnly()
@@ -222,8 +222,8 @@ defn isRefusedForGoodOrForLater()
   (** A 550 of RCPT is refused for good: its job is dead at once; a 451 is for later: its job runs again. *)
   s = smtpd("smtps")?
   t = apptest.Start(App, settings = {MailUrl: "smtps://ana:pw@localhost:$(s.Port)", MailCa: s.Ca})?
-  cepheus.Write(mail.Later({To: ["refused@example.com"], Subject: "a", Text: "a"}), t.Db)?
-  cepheus.Write(mail.Later({To: ["later@example.com"], Subject: "b", Text: "b"}), t.Db)?
+  data.Write(mail.Later({To: ["refused@example.com"], Subject: "a", Text: "a"}), t.Db)?
+  data.Write(mail.Later({To: ["later@example.com"], Subject: "b", Text: "b"}), t.Db)?
   t.RunJobs()?
   dead = t.Jobs()?
   ready = t.Jobs("ready")?
@@ -260,7 +260,7 @@ defn isSentByPostmark()
   mail.Send(u.Env, hello).Error.Code == "refused" and mail.Send(v.Env, hello).Error.Code == "later"
 end
 
-envOf(settings) = app.Start(App, app.Read(App.Fields, settings, defaults = App.Defaults)!, cepheus.Fork(cepheus.Empty, App.Kinds)!)!   (* What a start in these settings shares. *)
+envOf(settings) = app.Start(App, app.Read(App.Fields, settings, defaults = App.Defaults)!, data.Fork(data.Empty, App.Kinds)!)!   (* What a start in these settings shares. *)
 
 defn isTransportChecked()
   (** prod needs a transport that sends; a transport written wrong stops the start, its password never in the message. *)

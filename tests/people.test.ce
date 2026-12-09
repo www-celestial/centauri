@@ -1,7 +1,7 @@
 (** The administration of L3: the keys of programs of every tenant, seen and revoked by a super-admin; one session
     ended and not the others; the second factors of a user who lost his device, seen and taken away; invitations sent
     by mail, by a super-admin and by a tenant's admin, whose code is in no answer and no database. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -82,7 +82,7 @@ defn isTenantAdminInvitingByMail()
   bug.Assert(out.Status == 202 and not text.Contains("Code", out.Body), "no code in the answer: $(out.Body)")
   t.RunJobs()?
   code = t.Code("cy@example.com")
-  facts = json.Text([cepheus.Get(auth.Invite, id, t.Db) for id in 1..200])
+  facts = json.Text([data.Get(auth.Invite, id, t.Db) for id in 1..200])
   bug.Assert(not value.IsMissing(code) and not text.Contains(code, facts), "the code only in the mail")
   cy = t.SignUp({Email: "cy@example.com", Password: "correct horse cy", Name: "Cy", Invite: code})?
   cy.Tenant == a.Tenant

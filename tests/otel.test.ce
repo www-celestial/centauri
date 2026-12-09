@@ -2,7 +2,7 @@
     another service and the job it asks for as its children or links; and what an attacker or a mistake tries: a
     traceparent from the internet, the address and the account of a client, a request not sampled, wrong settings. A
     collector of the test, on a free port, takes OTLP in JSON. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -22,21 +22,21 @@ use std/text
 use std/tls
 use std/value
 
-Note = app.Kind("note", {Text: cepheus.Text()})
+Note = app.Kind("note", {Text: data.Text()})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
 GetNote = api.Get("/notes/:id", out = NoteOut, role = api.Public)
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = api.Public)
 Boom = api.Get("/boom", role = api.Public)
-Told = jobs.Kind("told", check.Record({Note: check.Int()}), (x, env) -> result.Ok(cepheus.Get(Note, x.Note, env.Db)?))
+Told = jobs.Kind("told", check.Record({Note: check.Int()}), (x, env) -> result.Ok(data.Get(Note, x.Note, env.Db)?))
 
 defn read(r)
   id = text.Number(r.Params.id)
-  n = if value.IsInt(id) cepheus.Get(Note, id, r.Db)? else missing end
+  n = if value.IsInt(id) data.Get(Note, id, r.Db)? else missing end
   if value.IsMissing(n) app.Fail(404, "No such note.") else {Id: id, Text: n.Text} end
 end
 
 defn add(r, x)
-  got = cepheus.Write(list.Concat(app.Facts(Note, cepheus.New(1), {Text: x.Text}), jobs.Later(Told, {Note: cepheus.New(1)})), r.Db, why = r.Why)?
+  got = data.Write(list.Concat(app.Facts(Note, data.New(1), {Text: x.Text}), jobs.Later(Told, {Note: data.New(1)})), r.Db, why = r.Why)?
   {Id: got.Things[1], Text: x.Text}
 end
 

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+Databases: an app runs on Cepheus, PostgreSQL, MySQL or MariaDB, or SQLite, chosen by one URL (`APP_DATABASE_URL`),
+and is set up in a browser at its first launch. Nothing breaks for an app on Cepheus: `APP_CEPHEUS_URL` and its token
+work as before, an app that calls `cepheus.*` keeps working on Cepheus, and the package `data` ships inside `src/app`,
+so the `take` of an app's `cesia.toml` needs no change. The book's chapter Databases says it all.
+
+- `data` (`src/app/data`): one data API whose calls are Cepheus's (`Kind`, `Insert`, `Get`, `Update`, `Write`, `Find`,
+  `Watch`, `Delete`, `Put`, `Read`, `Fork`, `Rule`, `Define`...), on Cepheus each call Cepheus's own, on SQL a table a
+  kind, a group of writes one transaction, a question one `SELECT` (or its rows from SQL and the rest as Cepheus does
+  it), `Watch` asked again when the groups move, `Fork` a transaction rolled back, rules asked again after each group.
+  Every module of Centauri reads and writes through it; `app.Kind` is `data.Kind`.
+- What only Cepheus had: `data.History`, from an audit table a kind (`kind__history`); files in a folder or in S3
+  (`APP_FILES_URL`, `file:DIR` or `s3://...`, signed by Signature Version 4), sealed with the key of their owner, which
+  `Erase` destroys; full-text search with `Text(search = "fr")` and `data.Match`, on PostgreSQL's `tsvector`, MySQL's
+  `FULLTEXT` and SQLite's FTS5. What a backend can't do (OWL's `Same`, SPARQL; `Match` on Cepheus's release; SQL's
+  `data.Transaction` and `data.Sql` on Cepheus) is an `Err` of `Code` `"unavailable"`. An error of SQL has the
+  `Code` of Cepheus's (`unique`, `conflict`, `invalid`...) and `Kind` `"data"`, and the same status.
+- The first launch: with `APP_SETTINGS_FILE` and no database in prod (or `APP_SETUP=on`), `app.Run` serves a setup
+  page reached with a code it prints once: the database with a test of its connection, the first administrator (a
+  module's `first`, auth's `MakeSuper`), the site's name (`APP_SITE_NAME`), its address, its language; it writes the
+  file of settings, `settings.ce` (`app.Parsed`, `app.Written`), with a new `Secret`, then starts. The environment
+  overrides the file.
+- Move: all the data to another database, empty, of any backend (`data.Move`, ids kept on SQL, links followed on
+  Cepheus, files sealed again, the history left behind), from the admin pages (Settings, Database;
+  `GET /admin/database`, `POST /admin/move`) or `app.Move` (`APP_MOVE_TO=... cesia do move`).
+- Tests: `apptest.Start(a, settings = {DatabaseUrl: "sqlite"})` (or a `postgres://`, `mysql://` URL) runs on a database
+  of the test's own; `tools/suite-on.sh` runs the whole suite on one.
+
 ## 0.5.0 (2026-12-03)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg

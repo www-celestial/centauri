@@ -1,0 +1,57 @@
+(** The first launch, end to end: the setup page refuses a request without its code, or with a wrong one; with the
+    code, it tests the database, makes the first administrator, writes the file of settings with a new Secret, and
+    gives the address back; the app's settings then read the file, and the administrator signs in on that database. *)
+use src/app
+use src/app/data
+use src/auth
+use std/encode
+use std/fiber
+use std/http
+use std/net
+use std/result
+use std/sys
+use std/test
+use std/text
+use std/value
+
+App = app.Of([auth.Module()], name = "shop")
+
+defn post(base, path, fields)
+  (** A form sent as a browser sends it. *)
+  body = text.Join("&", ["$(encode.UrlEncode(p[1]))=$(encode.UrlEncode(p[2]))" for p in fields])
+  http.Fetch("$base$path", method = "POST", body = body, headers = [{Name: "content-type", Value: "application/x-www-form-urlencoded"}])
+end
+
+defn isTheFirstLaunchSetUp()
+  folder = test.Temp()
+  path = "$folder/settings.ce"
+  s = app.Read(App.Fields, {Profile: "test", SettingsFile: path, Setup: "on"})?
+  l = net.Listen(0)?
+  base = "http://localhost:$(net.Port(l))"
+  task = fiber.Spawn(() -> app.Setup(App, s, listener = l, code = "c0ffee"))
+  bare = http.Fetch("$base/setup")?
+  wrong = http.Fetch("$base/setup?code=nope")?
+  form = http.Fetch("$base/setup?code=c0ffee")?
+  url = "sqlite:$folder/shop.db"
+  tested = post(base, "/setup/test", [["code", "c0ffee"], ["database", url]])?
+  bad = post(base, "/setup/test", [["code", "c0ffee"], ["database", "sqlite:$folder/no/such/folder/x.db"]])?
+  stolen = post(base, "/setup", [["code", "guess"], ["database", url], ["email", "eve@example.org"], ["password", "a long password 1"], ["name", "Shop"], ["origin", "http://shop.test"], ["lang", "fr"]])?
+  saved = post(base, "/setup", [["code", "c0ffee"], ["database", url], ["files", "file:$folder/files"], ["email", "ana@example.org"], ["password", "correct horse 12"], ["name", "Ana's $$5 shop"], ["origin", "http://shop.test"], ["lang", "fr"]])?
+  written = fiber.Wait(task, timeout = 10)??
+  settings = app.Parsed(sys.Read(path)?)?
+  db = data.Open(settings.DatabaseUrl, App.Kinds)?
+  admins = data.Find(1, u -> {Where: [[u, auth.User.Email, "ana@example.org"], [u, auth.User.Super, true]], Give: {Id: u}}, db)?
+  data.Close(db)
+  loaded = app.Read(App.Fields, settings)?
+  refused = bare.Status == 403 and wrong.Status == 403 and stolen.Status == 403
+  shown = form.Status == 200 and text.Contains("Test the connection", form.Body) and text.Contains("Connected: sqlite.", tested.Body) and text.Contains("doesn&#39;t answer", bad.Body)
+  kept = saved.Status == 200 and written == path and settings.SiteName == "Ana's $$5 shop" and settings.Langs == "fr" and settings.FilesUrl == "file:$folder/files"
+  made = text.ByteLength(settings.Secret) == 64 and value.Len(admins) == 1 and loaded.DatabaseUrl == url and loaded.Origin == "http://shop.test"
+  refused and shown and kept and made
+end
+
+defn isTheFileOfSettingsReadAndWritten()
+  values = {DatabaseUrl: "postgres://ana:p\"w$$d\\x@db/shop", Port: 9000, Https: true}
+  back = app.Parsed(app.Written(values))?
+  back.DatabaseUrl == values.DatabaseUrl and back.Port == "9000" and back.Https == "true" and result.IsErr(app.Parsed("Port 9000"))
+end

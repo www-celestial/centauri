@@ -2,7 +2,7 @@
     ignored; regressed), the proof of a fix; and what an attacker or a mistake tries: a flood of one error, more groups
     than the app keeps, personal data in messages and stacks, markup, a page that makes errors up, the issues of the
     platform asked by a tenant. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/admin
 use src/api
 use src/app
@@ -22,7 +22,7 @@ use std/sys
 use std/text
 use std/value
 
-Note = app.Kind("note", {Text: cepheus.Text()})
+Note = app.Kind("note", {Text: data.Text()})
 Boom = api.Get("/boom/:n", out = check.Record({Id: check.Id()}), role = api.Public)
 Crash = api.Get("/crash", out = check.Record({Id: check.Id()}), role = api.Public)
 Paid = api.Post("/pay", out = check.Record({Id: check.Id()}), role = api.Signed)

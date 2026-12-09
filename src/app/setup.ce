@@ -55,7 +55,7 @@ end
 defn codeOf(r)
   (** The code a request gives: in its form, its query, or the cookie the page set. *)
   form = if r.Method == "POST" http.Form(r) else {} end
-  q = encode.ParseQuery(r.Query)
+  q = if value.IsText(r.Query) encode.ParseQuery(r.Query) else r.Query end
   cookie = list.FindFirst(h -> text.Lower(h.Name) == "cookie", r.Headers)
   fromCookie = missing
   if not value.IsMissing(cookie)
@@ -72,9 +72,9 @@ end
 defn allowed(r, secret, tries, keys)
   (** Does a request give the code? After 20 wrong codes, none is taken: the process prints a new one at its next
       start. *)
-  wrong = fiber.Receive(tries)!
   given = codeOf(r)
-  good = wrong < 20 and value.IsText(given) and crypto.IsSame(given, secret, keys)
+  wrong = fiber.Receive(tries)!
+  good = wrong < 20 and value.IsText(given) and text.ByteLength(given) == text.ByteLength(secret) and crypto.IsSame(given, secret, keys)
   fiber.Send(if good or not value.IsText(given) wrong else wrong + 1 end, tries)
   good
 end
@@ -213,6 +213,6 @@ defn setupSave(r, a, s, secret, path, done, tries, keys)
   end
   sys.Write("$path.part", Written(kept), private = true)?
   sys.Rename("$path.part", path)?
-  fiber.Send(result.Ok(path), done)
+  fiber.Send(path, done)
   html("Done", "<p class=\"ok\">The settings are written in <code>$(http.Escape(path))</code>, and the app starts on them: <a href=\"$(http.Escape(v.Origin))/\">open it</a>, and sign in as $(http.Escape(v.Email)).</p>")
 end

@@ -224,7 +224,31 @@ end
 defn Find(n, question, db, timeout = missing)
   (** The answers of a question of n variables, {Where, Give} and optionally Sort, Limit, After, Each: an Ok of a list
       of maps, as cepheus.Find gives them. On SQL the question is compiled to one SELECT. *)
-  if isSql(db) sqlFind(n, question, db, timeout) else cepheus.Find(n, question, db, timeout = timeout) end
+  if isSql(db)
+    return sqlFind(n, question, db, timeout)
+  end
+  if matches(askSql(n, question))
+    return unavailable("Match is the full-text search of SQL: Cepheus's own (BM25) is not in its release yet; on Cepheus, use Prefix")
+  end
+  cepheus.Find(n, question, db, timeout = timeout)
+end
+
+defn matches(x)
+  (** Does a question hold a Match, anywhere in its Where? *)
+  if value.IsArray(x)
+    return list.Any([matches(y) for y in x])
+  end
+  if not value.IsDict(x)
+    return false
+  end
+  if dict.Has("Match", x) and dict.Has("Query", x)
+    return true
+  end
+  w = dict.Get("Where", x)
+  if value.IsArray(w)
+    return matches(w)
+  end
+  list.Any([matches(v) for v in dict.Values(x) if value.IsArray(v) or value.IsDict(v)])
 end
 
 defn Watch(n, question, db, size = 64, until = missing, timeout = missing)

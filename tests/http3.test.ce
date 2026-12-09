@@ -2,7 +2,7 @@
     says so (Alt-Svc), and a client that heard it asks over HTTP/3 from then on, with the same answers and the same
     session; APP_WEBTRANSPORT=on lets the live screens take WebTransport sessions on the same path. HTTP/3 without TLS,
     or WebTransport without HTTP/3 on the page's own port, stops the start with the setting named. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -22,9 +22,9 @@ use std/text
 use std/tls
 use std/value
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 Mine = api.Live("notes.mine", role = "member")
-mine(s, args) = cepheus.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
+mine(s, args) = data.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}}, s.Db, until = s.Ended)
 App = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Live(Mine, mine)])], name = "notes")
 
 defn served(given)
@@ -34,7 +34,7 @@ defn served(given)
   port = net.Port(l)
   base = {Profile: "test", Origin: "https://localhost:$port", Pow: "off", SessionCache: 0, Port: port, Cert: certs.Cert, Key: certs.Key}
   s = app.Read(App.Fields, dict.Merge(base, given), defaults = App.Defaults)!
-  env = app.Start(App, s, cepheus.Fork(cepheus.Empty, App.Kinds)!)!
+  env = app.Start(App, s, data.Fork(data.Empty, App.Kinds)!)!
   fiber.Spawn(() -> app.Listen(env, listener = l))
   sys.Sleep(0.05)
   {Port: port, Ca: certs.Ca}

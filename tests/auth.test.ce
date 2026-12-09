@@ -2,7 +2,7 @@
     session, keeping a stolen one after sign-out, filling forms by bots, making tenants by the thousand, raising his own
     roles, reading another tenant; and the settings that make an app open, by invitation, single- or multi-tenant. Each
     test is an app in memory (apptest). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -17,17 +17,17 @@ use std/result
 use std/text
 use std/value
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
 Notes = api.Get("/notes", out = api.Page(NoteOut, 50), role = "member")
 
 defn add(r, x)
-  made = cepheus.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  made = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   app.Own(Note, made, r)
 end
 
-listed(r) = cepheus.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
+listed(r) = data.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
 
 App = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Serve(Notes, listed)])], name = "notes")
 
@@ -176,9 +176,9 @@ defn isNoSecretKept()
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
   secret = text.Split(".", text.Split("=", a.Cookie)[2])[2]
-  u = cepheus.Get(auth.User, a.User, t.Db)?
-  s = cepheus.Find(1, x -> {Where: [[x, auth.Session.User, a.User]], Give: {S: x}}, t.Db)?
-  kept = cepheus.Get(auth.Session, s[1].S, t.Db)?
+  u = data.Get(auth.User, a.User, t.Db)?
+  s = data.Find(1, x -> {Where: [[x, auth.Session.User, a.User]], Give: {S: x}}, t.Db)?
+  kept = data.Get(auth.Session, s[1].S, t.Db)?
   boss = t.Super()?
   logs = json.Text(boss.Call(api.AdminLogs)?)
   bug.Assert(text.StartsWith("$$argon2id$$", u.Hash) and not text.Contains("correct horse", json.Text(u)), "the password, hashed")
@@ -290,7 +290,7 @@ defn isChangeOutsideSeenWithinSessionCache()
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
   a.Call(api.Me)?
-  cepheus.Update(auth.User, a.User, {Disabled: true}, t.Db, why = "a test")?
+  data.Update(auth.User, a.User, {Disabled: true}, t.Db, why = "a test")?
   bug.Assert(result.IsOk(a.Call(api.Me)), "kept for SessionCache seconds (2 by default)")
   t.Advance(1.9)
   bug.Assert(result.IsOk(a.Call(api.Me)), "still kept at 1.9 s")
@@ -299,7 +299,7 @@ defn isChangeOutsideSeenWithinSessionCache()
   u = apptest.Start(App, settings = {SessionCache: "0"})?
   c = u.SignUp(ana)?
   c.Call(api.Me)?
-  cepheus.Update(auth.User, c.User, {Disabled: true}, u.Db, why = "a test")?
+  data.Update(auth.User, c.User, {Disabled: true}, u.Db, why = "a test")?
   c.Call(api.Me).Error.Status == 401
 end
 

@@ -4,7 +4,7 @@
     that never ends) dead or stopped without holding the others. Schedules of cron on the clocks of real zones, summer
     time included, one run a slot whatever the processes. Each test is an app in memory (apptest), but the one of the
     workers, which runs them as a server does. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -20,13 +20,13 @@ use std/sys
 use std/text
 use std/value
 
-Note = app.Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text(unique = true), Runs: cepheus.Int()})
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text(unique = true), Runs: data.Int()})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100), Job: check.Text(1, 20, optional = true, default = "count")}), out = NoteOut, role = "member")
 
 defn counted(job, env)
   (** Counts a run on the note of the job. *)
-  cepheus.Write([cepheus.Incr(job.Note, Note.Runs)], env.Db, why = env.Why)?
+  data.Write([data.Incr(job.Note, Note.Runs)], env.Db, why = env.Why)?
   result.Ok(missing)
 end
 
@@ -46,8 +46,8 @@ Kinds = {count: Count, flaky: Flaky, broken: Broken, boom: Boom, stopped: Stoppe
 
 defn add(r, x)
   (** POST /notes: the note and its job, in one group. *)
-  ops = list.Concat(app.Facts(Note, cepheus.New(1), {Tenant: r.User.Tenant, Text: x.Text, Runs: 0}), jobs.Later(Kinds[x.Job], {Note: cepheus.New(1)}))
-  made = cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)
+  ops = list.Concat(app.Facts(Note, data.New(1), {Tenant: r.User.Tenant, Text: x.Text, Runs: 0}), jobs.Later(Kinds[x.Job], {Note: data.New(1)}))
+  made = data.Write(ops, r.Db, by = r.User.Id, why = r.Why)
   if result.IsErr(made) and made.Error.Code == "unique"
     return app.Fail(409, "This note exists.")
   end
@@ -58,12 +58,12 @@ Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add)], j
 App = app.Of([auth.Module(), jobs.Module(), Notes], name = "notes")
 ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
 
-runs(t, id) = cepheus.Get(Note, id, t.Db)!.Runs   (* How many times the jobs of a note ran. *)
+runs(t, id) = data.Get(Note, id, t.Db)!.Runs   (* How many times the jobs of a note ran. *)
 
 defn jobOf(t, note)
   (** The job of a note: its link to the note, new in the group that wrote both, is the note's id. *)
-  rows = cepheus.Find(1, j -> {Where: [[j, jobs.Job.Ref1, note]], Give: {Id: j}}, t.Db)!
-  if value.Len(rows) == 0 missing else cepheus.Get(jobs.Job, rows[1].Id, t.Db)! then dict.Put("Id", rows[1].Id) end
+  rows = data.Find(1, j -> {Where: [[j, jobs.Job.Ref1, note]], Give: {Id: j}}, t.Db)!
+  if value.Len(rows) == 0 missing else data.Get(jobs.Job, rows[1].Id, t.Db)! then dict.Put("Id", rows[1].Id) end
 end
 
 defn isWrittenWithItsWriteOnly()
@@ -72,7 +72,7 @@ defn isWrittenWithItsWriteOnly()
   n = a.Call(AddNote, {Text: "milk"})?
   again = a.Call(AddNote, {Text: "milk"})
   bug.Assert(result.IsErr(again) and again.Error.Status == 409, "the second note is refused: $again")
-  bug.Assert(value.Len(cepheus.Find(1, j -> {Where: [[j, jobs.Job.State, "ready"]], Give: {J: j}}, t.Db)!) == 1, "one job, that of the note written")
+  bug.Assert(value.Len(data.Find(1, j -> {Where: [[j, jobs.Job.State, "ready"]], Give: {J: j}}, t.Db)!) == 1, "one job, that of the note written")
   bug.Assert(t.RunJobs()! == 1, "the job ran")
   bug.Assert(t.RunJobs()! == 0, "and only once")
   runs(t, n.Id) == 1 and jobOf(t, n.Id).State == "done"
@@ -129,8 +129,8 @@ defn isTakenBackFromADeadProcess()
   n = a.Call(AddNote, {Text: "orphan"})?
   id = jobOf(t, n.Id).Id
   now = t.Env.Now()
-  cepheus.Write([cepheus.Expect(id, jobs.Job.State, "ready"), cepheus.Add(id, jobs.Job.State, "running"), cepheus.Add(id, jobs.Job.Lease, now + 60),
-    cepheus.Incr(id, jobs.Job.Tries)], t.Db)?
+  data.Write([data.Expect(id, jobs.Job.State, "ready"), data.Add(id, jobs.Job.State, "running"), data.Add(id, jobs.Job.Lease, now + 60),
+    data.Incr(id, jobs.Job.Tries)], t.Db)?
   kinds = dict.Dict([{Key: k.Name, Value: k} for k in App.Jobs])
   bug.Assert(jobs.TakeBack(kinds, t.Env)! == 0, "not while its lease holds")
   t.Advance(61)
@@ -145,13 +145,13 @@ defn isPoisonDeadOrStopped()
       a run past its most is stopped; and none of them holds the next job back. *)
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
-  stranger = cepheus.Write(app.Facts(jobs.Job, cepheus.New(1), {Kind: "nobody", Args: "{}", State: "ready", RunAt: 0, Tries: 0}), t.Db)!.Things[1]
-  twisted = cepheus.Write(app.Facts(jobs.Job, cepheus.New(1), {Kind: "count", Args: "{\"Note\": \"'; drop\"}", State: "ready", RunAt: 0, Tries: 0}), t.Db)!.Things[1]
+  stranger = data.Write(app.Facts(jobs.Job, data.New(1), {Kind: "nobody", Args: "{}", State: "ready", RunAt: 0, Tries: 0}), t.Db)!.Things[1]
+  twisted = data.Write(app.Facts(jobs.Job, data.New(1), {Kind: "count", Args: "{\"Note\": \"'; drop\"}", State: "ready", RunAt: 0, Tries: 0}), t.Db)!.Things[1]
   boom = a.Call(AddNote, {Text: "boom", Job: "boom"})?
   stop = a.Call(AddNote, {Text: "stop", Job: "stopped"})?
   fine = a.Call(AddNote, {Text: "fine"})?
   t.RunJobs()?
-  get(id) = cepheus.Get(jobs.Job, id, t.Db)!
+  get(id) = data.Get(jobs.Job, id, t.Db)!
   bug.Assert(get(stranger).State == "dead" and text.Contains("no job of the kind nobody", get(stranger).Error), "unknown: $(get(stranger))")
   bug.Assert(get(twisted).State == "dead" and text.Contains("don't fit", get(twisted).Error), "twisted: $(get(twisted))")
   bug.Assert(jobOf(t, boom.Id).State == "ready" and text.Contains("boom", jobOf(t, boom.Id).Error), "a panic fails: $(jobOf(t, boom.Id))")
@@ -170,19 +170,19 @@ end
 defn isRunByWorkersAsTheyComeDue()
   (** The workers of a process, as app.Run starts them: a job written is run within moments, without polling. *)
   a = app.Of([auth.Module(), jobs.Module(), Notes], name = "notes")
-  db = cepheus.Fork(cepheus.Empty, a.Kinds)?
+  db = data.Fork(data.Empty, a.Kinds)?
   s = app.Read(a.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off"}, defaults = a.Defaults)?
   env = app.Start(a, s, db)?
   until = fiber.Channel()
   fiber.Spawn(() -> jobs.Work(env, [], until = until))
-  note = cepheus.Write(list.Concat(app.Facts(Note, cepheus.New(1), {Text: "live", Runs: 0}), jobs.Later(Count, {Note: cepheus.New(1)})), db)?.Things[1]
+  note = data.Write(list.Concat(app.Facts(Note, data.New(1), {Text: "live", Runs: 0}), jobs.Later(Count, {Note: data.New(1)})), db)?.Things[1]
   waited = 0
-  while cepheus.Get(Note, note, db)!.Runs == 0 and waited < 500
+  while data.Get(Note, note, db)!.Runs == 0 and waited < 500
     sys.Sleep(0.01)
     waited += 1
   end
   fiber.Close(until)
-  cepheus.Get(Note, note, db)!.Runs == 1 and waited < 200
+  data.Get(Note, note, db)!.Runs == 1 and waited < 200
 end
 
 (* Schedules and zones *)
@@ -236,10 +236,10 @@ defn isWeekdayOrDay()
   first.At == 1794528000 + 12 * 3600 and second.At == 1794528000 + 7 * 86400 + 12 * 3600
 end
 
-Report = jobs.Every("report", "0 6 * * *", (job, env) -> cepheus.Write([cepheus.Add(cepheus.New(1), Note.Text, job.Slot)], env.Db, why = env.Why), zone = "Europe/Paris")
+Report = jobs.Every("report", "0 6 * * *", (job, env) -> data.Write([data.Add(data.New(1), Note.Text, job.Slot)], env.Db, why = env.Why), zone = "Europe/Paris")
 Daily = app.Of([auth.Module(), jobs.Module(every = [Report]), Notes], name = "notes")
 
-slotsOf(db) = [row.X for row in cepheus.Find(2, (n, x) -> {Where: [[n, Note.Text, x]], Give: {X: x}, Sort: [x]}, db)!]   (* The slots that ran. *)
+slotsOf(db) = [row.X for row in data.Find(2, (n, x) -> {Where: [[n, Note.Text, x]], Give: {X: x}, Sort: [x]}, db)!]   (* The slots that ran. *)
 
 defn isOneRunASlotWhateverTheProcesses()
   (** Two processes (two ticks) write the job of a slot: one gets it. A slot missed by more than late seconds is left. *)

@@ -2,7 +2,7 @@
     list; and what an attacker or a mistake tries: a flood of batches, a body too large, a view of another session,
     secrets and addresses of mail in what a page says, markup in its texts, routes and names made up, the address and
     the account of a visitor kept without his yes, data past their days, a database of countries. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -22,9 +22,9 @@ use std/sys
 use std/text
 use std/value
 
-Note = app.Kind("note", {Text: cepheus.Text()})
+Note = app.Kind("note", {Text: data.Text()})
 AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id()}), role = api.Public)
-Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, (r, x) -> {Id: cepheus.Insert(Note, {Text: x.Text}, r.Db)?})])
+Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, (r, x) -> {Id: data.Insert(Note, {Text: x.Text}, r.Db)?})])
 App = app.Of([auth.Module(), Notes], name = "notes")
 
 defn batch(view = "a1b2c3d4e5f60718", session = "0011223344556677", items = missing, consent = false, last = false)
@@ -50,11 +50,11 @@ end
 
 defn views(t)
   (** The things of client_view, their fields and Detail side by side. *)
-  [app.Flat(cepheus.Get(app.ClientView, i.Id, t.Db)!) for i in cepheus.Find(2, (v, w) -> {Where: [[v, app.ClientView.View, w]], Give: {Id: v}}, t.Db)!]
+  [app.Flat(data.Get(app.ClientView, i.Id, t.Db)!) for i in data.Find(2, (v, w) -> {Where: [[v, app.ClientView.View, w]], Give: {Id: v}}, t.Db)!]
 end
 
-actionsOf(t) = [app.Flat(cepheus.Get(app.ClientAction, i.Id, t.Db)!) for i in cepheus.Find(2, (e, w) -> {Where: [[e, app.ClientAction.View, w]], Give: {Id: e}}, t.Db)!]
-errorsOf(t) = [app.Flat(cepheus.Get(app.ClientError, i.Id, t.Db)!) for i in cepheus.Find(2, (e, w) -> {Where: [[e, app.ClientError.View, w]], Give: {Id: e}}, t.Db)!]
+actionsOf(t) = [app.Flat(data.Get(app.ClientAction, i.Id, t.Db)!) for i in data.Find(2, (e, w) -> {Where: [[e, app.ClientAction.View, w]], Give: {Id: e}}, t.Db)!]
+errorsOf(t) = [app.Flat(data.Get(app.ClientError, i.Id, t.Db)!) for i in data.Find(2, (e, w) -> {Where: [[e, app.ClientError.View, w]], Give: {Id: e}}, t.Db)!]
 
 defn isBatchKeptAsAView()
   (** A batch is a view: its route, its speed, its device, its actions by their names, its errors apart; all of it the
@@ -204,8 +204,8 @@ defn place(country, city)
 end
 
 defn mmdb(path)
-  data = [place("FR", "Paris"), place("DE", "Berlin")]
-  offsets = [0, value.Len(data[1])]
+  places = [place("FR", "Paris"), place("DE", "Berlin")]
+  offsets = [0, value.Len(places[1])]
   nets = [{Bits: [203, 0, 113], Data: 1}, {Bits: [198, 51, 100], Data: 2}]
   left = [-1]
   right = [-1]
@@ -235,7 +235,7 @@ defn mmdb(path)
   tree = list.Flatten([list.Concat(three(rec(left[k])), three(rec(right[k]))) for k in 1..count])
   meta = list.Concat([227], list.Concat(list.Concat(str("node_count"), [196, 0, 0, math.Div(count, 256), math.Mod(count, 256)]),
     list.Concat(list.Concat(str("record_size"), [162, 0, 24]), list.Concat(str("ip_version"), [162, 0, 4]))))
-  bytes = list.Concat(list.Concat(list.Concat(tree, list.Fill(0, 16)), list.Flatten(data)), list.Concat([171, 205, 239], list.Concat(text.Bytes("MaxMind.com"), meta)))
+  bytes = list.Concat(list.Concat(list.Concat(tree, list.Fill(0, 16)), list.Flatten(places)), list.Concat([171, 205, 239], list.Concat(text.Bytes("MaxMind.com"), meta)))
   sys.Write(path, text.FromBytes(bytes))
 end
 

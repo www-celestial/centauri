@@ -3,7 +3,7 @@
     http; a webhook forged, changed, replayed, too old or of the future. And the Idempotency-Key header: a request sent
     twice runs once. Servers of https on this machine play the other services, with a certificate of an authority
     made for the tests (.cesia/tls, by openssl). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -148,12 +148,12 @@ end
 
 Paid = api.Post("/invoices/:id/pay", out = check.Record({Id: check.Id()}), role = "member")
 Hooked = api.Post("/hooks/endpoints", body = check.Record({Url: check.Text(1, 2000)}), out = check.Record({Id: check.Id(), Secret: check.Text()}), role = "member")
-Thing = app.Kind("thing", {Tenant: cepheus.Link(), Status: cepheus.Text()})
+Thing = app.Kind("thing", {Tenant: data.Link(), Status: data.Text()})
 
 defn pay(r)
   (** The write and its message, in one group. *)
-  ops = list.Concat(app.Facts(Thing, cepheus.New(1), {Tenant: r.User.Tenant, Status: "paid"}), hooks.Later("invoice.paid", {Invoice: r.Params.id, Total: 120.5}, r)?)
-  {Id: cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)?.Things[1]}
+  ops = list.Concat(app.Facts(Thing, data.New(1), {Tenant: r.User.Tenant, Status: "paid"}), hooks.Later("invoice.paid", {Invoice: r.Params.id, Total: 120.5}, r)?)
+  {Id: data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?.Things[1]}
 end
 
 Sender = app.Of([auth.Module(), hooks.Module(), app.Module("things", kinds = [Thing], serve = [app.Serve(Paid, pay), app.Serve(Hooked, (r, x) -> hooks.Add(x.Url, [], r))])], name = "sender")
@@ -164,7 +164,7 @@ defn isSentSignedAndTriedAgain()
   a = t.SignUp(ana)?
   e = a.Call(Hooked, {Url: "https://localhost:$(s.Port)/in"})?
   bug.Assert(text.StartsWith("whsec_", e.Secret), "a secret given once")
-  kept = cepheus.Get(hooks.Endpoint, e.Id, t.Db)?
+  kept = data.Get(hooks.Endpoint, e.Id, t.Db)?
   bug.Assert(not text.Contains(e.Secret, kept.Secret), "kept sealed")
   a.Call(Paid, {id: 7})?
   t.RunJobs()?
@@ -200,12 +200,12 @@ defn isGoneTurnedOff()
   e = a.Call(Hooked, {Url: "https://localhost:$(s.Port)/in"})?
   a.Call(Paid, {id: 7})?
   t.RunJobs()?
-  cepheus.Get(hooks.Endpoint, e.Id, t.Db)?.Active == false
+  data.Get(hooks.Endpoint, e.Id, t.Db)?.Active == false
 end
 
 secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
 Answer = api.Post("/partner/hooks", out = check.Record({Done: check.Bool()}), role = api.Public)
-Note = app.Kind("acknowledged", {Key: cepheus.Text(), At: cepheus.Date()})
+Note = app.Kind("acknowledged", {Key: data.Text(), At: data.Date()})
 
 defn received(r)
   (** A message of the partner: checked, done once, in one group with its id. *)
@@ -213,7 +213,7 @@ defn received(r)
   if m.Again
     return {Done: true}
   end
-  made = cepheus.Write(list.Concat(app.Facts(Note, cepheus.New(1), {Key: m.Id, At: r.Now}), m.Seen), r.Db, why = r.Why)
+  made = data.Write(list.Concat(app.Facts(Note, data.New(1), {Key: m.Id, At: r.Now}), m.Seen), r.Db, why = r.Why)
   if result.IsErr(made) and made.Error.Code == "unique"
     return {Done: true}
   end
@@ -236,7 +236,7 @@ defn isReceivedOnceAndForgeriesRefused()
   body = "{\"type\":\"invoice.acknowledged\",\"data\":{\"Invoice\":7}}"
   bug.Assert(sent(t, body) == 200, "a message signed, in its time")
   bug.Assert(sent(t, body) == 200, "replayed: answered, not done again")
-  notes = cepheus.Find(2, (n, k) -> {Where: [[n, Note.Key, k]], Give: {K: k}}, t.Db)?
+  notes = data.Find(2, (n, k) -> {Where: [[n, Note.Key, k]], Give: {K: k}}, t.Db)?
   bug.Assert(value.Len(notes) == 1, "done once: $notes")
   forged = sent(t, body, id = "msg_2", sig = "v1,$(text.Repeat(43, "A"))=")
   changed = t.Raw("POST", "/partner/hooks", body = "{\"type\":\"invoice.acknowledged\",\"data\":{\"Invoice\":8}}", headers = [{Name: "webhook-id", Value: "msg_3"},
@@ -249,8 +249,8 @@ defn isReceivedOnceAndForgeriesRefused()
 end
 
 Count = api.Post("/count", body = check.Record({N: check.Int(1, 10)}), out = check.Record({Id: check.Id(), N: check.Int()}), role = "member")
-Counted = app.Kind("counted", {Tenant: cepheus.Link(), N: cepheus.Int()})
-Counting = app.Of([auth.Module(), app.Module("count", kinds = [Counted], serve = [app.Serve(Count, (r, x) -> {Id: cepheus.Insert(Counted, {Tenant: r.User.Tenant, N: x.N}, r.Db)?, N: x.N})])], name = "count")
+Counted = app.Kind("counted", {Tenant: data.Link(), N: data.Int()})
+Counting = app.Of([auth.Module(), app.Module("count", kinds = [Counted], serve = [app.Serve(Count, (r, x) -> {Id: data.Insert(Counted, {Tenant: r.User.Tenant, N: x.N}, r.Db)?, N: x.N})])], name = "count")
 
 defn keyed(c, key, n)
   (** A POST /count with an Idempotency-Key. *)
@@ -267,7 +267,7 @@ defn isIdempotencyKeyRunOnce()
   bug.Assert(other.Status == 422, "the key of another request: $(other.Status)")
   b = t.SignUp({Email: "bo@example.com", Password: "another long secret", Name: "Bo"})?
   bug.Assert(keyed(b, "pay-7", 1).Status == 201, "a key is its caller's")
-  rows = cepheus.Find(2, (x, n) -> {Where: [[x, Counted.N, n]], Give: {N: n}}, t.Db)?
+  rows = data.Find(2, (x, n) -> {Where: [[x, Counted.N, n]], Give: {N: n}}, t.Db)?
   bug.Assert(value.Len(rows) == 2, "ran once for ana, once for bo: $rows")
   t.Advance(86401)
   app.ForgetKeys(t.Env)?

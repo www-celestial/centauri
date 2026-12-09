@@ -3,7 +3,7 @@
     file larger than allowed, names that climb out of a folder or add a header, a range past the end or that wraps,
     another tenant's file, many uploads at once, a body cut short. In memory (apptest), and over the network where a
     body comes in pieces. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/apptest
@@ -48,7 +48,7 @@ defn isStoredByPartsAndReadByRanges()
   a = t.SignUp(ana)?
   body = "%PDF-$(text.Repeat(20000, "0123456789"))"
   got = up(a, body)?
-  f = cepheus.Get(Scans, got.Id, t.Db)?
+  f = data.Get(Scans, got.Id, t.Db)?
   bug.Assert(got.Size == text.ByteLength(body) and value.Len(text.Split(" ", f.Parts)) == 4 and f.Owner == a.Tenant, "4 parts, sealed for the tenant: $f")
   out = a.Raw("GET", "/scans/$(got.Id)")
   whole = apptest.Drained(out)
@@ -119,7 +119,7 @@ end
 defn isStreamedOverTheNetwork()
   (** A server as app.Run serves it: a body of 2.5 MB, past MaxBody, comes in pieces into parts of 1 MiB; one cut
       short leaves no file and no part. *)
-  db = cepheus.Fork(cepheus.Empty, App.Kinds)?
+  db = data.Fork(data.Empty, App.Kinds)?
   s = app.Read(App.Fields, {Profile: "test", Origin: "http://localhost", Pow: "off"}, defaults = App.Defaults)?
   env = app.Start(App, s, db)?
   l = net.Listen(0)?
@@ -133,17 +133,17 @@ defn isStreamedOverTheNetwork()
     {Name: "sec-fetch-site", Value: "same-origin"}])?
   bug.Assert(got.Status == 201, "stored: $(got.Status) $(got.Body)")
   id = json.Parse(got.Body)!.Id
-  f = cepheus.Get(Scans, id, db)?
+  f = data.Get(Scans, id, db)?
   bug.Assert(f.Size == 2500000 and value.Len(text.Split(" ", f.Parts)) == 3, "3 parts: $f")
   back = http.Fetch("http://localhost:$port/scans/$id", headers = [hostH, {Name: "cookie", Value: cookie}, {Name: "range", Value: "bytes=1048570-1048580"}])?
   bug.Assert(back.Status == 206 and back.Body == text.ByteSlice(1048571, 1048581, body), "a range over the network: $(back.Status)")
-  before = value.Len(cepheus.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
+  before = value.Len(data.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
   c = net.Connect("127.0.0.1", port)?
   net.Write(c, "POST /scans?name=cut.pdf HTTP/1.1\r\nHost: localhost:$port\r\nCookie: $cookie\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/pdf\r\nContent-Length: 2500000\r\n\r\n")?
   net.Write(c, text.ByteSlice(1, 1500000, body))?
   sys.Sleep(3)
   net.Close(c)
-  rows = cepheus.Find(2, (f, n) -> {Where: [[f, Scans.Name, n]], Give: {N: n}}, db)?
-  after = value.Len(cepheus.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
+  rows = data.Find(2, (f, n) -> {Where: [[f, Scans.Name, n]], Give: {N: n}}, db)?
+  after = value.Len(data.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
   value.Len([x for x in rows if x.N == "cut.pdf"]) == 0 and after == before
 end
