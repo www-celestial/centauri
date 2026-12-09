@@ -1,5 +1,5 @@
 (* What the database keeps of the profiles. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/images
 
@@ -7,4 +7,4 @@ use deps/www-celestial/centauri/src/images
 Photos = images.Kind("profile_photo")
 
 (** The profile of a member, one each (Key is the member's id): its tenant, its member, its photo. *)
-Profile = app.Kind("profile", {Tenant: cepheus.Link(), User: cepheus.Link(), Key: cepheus.Text(unique = true), Photo: cepheus.Link()})
+Profile = app.Kind("profile", {Tenant: data.Link(), User: data.Link(), Key: data.Text(unique = true), Photo: data.Link()})

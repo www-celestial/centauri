@@ -1,0 +1,218 @@
+(* The setup page: the first launch of an app, in a browser, as Gitea's install page (MIT) gives it. The database, with a
+   test of its connection, the first administrator, the name of the site, its public address and its language; once
+   sent, the file of settings (SettingsFile) holds them, with a new Secret, and the app starts on them. The page is
+   reached only with a code that the process prints in its terminal, once, as Jupyter's token (BSD) is: whoever reaches
+   the port first can't take the site. A container or a script writes the same file, or the same variables, instead. *)
+use src/app/data
+use std/crypto
+use std/dict
+use std/encode
+use std/fiber
+use std/http
+use std/io
+use std/list
+use std/log
+use std/net
+use std/result
+use std/sys
+use std/text
+use std/value
+
+defn Setup(a, s, listener = missing, code = missing)
+  (** Serves the setup page on the app's Port and Host (or a listener already open) until it wrote the file of
+      settings: an Ok of its path. code, a test's; else a random one, printed with the address of the page. *)
+  path = dict.GetOr("SettingsFile", "settings.ce", s)
+  keys = crypto.Open()?
+  secret = if value.IsText(code) code else encode.Hex(crypto.Random(16, keys)) end
+  done = fiber.Channel(size = 1)
+  tries = fiber.Channel(size = 1)
+  fiber.Send(0, tries)
+  page = SetupApp(a, s, secret, path, done, tries, keys)
+  l = if value.IsMissing(listener) net.Listen(s.Port, s.Host)? else listener end
+  fiber.Spawn(() -> http.Serve(page, listener = l))
+  where = "http://$(if s.Host == "0.0.0.0" or s.Host == "::" "localhost" else s.Host end):$(net.Port(l))/setup?code=$secret"
+  if value.IsMissing(code)
+    io.Print("centauri: the first launch. Open the setup page, which writes $path:\n\n    $where\n")
+  end
+  log.Info("setup", {File: path})
+  written = fiber.Receive(done)?
+  sys.Sleep(0.5)   (* the last page reaches its browser *)
+  net.Close(l)
+  result.Ok(written)
+end
+
+defn SetupApp(a, s, secret, path, done, tries, keys)
+  (** The routes of the setup page: GET /setup, POST /setup/test (the database's connection) and POST /setup (all
+      of it); any other path leads to the page. *)
+  http.App()
+    then http.Get("/setup", r -> setupPage(r, a, s, secret, tries, keys))
+    then http.Post("/setup/test", r -> setupTest(r, a, s, secret, tries, keys))
+    then http.Post("/setup", r -> setupSave(r, a, s, secret, path, done, tries, keys))
+    then http.Get("/", r -> http.Redirect("/setup"))
+    then http.Get("/*", r -> http.Redirect("/setup"))
+end
+
+defn codeOf(r)
+  (** The code a request gives: in its form, its query, or the cookie the page set. *)
+  form = if r.Method == "POST" http.Form(r) else {} end
+  q = encode.ParseQuery(r.Query)
+  cookie = list.FindFirst(h -> text.Lower(h.Name) == "cookie", r.Headers)
+  fromCookie = missing
+  if not value.IsMissing(cookie)
+    for part in text.Split(";", cookie.Value)
+      kv = text.Split("=", text.Trim(part))
+      if value.Len(kv) == 2 and kv[1] == "centauri_setup"
+        fromCookie = kv[2]
+      end
+    end
+  end
+  dict.GetOr("code", dict.GetOr("code", fromCookie, q), form)
+end
+
+defn allowed(r, secret, tries, keys)
+  (** Does a request give the code? After 20 wrong codes, none is taken: the process prints a new one at its next
+      start. *)
+  wrong = fiber.Receive(tries)!
+  given = codeOf(r)
+  good = wrong < 20 and value.IsText(given) and crypto.IsSame(given, secret, keys)
+  fiber.Send(if good or not value.IsText(given) wrong else wrong + 1 end, tries)
+  good
+end
+
+defn refused()
+  (** The page without the code: where to find it. *)
+  html("The setup page", "<p>This page sets the app up: its database and its first administrator. It needs the code
+that the app printed in its terminal as it started, after <code>?code=</code> in the address it printed.</p>
+<form method='get' action='/setup'><label>Code <input name='code' autocomplete='off' required></label> <button>Open</button></form>", status = 403)
+end
+
+defn html(title, body, status = 200)
+  (** A page of the setup, plain HTML, no script. *)
+  page = "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>$(http.Escape(title))</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#1a1a1a}
+label{display:block;margin:.6rem 0}input,select{display:block;width:100%;padding:.4rem;font:inherit;box-sizing:border-box}
+fieldset{border:1px solid #ccc;border-radius:6px;margin:1rem 0}.ok{color:#176b2c}.err{color:#a61e4d}button{font:inherit;padding:.4rem 1rem;margin-right:.5rem}
+small{color:#555}</style></head><body><h1>$(http.Escape(title))</h1>$body</body></html>"
+  out = http.Html(page, status = status)
+  out = http.WithHeader("cache-control", "no-store", out)
+  http.WithHeader("x-frame-options", "DENY", out)
+end
+
+defn fieldsOf(r, s)
+  (** The fields of the form, the settings' as they are before the first send. *)
+  f = if r.Method == "POST" http.Form(r) else {} end
+  {Database: dict.GetOr("database", dict.GetOr("DatabaseUrl", "sqlite:app.db", s), f), Files: dict.GetOr("files", dict.GetOr("FilesUrl", "file:files", s), f),
+    Email: dict.GetOr("email", "", f), Name: dict.GetOr("name", dict.GetOr("SiteName", "", s), f), Origin: dict.GetOr("origin", s.Origin, f),
+    Lang: dict.GetOr("lang", text.Split(",", s.Langs)[1], f)}
+end
+
+defn form(r, s, secret, message, good)
+  (** The form, with what was given, and a message: what a test of the connection said, or what is wrong. *)
+  v = fieldsOf(r, s)
+  e = x -> http.Escape(x)
+  note = if message == "" "" else "<p class=\"$(if good "ok" else "err" end)\">$(e(message))</p>" end
+  langs = [["en", "English"], ["fr", "Français"], ["de", "Deutsch"], ["es", "Español"], ["it", "Italiano"], ["pt", "Português"]]
+  options = text.Join("", ["<option value=\"$(l[1])\"$(if l[1] == v.Lang " selected" else "" end)>$(l[2])</option>" for l in langs])
+  body = "$note<form method='post' action='/setup'><input type='hidden' name='code' value='$(e(secret))'>
+<fieldset><legend>Database</legend>
+<label>Address <input name='database' value='$(e(v.Database))' required autocomplete='off'>
+<small>sqlite:app.db (a file beside the app), postgres://user:password@host:5432/name, mysql://user:password@host:3306/name
+(MariaDB too), or cepheus://host:7400/name.</small></label>
+<label>Files <input name='files' value='$(e(v.Files))' autocomplete='off'><small>Where the bytes of uploaded files go on SQL:
+file:folder, or s3://key:secret@bucket/prefix?region=eu-west-3.</small></label>
+<button formaction='/setup/test'>Test the connection</button></fieldset>
+<fieldset><legend>First administrator</legend>
+<label>E-mail <input type='email' name='email' value='$(e(v.Email))' required autocomplete='username'></label>
+<label>Password <input type='password' name='password' minlength='12' maxlength='128' required autocomplete='new-password'><small>12 characters at least.</small></label>
+</fieldset>
+<fieldset><legend>Site</legend>
+<label>Name <input name='name' value='$(e(v.Name))' required maxlength='200'></label>
+<label>Public address <input name='origin' value='$(e(v.Origin))' required><small>Where its users reach it, https:// in production.</small></label>
+<label>Language <select name='lang'>$options</select></label>
+</fieldset><button>Save and start</button></form>"
+  out = html("Set up $(dict.GetOr("SiteName", "the app", s))", body)
+  http.SetCookie("centauri_setup", secret, out, options = "Path=/setup; HttpOnly; SameSite=Strict")
+end
+
+defn setupPage(r, a, s, secret, tries, keys)
+  (** GET /setup: the form, for the code; else where to find it. *)
+  if not allowed(r, secret, tries, keys)
+    return refused()
+  end
+  form(r, s, secret, "", true)
+end
+
+defn tried(url, files, a)
+  (** Does a database answer at this address, with the kinds of the app? An Ok of its backend, its tables made. *)
+  db = data.Open(url, a.Kinds, files = if files == "" missing else files end)?
+  b = data.Backend(db)
+  data.Close(db)
+  result.Ok(b)
+end
+
+defn setupTest(r, a, s, secret, tries, keys)
+  (** POST /setup/test: the connection to the database tested; the form again, with what it gave. *)
+  if not allowed(r, secret, tries, keys)
+    return refused()
+  end
+  v = fieldsOf(r, s)
+  got = tried(v.Database, v.Files, a)
+  if result.IsErr(got)
+    return form(r, s, secret, "The database doesn't answer: $(dict.GetOr("Message", value.Text(got.Error), got.Error))", false)
+  end
+  form(r, s, secret, "Connected: $(got.Value).", true)
+end
+
+defn setupSave(r, a, s, secret, path, done, tries, keys)
+  (** POST /setup: the database tested and its tables made, the first administrator made, the file of settings
+      written; the app then starts on it. *)
+  if not allowed(r, secret, tries, keys)
+    return refused()
+  end
+  v = fieldsOf(r, s)
+  f = http.Form(r)
+  password = dict.GetOr("password", "", f)
+  wrong = []
+  if not text.Contains("@", v.Email) or text.ByteLength(v.Email) > 254
+    wrong = list.Append("The e-mail of the administrator is an address, as ana@example.org.", wrong)
+  end
+  if text.ByteLength(password) < 12 or text.ByteLength(password) > 128
+    wrong = list.Append("The password takes 12 to 128 bytes.", wrong)
+  end
+  if text.Trim(v.Name) == ""
+    wrong = list.Append("The site has a name.", wrong)
+  end
+  if not (text.StartsWith("https://", v.Origin) or (s.Profile != "prod" and text.StartsWith("http://", v.Origin)))
+    wrong = list.Append("The public address starts with https://$(if s.Profile == "prod" "" else " (or http:// outside prod)" end).", wrong)
+  end
+  if value.Len(wrong) > 0
+    return form(r, s, secret, text.Join(" ", wrong), false)
+  end
+  opened = data.Open(v.Database, a.Kinds, files = if v.Files == "" missing else v.Files end)
+  if result.IsErr(opened)
+    return form(r, s, secret, "The database doesn't answer: $(dict.GetOr("Message", value.Text(opened.Error), opened.Error))", false)
+  end
+  db = opened.Value
+  first = list.FindFirst(m -> not value.IsMissing(dict.Get("First", m)), a.Modules)
+  if not value.IsMissing(first)
+    made = first.First(v.Email, password, keys, db)
+    if result.IsErr(made)
+      data.Close(db)
+      return form(r, s, secret, "The administrator can't be made: $(dict.GetOr("Message", value.Text(made.Error), made.Error))", false)
+    end
+  end
+  data.Close(db)
+  values = {DatabaseUrl: v.Database, SiteName: text.Trim(v.Name), Origin: v.Origin, Langs: v.Lang, Secret: encode.Hex(crypto.Random(32, keys))}
+  if v.Files != "" and v.Files != "file:files"
+    values.FilesUrl = v.Files
+  end
+  old = if sys.Exists(path) Parsed(sys.Read(path)?)? else {} end
+  kept = dict.Merge(old, values)
+  if value.IsText(dict.Get("Secret", old))
+    kept.Secret = old.Secret
+  end
+  sys.Write("$path.part", Written(kept), private = true)?
+  sys.Rename("$path.part", path)?
+  fiber.Send(result.Ok(path), done)
+  html("Done", "<p class=\"ok\">The settings are written in <code>$(http.Escape(path))</code>, and the app starts on them: <a href=\"$(http.Escape(v.Origin))/\">open it</a>, and sign in as $(http.Escape(v.Email)).</p>")
+end

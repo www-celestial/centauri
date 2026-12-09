@@ -6,9 +6,9 @@
     Module() first in its list: app.Of([auth.Module(), invoices.Module]).
 
     Module(facts = f) adds the app's facts to the group that makes the account: f(user, tenant, x) gives operations
-    of cepheus.Write, with user and tenant new things of the group or ids, and x the fields of the sign-up, as its
+    of data.Write, with user and tenant new things of the group or ids, and x the fields of the sign-up, as its
     endpoint read them (api.SignUpOf adds fields of the app's own). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/i18n
@@ -121,6 +121,7 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [])
     app.Serve(api.Providers, providerList), app.Serve(api.OidcStart, oidcStart), app.Serve(api.OidcBack, oidcBack), app.Serve(api.OidcBackPost, oidcBackPost),
     app.Serve(api.OidcFinish, (r, x) -> oidcFinish(r, x, facts, kinds)), app.Serve(api.Unlink, unlink)]
   made = app.Module("auth", kinds = Kinds, serve = list.Concat(serve, adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
+    first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
     settings = dict.Merge(dict.Merge(dict.Merge(Settings, mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
     jobs = [checking, resetting, taken, inviting, mail.Job], verify = verified)
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
@@ -213,13 +214,13 @@ defn honeypot(r)
 end
 
 defn tenantName(id, db)
-  t = if value.IsMissing(id) result.Ok(missing) else cepheus.Get(Tenant, id, db) end
+  t = if value.IsMissing(id) result.Ok(missing) else data.Get(Tenant, id, db) end
   if result.IsOk(t) and not value.IsMissing(t.Value) dict.GetOr("Name", "", t.Value) else "" end
 end
 
 defn account(user, tenant, roles, db, table)
   (** The Account of a user in a tenant. *)
-  u = cepheus.Get(User, user, db)?
+  u = data.Get(User, user, db)?
   result.Ok({User: user, Email: u.Email, Name: dict.GetOr("Name", "", u), Tenant: tenant, TenantName: tenantName(tenant, db),
     Roles: app.Expand(roles, table), Super: u.Super == true, Checked: not value.IsMissing(dict.Get("Checked", u)), Lang: dict.Get("Lang", u)})
 end
@@ -229,13 +230,13 @@ defn setLang(r, x)
   if x.Lang != "" and not (x.Lang in r.Env.Words.Langs)
     return app.Fail(422, "Check the fields.", fields = {Lang: "One of: $(text.Join(", ", r.Env.Words.Langs))."})
   end
-  u = cepheus.Get(User, r.User.Id, r.Db)?
-  ops = if value.IsText(dict.Get("Lang", u)) [cepheus.Retract(r.User.Id, User.Lang, u.Lang)] else [] end
+  u = data.Get(User, r.User.Id, r.Db)?
+  ops = if value.IsText(dict.Get("Lang", u)) [data.Retract(r.User.Id, User.Lang, u.Lang)] else [] end
   if x.Lang != ""
-    ops = list.Append(cepheus.Add(r.User.Id, User.Lang, x.Lang), ops)
+    ops = list.Append(data.Add(r.User.Id, User.Lang, x.Lang), ops)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+    data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
   end
   m = membershipOf(r.User.Id, r.User.Tenant, r.Db)?
   account(r.User.Id, r.User.Tenant, if value.IsMissing(m) [] else m.Roles end, r.Db, r.Env.Roles)
@@ -244,11 +245,11 @@ end
 defn single(env)
   (** The one tenant of a single-tenant app: an Ok of its id, made at its first use (its Key is unique). *)
   for attempt in 1..3
-    found = cepheus.Find(1, t -> {Where: [[t, Tenant.Key, "single"]], Give: {T: t}}, env.Db)?
+    found = data.Find(1, t -> {Where: [[t, Tenant.Key, "single"]], Give: {T: t}}, env.Db)?
     if value.Len(found) > 0
       return result.Ok(found[1].T)
     end
-    made = cepheus.Insert(Tenant, {Key: "single", Name: "", Search: "", Created: env.Now()}, env.Db, why = "the single tenant")
+    made = data.Insert(Tenant, {Key: "single", Name: "", Search: "", Created: env.Now()}, env.Db, why = "the single tenant")
     if result.IsOk(made) or made.Error.Code != "unique"
       return made
     end
@@ -263,12 +264,12 @@ defn invitation(code, email, env)
   if not value.IsText(code) or text.ByteLength(code) > 200
     return bad
   end
-  found = cepheus.Find(1, i -> {Where: [[i, Invite.Hash, hashOf(code, env.Keys)]], Give: {Id: i}}, env.Db)?
+  found = data.Find(1, i -> {Where: [[i, Invite.Hash, hashOf(code, env.Keys)]], Give: {Id: i}}, env.Db)?
   if value.Len(found) == 0
     return bad
   end
   id = found[1].Id
-  inv = cepheus.Get(Invite, id, env.Db)?
+  inv = data.Get(Invite, id, env.Db)?
   if value.IsMissing(inv) or inv.Email != email or inv.Ends < env.Now()
     return bad
   end
@@ -314,7 +315,7 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   end
   now = env.Now()
   neutral = s.SignUpAnswer == "neutral"
-  if neutral and value.Len(cepheus.Find(1, u -> {Where: [[u, User.Email, x.Email]], Give: {U: u}}, env.Db)?) > 0
+  if neutral and value.Len(data.Find(1, u -> {Where: [[u, User.Email, x.Email]], Give: {U: u}}, env.Db)?) > 0
     return takenAnswer(x, r, kinds)
   end
   fields = newUser(x.Email, x.Name, hash, now, r)
@@ -324,7 +325,7 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   if checked
     fields.Checked = now
   end
-  ops = app.Facts(User, cepheus.New(1), fields)
+  ops = app.Facts(User, data.New(1), fields)
   next = 2
   tenant = missing
   roles = []
@@ -336,40 +337,40 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     ops = list.Concat(ops, inv.Gone)
   else if s.Tenancy == "single"
     tenant = single(env)?
-    t = cepheus.Get(Tenant, tenant, env.Db)?
+    t = data.Get(Tenant, tenant, env.Db)?
     if value.IsMissing(t.Owner)
       roles = roleList(s.OwnerRoles)
-      ops = list.Concat(ops, [cepheus.Expect(tenant, Tenant.Owner), cepheus.Add(tenant, Tenant.Owner, cepheus.New(1))])
+      ops = list.Concat(ops, [data.Expect(tenant, Tenant.Owner), data.Add(tenant, Tenant.Owner, data.New(1))])
     else
       roles = roleList(s.MemberRoles)
     end
   else
     gate("tenants", s.TenantsPerHour, 3600, r)?
     name = if value.IsMissing(x.Tenant) x.Name else x.Tenant end
-    tenant = cepheus.New(next)
+    tenant = data.New(next)
     next += 1
     made = true
     roles = roleList(s.OwnerRoles)
-    ops = list.Concat(ops, app.Facts(Tenant, tenant, {Name: name, Search: text.Lower(name), Created: now, Owner: cepheus.New(1)}))
+    ops = list.Concat(ops, app.Facts(Tenant, tenant, {Name: name, Search: text.Lower(name), Created: now, Owner: data.New(1)}))
   end
   member = next
-  ops = list.Concat(ops, app.Facts(Member, cepheus.New(member), {User: cepheus.New(1), Tenant: tenant, Roles: roles, Created: now}))
+  ops = list.Concat(ops, app.Facts(Member, data.New(member), {User: data.New(1), Tenant: tenant, Roles: roles, Created: now}))
   required = s.EmailCheck == "required" and not checked
   stepFirst = not required and s.TwoFactor != "off" and asked(app.Expand(roles, env.Roles), false, s)
-  session = NewSession(cepheus.New(1), cepheus.New(member), tenant, r, env, thing = member + 1)
+  session = NewSession(data.New(1), data.New(member), tenant, r, env, thing = member + 1)
   if not required and not stepFirst
     ops = list.Concat(ops, session.Ops)
   end
   if s.EmailCheck != "off" and not checked
-    ops = list.Concat(ops, jobs.Later(kinds.Check, {User: cepheus.New(1)}, thing = member + 2))
+    ops = list.Concat(ops, jobs.Later(kinds.Check, {User: data.New(1)}, thing = member + 2))
   end
   if not value.IsMissing(extra)
-    ops = list.Concat(ops, extra(cepheus.New(1), member + 3))
+    ops = list.Concat(ops, extra(data.New(1), member + 3))
   end
   if not value.IsMissing(facts)
-    ops = list.Concat(ops, facts(cepheus.New(1), tenant, x))
+    ops = list.Concat(ops, facts(data.New(1), tenant, x))
   end
-  done = cepheus.Write(ops, env.Db, why = r.Why)
+  done = data.Write(ops, env.Db, why = r.Why)
   if result.IsErr(done) and done.Error.Code == "unique"
     if neutral
       return takenAnswer(x, r, kinds)
@@ -409,7 +410,7 @@ end
 defn takenAnswer(x, r, kinds)
   (** The neutral answer to a sign-up with an address that has an account: the same 202 as for a new one, after one
       write as a new one makes, the job of a mail to the owner of the address, which tells him, and not the sender. *)
-  _ = cepheus.Write(jobs.Later(kinds.Taken, {Email: x.Email}), r.Env.Db, why = r.Why)
+  _ = data.Write(jobs.Later(kinds.Taken, {Email: x.Email}), r.Env.Db, why = r.Why)
   note(r, "signup-taken", "A sign-up with an address that has an account.")
   waiting
 end
@@ -429,7 +430,7 @@ end
 
 defn failureOf(key, db)
   (** The failures in a row of a login: an Ok of {Id, Count, Last}, or of missing. *)
-  found = cepheus.Find(3, (f, c, l) -> {Where: [[f, Failure.Key, key], [f, Failure.Count, c], [f, Failure.Last, l]], Give: {Id: f, Count: c, Last: l}}, db)?
+  found = data.Find(3, (f, c, l) -> {Where: [[f, Failure.Key, key], [f, Failure.Count, c], [f, Failure.Last, l]], Give: {Id: f, Count: c, Last: l}}, db)?
   result.Ok(if value.Len(found) > 0 found[1] else missing end)
 end
 
@@ -437,8 +438,8 @@ defn failing(key, f, r)
   (** Counts a failure of a login, in Cepheus (every worker sees it) and in the failures of the last minute. *)
   app.Failed(r.Env.State)
   now = r.Env.Now()
-  done = if value.IsMissing(f) cepheus.Insert(Failure, {Key: key, Count: 1, Last: now}, r.Env.Db, why = "sign-in failed")
-    else cepheus.Write([cepheus.Incr(f.Id, Failure.Count), cepheus.Add(f.Id, Failure.Last, now)], r.Env.Db, why = "sign-in failed") end
+  done = if value.IsMissing(f) data.Insert(Failure, {Key: key, Count: 1, Last: now}, r.Env.Db, why = "sign-in failed")
+    else data.Write([data.Incr(f.Id, Failure.Count), data.Add(f.Id, Failure.Last, now)], r.Env.Db, why = "sign-in failed") end
   if result.IsErr(done)
     log.Warn("a failure of sign-in was not counted", {Code: dict.Get("Code", done.Error)})
   end
@@ -449,14 +450,14 @@ defn membershipOf(user, tenant, db)
   (** The membership of a user in a tenant, or his first one when tenant is missing: an Ok of {Member, Tenant, Roles},
       or of missing. *)
   rows = if value.IsMissing(tenant)
-    cepheus.Find(3, (m, t, c) -> {Where: [[m, Member.User, user], [m, Member.Tenant, t], [m, Member.Created, c]], Give: {Member: m, Tenant: t, Created: c}, Sort: [c, m], Limit: 1}, db)?
+    data.Find(3, (m, t, c) -> {Where: [[m, Member.User, user], [m, Member.Tenant, t], [m, Member.Created, c]], Give: {Member: m, Tenant: t, Created: c}, Sort: [c, m], Limit: 1}, db)?
   else
-    cepheus.Find(1, m -> {Where: [[m, Member.User, user], [m, Member.Tenant, tenant]], Give: {Member: m}}, db)?
+    data.Find(1, m -> {Where: [[m, Member.User, user], [m, Member.Tenant, tenant]], Give: {Member: m}}, db)?
   end
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  m = cepheus.Get(Member, rows[1].Member, db)?
+  m = data.Get(Member, rows[1].Member, db)?
   result.Ok({Member: rows[1].Member, Tenant: m.Tenant, Roles: m.Roles})
 end
 
@@ -479,20 +480,20 @@ defn signingIn(r, x, kinds)
   end
   under = s.Pow == "always" or (s.Pow == "attack" and (app.Failures(env.State) >= s.PowAfter or (not value.IsMissing(f) and f.Count >= 3)))
   proven(x, under, r)?
-  found = cepheus.Find(2, (u, h) -> {Where: [[u, User.Email, x.Email], [u, User.Hash, h]], Give: {User: u, Hash: h}}, env.Db)?
+  found = data.Find(2, (u, h) -> {Where: [[u, User.Email, x.Email], [u, User.Hash, h]], Give: {User: u, Hash: h}}, env.Db)?
   ok = matches(x.Password, if value.Len(found) == 1 and found[1].Hash != "" found[1].Hash else decoy end, env)? and value.Len(found) == 1 and found[1].Hash != ""
-  u = if value.Len(found) == 1 cepheus.Get(User, found[1].User, env.Db)? else missing end
+  u = if value.Len(found) == 1 data.Get(User, found[1].User, env.Db)? else missing end
   if not ok or value.IsMissing(u) or u.Disabled == true
     failing(key, f, r)
     return app.Fail(401, "This e-mail and password don't match.")
   end
   user = found[1].User
   if not value.IsMissing(f) and f.Count > 0
-    _ = cepheus.Write([cepheus.Add(f.Id, Failure.Count, 0)], env.Db, why = "signed in")
+    _ = data.Write([data.Add(f.Id, Failure.Count, 0)], env.Db, why = "signed in")
   end
   if s.EmailCheck == "required" and value.IsMissing(dict.Get("Checked", u))
     if app.Fresh("check $user", 600, env.State)
-      _ = cepheus.Write(jobs.Later(kinds.Check, {User: user}), env.Db, why = r.Why)
+      _ = data.Write(jobs.Later(kinds.Check, {User: user}), env.Db, why = r.Why)
     end
     return app.Fail(403, "Check your e-mail address first: open the link of the mail we sent you.")
   end
@@ -514,7 +515,7 @@ defn opened(user, m, r, kind)
   member = if value.IsMissing(m) missing else m.Member end
   tenant = if value.IsMissing(m) missing else m.Tenant end
   session = NewSession(user, member, tenant, r, env)
-  done = cepheus.Write(session.Ops, env.Db, by = user, why = r.Why)?
+  done = data.Write(session.Ops, env.Db, by = user, why = r.Why)?
   metrics.Add("centauri_signins_total", labels = {result: "ok"})
   note(r, kind, "Signed in.", user = user, tenant = tenant, every = 0)
   out = account(user, tenant, if value.IsMissing(m) [] else m.Roles end, env.Db, env.Roles)?
@@ -552,7 +553,7 @@ end
 defn endSession(r)
   (** DELETE /auth/sessions/:id: one of the user's own, else a 404. *)
   id = app.IdOf(r.Params.id)
-  s = if value.IsMissing(id) missing else cepheus.Get(Session, id, r.Db)? end
+  s = if value.IsMissing(id) missing else data.Get(Session, id, r.Db)? end
   if value.IsMissing(s) or not value.Equal(s.User, r.User.Id)
     return app.Missing()
   end
@@ -569,13 +570,13 @@ defn changePassword(r, x)
   if text.ByteLength(x.New) < r.Settings.PasswordMin
     return app.Fail(422, "Check the fields.", fields = {New: "A password of $(r.Settings.PasswordMin) to 128 bytes."})
   end
-  u = cepheus.Get(User, r.User.Id, r.Db)?
+  u = data.Get(User, r.User.Id, r.Db)?
   if not matches(x.Old, u.Hash, env)?
     failing("login:$(u.Email)", failureOf("login:$(u.Email)", env.Db)?, r)
     return app.Fail(403, "The old password is not this one.")
   end
   hash = hashed(x.New, env)?
-  cepheus.Write([cepheus.Expect(r.User.Id, User.Hash, u.Hash), cepheus.Add(r.User.Id, User.Hash, hash)], r.Db, by = r.User.Id, why = r.Why)?
+  data.Write([data.Expect(r.User.Id, User.Hash, u.Hash), data.Add(r.User.Id, User.Hash, hash)], r.Db, by = r.User.Id, why = r.Why)?
   EndSessions([s.Id for s in SessionsOf(r.User.Id, r.Db)? if s.Id != r.User.Session], r.User.Id, r.Why, r.Db)?
   note(r, "password", "The password changed.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   result.Ok(missing)
@@ -589,8 +590,8 @@ end
 
 defn myTenants(r)
   (** GET /auth/tenants. *)
-  rows = cepheus.Find(2, (m, t) -> {Where: [[m, Member.User, r.User.Id], [m, Member.Tenant, t]], Give: {Member: m, Tenant: t}, Sort: [t]}, r.Db)?
-  result.Ok([{Tenant: x.Tenant, Name: tenantName(x.Tenant, r.Db), Roles: app.Expand(cepheus.Get(Member, x.Member, r.Db)?.Roles, r.Env.Roles)} for x in rows])
+  rows = data.Find(2, (m, t) -> {Where: [[m, Member.User, r.User.Id], [m, Member.Tenant, t]], Give: {Member: m, Tenant: t}, Sort: [t]}, r.Db)?
+  result.Ok([{Tenant: x.Tenant, Name: tenantName(x.Tenant, r.Db), Roles: app.Expand(data.Get(Member, x.Member, r.Db)?.Roles, r.Env.Roles)} for x in rows])
 end
 
 defn switchTenant(r, x)
@@ -610,7 +611,7 @@ defn newCode(user, kind, seconds, env)
   (** A code of a mail for a user: {Ops, Code}, the operations that keep its hash until seconds from now, and the code,
       32 random bytes of the kernel in hex, which only the mail holds. *)
   code = encode.Hex(crypto.Random(32, env.Keys))
-  {Ops: app.Facts(Code, cepheus.New(1), {User: user, Kind: kind, Hash: hashOf(code, env.Keys), Ends: env.Now() + seconds}), Code: code}
+  {Ops: app.Facts(Code, data.New(1), {User: user, Kind: kind, Hash: hashOf(code, env.Keys), Ends: env.Now() + seconds}), Code: code}
 end
 
 defn codeOf(code, kind, env)
@@ -620,15 +621,15 @@ defn codeOf(code, kind, env)
   if not value.IsText(code) or text.ByteLength(code) != 64
     return bad
   end
-  found = cepheus.Find(1, c -> {Where: [[c, Code.Hash, hashOf(code, env.Keys)]], Give: {Id: c}}, env.Db)?
+  found = data.Find(1, c -> {Where: [[c, Code.Hash, hashOf(code, env.Keys)]], Give: {Id: c}}, env.Db)?
   if value.Len(found) == 0
     return bad
   end
-  c = cepheus.Get(Code, found[1].Id, env.Db)?
+  c = data.Get(Code, found[1].Id, env.Db)?
   if value.IsMissing(c) or c.Kind != kind or c.Ends < env.Now()
     return bad
   end
-  result.Ok({Id: found[1].Id, User: c.User, Gone: list.Concat([cepheus.Expect(found[1].Id, Code.Ends, c.Ends)], app.Gone(Code, found[1].Id, env.Db)?)})
+  result.Ok({Id: found[1].Id, User: c.User, Gone: list.Concat([data.Expect(found[1].Id, Code.Ends, c.Ends)], app.Gone(Code, found[1].Id, env.Db)?)})
 end
 
 defn link(env, page, code)
@@ -640,12 +641,12 @@ end
 defn mailed(user, kind, page, seconds, texts, env)
   (** The job of a mail with a code: the code made and kept, then the mail sent; an Err to try again. A user disabled,
       or gone, gets nothing. *)
-  u = cepheus.Get(User, user, env.Db)?
+  u = data.Get(User, user, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return result.Ok(missing)
   end
   c = newCode(user, kind, seconds, env)
-  cepheus.Write(c.Ops, env.Db, why = env.Why)?
+  data.Write(c.Ops, env.Db, why = env.Why)?
   lang = dict.Get("Lang", u)
   x = {Link: link(env, page, c.Code), Name: dict.GetOr("Name", "", u), Email: u.Email, App: env.App.Name, Hours: math.Ceil(seconds / 3600)}
   x.Lang = if value.IsText(lang) and lang in env.Words.Langs lang else env.Words.Lang end
@@ -669,7 +670,7 @@ defn checkJob(job, env, texts)
   if value.IsMissing(user)
     return result.Ok(missing)
   end
-  u = cepheus.Get(User, user, env.Db)?
+  u = data.Get(User, user, env.Db)?
   if value.IsMissing(dict.Get("User", job)) and not value.IsMissing(u) and not value.IsMissing(dict.Get("Checked", u))
     return result.Ok(missing)
   end
@@ -678,7 +679,7 @@ end
 
 defn userOf(email, db)
   (** The user of an address, or missing. *)
-  found = cepheus.Find(1, u -> {Where: [[u, User.Email, email]], Give: {U: u}}, db)?
+  found = data.Find(1, u -> {Where: [[u, User.Email, email]], Give: {U: u}}, db)?
   result.Ok(if value.Len(found) == 0 missing else found[1].U end)
 end
 
@@ -707,15 +708,15 @@ defn checkEmail(r, x)
   env = r.Env
   gate("signin:$(r.Ip)", r.Settings.SignInPerIp, 60, r)?
   c = codeOf(x.Code, "check", env)?
-  u = cepheus.Get(User, c.User, env.Db)?
+  u = data.Get(User, c.User, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
   end
   ops = c.Gone
   if value.IsMissing(dict.Get("Checked", u))
-    ops = list.Append(cepheus.Add(c.User, User.Checked, env.Now()), ops)
+    ops = list.Append(data.Add(c.User, User.Checked, env.Now()), ops)
   end
-  done = cepheus.Write(ops, env.Db, by = c.User, why = r.Why)
+  done = data.Write(ops, env.Db, by = c.User, why = r.Why)
   if result.IsErr(done)
     return app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
   end
@@ -727,7 +728,7 @@ defn sendCheck(r, x, kinds)
   (** POST /auth/check/send: one write, the job of the mail, whatever the address; the job sends it only to an
       account whose address is not yet checked. 202 always. *)
   mailGate(x.Email, r)?
-  _ = cepheus.Write(jobs.Later(kinds.Check, {Email: x.Email}), r.Env.Db, why = r.Why)
+  _ = data.Write(jobs.Later(kinds.Check, {Email: x.Email}), r.Env.Db, why = r.Why)
   sent
 end
 
@@ -737,7 +738,7 @@ defn forgot(r, x, kinds)
     return app.Fail(403, "Signing in with a password is off: use a passkey or a provider.")
   end
   mailGate(x.Email, r)?
-  _ = cepheus.Write(jobs.Later(kinds.Reset, {Email: x.Email}), r.Env.Db, why = r.Why)
+  _ = data.Write(jobs.Later(kinds.Reset, {Email: x.Email}), r.Env.Db, why = r.Why)
   sent
 end
 
@@ -754,16 +755,16 @@ defn resetPassword(r, x)
     return app.Fail(422, "Check the fields.", fields = {Password: "A password of $(s.PasswordMin) to 128 bytes."})
   end
   c = codeOf(x.Code, "reset", env)?
-  u = cepheus.Get(User, c.User, env.Db)?
+  u = data.Get(User, c.User, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
   end
   hash = hashed(x.Password, env)?
-  ops = list.Concat(c.Gone, [cepheus.Expect(c.User, User.Hash, u.Hash), cepheus.Add(c.User, User.Hash, hash)])
+  ops = list.Concat(c.Gone, [data.Expect(c.User, User.Hash, u.Hash), data.Add(c.User, User.Hash, hash)])
   if value.IsMissing(dict.Get("Checked", u))
-    ops = list.Append(cepheus.Add(c.User, User.Checked, env.Now()), ops)
+    ops = list.Append(data.Add(c.User, User.Checked, env.Now()), ops)
   end
-  done = cepheus.Write(ops, env.Db, by = c.User, why = r.Why)
+  done = data.Write(ops, env.Db, by = c.User, why = r.Why)
   if result.IsErr(done)
     return app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
   end
@@ -786,27 +787,27 @@ defn Sweep(env)
   (** One round of the keeper: an Ok of how many sessions it ended and facts it took. *)
   now = env.Now()
   idle = now - env.Settings.SessionIdle
-  old = cepheus.Find(2, (s, e) -> {Where: [[s, Session.Ends, e], cepheus.Below(e, now)], Give: {Id: s}, Limit: 500}, env.Db)?
-  quiet = cepheus.Find(2, (s, e) -> {Where: [[s, Session.Seen, e], cepheus.Below(e, idle)], Give: {Id: s}, Limit: 500}, env.Db)?
+  old = data.Find(2, (s, e) -> {Where: [[s, Session.Ends, e], data.Below(e, now)], Give: {Id: s}, Limit: 500}, env.Db)?
+  quiet = data.Find(2, (s, e) -> {Where: [[s, Session.Seen, e], data.Below(e, idle)], Give: {Id: s}, Limit: 500}, env.Db)?
   ids = list.Unique(list.Concat([x.Id for x in old], [x.Id for x in quiet]))
   EndSessions(ids, 0, "sessions ended", env.Db)?
   ops = []
-  for p in cepheus.Find(2, (p, e) -> {Where: [[p, Proof.Ends, e], cepheus.Below(e, now)], Give: {Id: p}, Limit: 500}, env.Db)?
+  for p in data.Find(2, (p, e) -> {Where: [[p, Proof.Ends, e], data.Below(e, now)], Give: {Id: p}, Limit: 500}, env.Db)?
     ops = list.Concat(ops, app.Gone(Proof, p.Id, env.Db)?)
   end
-  for i in cepheus.Find(2, (i, e) -> {Where: [[i, Invite.Ends, e], cepheus.Below(e, now)], Give: {Id: i}, Limit: 500}, env.Db)?
+  for i in data.Find(2, (i, e) -> {Where: [[i, Invite.Ends, e], data.Below(e, now)], Give: {Id: i}, Limit: 500}, env.Db)?
     ops = list.Concat(ops, app.Gone(Invite, i.Id, env.Db)?)
   end
-  for c in cepheus.Find(2, (c, e) -> {Where: [[c, Code.Ends, e], cepheus.Below(e, now)], Give: {Id: c}, Limit: 500}, env.Db)?
+  for c in data.Find(2, (c, e) -> {Where: [[c, Code.Ends, e], data.Below(e, now)], Give: {Id: c}, Limit: 500}, env.Db)?
     ops = list.Concat(ops, app.Gone(Code, c.Id, env.Db)?)
   end
   for k in [Step, Ceremony, Flow]
-    for c in cepheus.Find(2, (c, e) -> {Where: [[c, k.Ends, e], cepheus.Below(e, now)], Give: {Id: c}, Limit: 500}, env.Db)?
+    for c in data.Find(2, (c, e) -> {Where: [[c, k.Ends, e], data.Below(e, now)], Give: {Id: c}, Limit: 500}, env.Db)?
       ops = list.Concat(ops, app.Gone(k, c.Id, env.Db)?)
     end
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, why = "challenges and invitations ended")?
+    data.Write(ops, env.Db, why = "challenges and invitations ended")?
   end
   result.Ok(value.Len(ids) + value.Len(ops))
 end
@@ -828,7 +829,7 @@ defn Admin(a)
     io.PrintError("centauri: APP_ADMIN_EMAIL is an e-mail address and APP_ADMIN_PASSWORD 12 to 128 bytes.")
     sys.Exit(2)
   end
-  db = result.Unwrap(cepheus.Connect(s.Value.CepheusUrl, a.Kinds, token = dict.Get("CepheusToken", s.Value), ca = dict.Get("CepheusCa", s.Value)))
+  db = result.Unwrap(app.OpenDb(a, s.Value)).Db
   made = MakeSuper(email.Value, password, result.Unwrap(crypto.Open()), db)
   if result.IsErr(made)
     io.PrintError("centauri: $(made.Error.Message)")
@@ -839,13 +840,13 @@ end
 
 defn MakeSuper(email, password, keys, db, now = missing)
   (** A user of this e-mail becomes a super-admin, with this password; made when he doesn't exist. An Ok of his id. *)
-  found = cepheus.Find(1, u -> {Where: [[u, User.Email, email]], Give: {User: u}}, db)?
+  found = data.Find(1, u -> {Where: [[u, User.Email, email]], Give: {User: u}}, db)?
   hash = crypto.HashPassword(password, keys)
   if value.Len(found) == 0
     at = if value.IsMissing(now) sys.Now() else now end
-    return cepheus.Insert(User, {Email: email, Name: "", Hash: hash, Super: true, Disabled: false, Created: at, Checked: at}, db, why = "super-admin made")
+    return data.Insert(User, {Email: email, Name: "", Hash: hash, Super: true, Disabled: false, Created: at, Checked: at}, db, why = "super-admin made")
   end
   id = found[1].User
-  cepheus.Update(User, id, {Hash: hash, Super: true, Disabled: false, Checked: if value.IsMissing(now) sys.Now() else now end}, db, why = "super-admin made")?
+  data.Update(User, id, {Hash: hash, Super: true, Disabled: false, Checked: if value.IsMissing(now) sys.Now() else now end}, db, why = "super-admin made")?
   result.Ok(id)
 end

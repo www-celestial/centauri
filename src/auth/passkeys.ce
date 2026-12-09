@@ -8,7 +8,7 @@
    must grow when either side counts (a counter that goes back is a cloned key: refused, PasskeyCounter). The
    attestation asked is "none": the brand of the device is not checked, its key is. A passkey whose device verified its
    user (UV) is two factors at once (something held, something known or been): it signs in without TOTP's step. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use std/cbor
 use std/crypto
@@ -25,14 +25,14 @@ use std/value
     bytes of an Ed25519 key), its algorithm (COSE: -7 ES256, -8 EdDSA, -257 RS256, -37 PS256), its counter, Verified
     when its device verified the user when it was made, Backup and Backed the flags BE and BS (a passkey that can be,
     and is, synced to other devices), its transports, the name the user gave it, when it was made and last used. *)
-Passkey = app.Kind("centauri_passkey", {User: cepheus.Link(), Credential: cepheus.Text(unique = true), Key: cepheus.Text(), Alg: cepheus.Int(),
-  Count: cepheus.Int(), Verified: cepheus.Bool(), Backup: cepheus.Bool(), Backed: cepheus.Bool(), Transports: cepheus.Text(many = true),
-  Name: cepheus.Text(), Created: cepheus.Date(), Last: cepheus.Date()})
+Passkey = app.Kind("centauri_passkey", {User: data.Link(), Credential: data.Text(unique = true), Key: data.Text(), Alg: data.Int(),
+  Count: data.Int(), Verified: data.Bool(), Backup: data.Bool(), Backed: data.Bool(), Transports: data.Text(many = true),
+  Name: data.Text(), Created: data.Date(), Last: data.Date()})
 
 (** A ceremony of WebAuthn under way: its kind ("create", "get" or "signup"), its user (none for "get"), the user
     handle it gave the device, the hash of its challenge, when it ends, and for a sign-up the fields of it, as JSON. *)
-Ceremony = app.Kind("centauri_ceremony", {Kind: cepheus.Text(), User: cepheus.Link(), Handle: cepheus.Text(), Hash: cepheus.Text(), Ends: cepheus.Date(),
-  Fields: cepheus.Text()}, secret = ["Hash"])
+Ceremony = app.Kind("centauri_ceremony", {Kind: data.Text(), User: data.Link(), Handle: data.Text(), Hash: data.Text(), Ends: data.Date(),
+  Fields: data.Text()}, secret = ["Hash"])
 
 (* The algorithms of COSE that a passkey may have, in the order of our preference: ES256, EdDSA, RS256, PS256. *)
 algs = [-7, -8, -257, -37]
@@ -84,7 +84,7 @@ defn begun(kind, user, handle, fields, options, r)
   if not value.IsMissing(fields)
     c.Fields = json.Text(fields)
   end
-  id = cepheus.Insert(Ceremony, c, env.Db, why = r.Why)?
+  id = data.Insert(Ceremony, c, env.Db, why = r.Why)?
   o = options
   o.challenge = B64u(challenge)
   o.timeout = r.Settings.PasskeyTime * 1000
@@ -99,11 +99,11 @@ defn ceremonyOf(ticket, kind, env)
   if value.IsMissing(p)
     return bad
   end
-  c = cepheus.Get(Ceremony, p.Id, env.Db)?
+  c = data.Get(Ceremony, p.Id, env.Db)?
   if value.IsMissing(c) or not value.IsText(dict.Get("Hash", c)) or not crypto.IsSame(hashOf(p.Secret, env.Keys), c.Hash, env.Keys) or c.Kind != kind or c.Ends <= env.Now()
     return bad
   end
-  done = cepheus.Write(list.Concat([cepheus.Expect(p.Id, Ceremony.Hash, c.Hash)], app.Gone(Ceremony, p.Id, env.Db)?), env.Db, why = "ceremony ended")
+  done = data.Write(list.Concat([data.Expect(p.Id, Ceremony.Hash, c.Hash)], app.Gone(Ceremony, p.Id, env.Db)?), env.Db, why = "ceremony ended")
   if result.IsErr(done)
     return bad
   end
@@ -256,7 +256,7 @@ end
 defn handleOf(user, db)
   (** The user handle of a user (WebAuthn's user.id): 16 random bytes, in base64url, kept on him from his first
       passkey; missing before. No e-mail nor name is in it. *)
-  u = cepheus.Get(User, user, db)?
+  u = data.Get(User, user, db)?
   result.Ok(dict.Get("Handle", u))
 end
 
@@ -269,7 +269,7 @@ defn passkeyNew(r)
     handle = B64u(crypto.Random(16, env.Keys))
   end
   rp = rpOf(env)
-  mine = cepheus.Find(2, (p, c) -> {Where: [[p, Passkey.User, r.User.Id], [p, Passkey.Credential, c]], Give: {Id: c}}, r.Db)?
+  mine = data.Find(2, (p, c) -> {Where: [[p, Passkey.User, r.User.Id], [p, Passkey.Credential, c]], Give: {Id: c}}, r.Db)?
   begun("create", r.User.Id, handle, missing, {rp: {id: rp.Id, name: rp.Name}, user: {id: handle, name: r.User.Email, displayName: r.User.Name},
     pubKeyCredParams: [{type: "public-key", alg: a} for a in algs], excludeCredentials: [{type: "public-key", id: x.Id} for x in mine],
     authenticatorSelection: {residentKey: "required", requireResidentKey: true, userVerification: r.Settings.PasskeyCheck}, attestation: "none"}, r)
@@ -285,11 +285,11 @@ defn passkeyAdd(r, x)
   p = made(c, x.Credential, r)?
   p.User = r.User.Id
   p.Name = if x.Name == "" "Passkey" else x.Name end
-  ops = app.Facts(Passkey, cepheus.New(1), p)
+  ops = app.Facts(Passkey, data.New(1), p)
   if value.IsMissing(handleOf(r.User.Id, r.Db)?)
-    ops = list.Append(cepheus.Add(r.User.Id, User.Handle, c.Handle), ops)
+    ops = list.Append(data.Add(r.User.Id, User.Handle, c.Handle), ops)
   end
-  done = cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)
+  done = data.Write(ops, r.Db, by = r.User.Id, why = r.Why)
   if result.IsErr(done) and done.Error.Code == "unique"
     return app.Fail(409, "This passkey is kept already.")
   end
@@ -300,10 +300,10 @@ end
 
 defn passkeysOf(user, db)
   (** The passkeys of a user, as PasskeyRow shows them, the newest first. *)
-  rows = cepheus.Find(2, (p, c) -> {Where: [[p, Passkey.User, user], [p, Passkey.Created, c]], Give: {Id: p, Created: c}, Sort: [cepheus.Desc(c), cepheus.Desc(p)]}, db)?
+  rows = data.Find(2, (p, c) -> {Where: [[p, Passkey.User, user], [p, Passkey.Created, c]], Give: {Id: p, Created: c}, Sort: [data.Desc(c), data.Desc(p)]}, db)?
   out = []
   for x in rows
-    p = cepheus.Get(Passkey, x.Id, db)?
+    p = data.Get(Passkey, x.Id, db)?
     row = {Id: x.Id, Name: dict.GetOr("Name", "", p), Created: x.Created, Verified: p.Verified == true}
     if not value.IsMissing(dict.Get("Last", p))
       row.Last = p.Last
@@ -319,15 +319,15 @@ passkeys(r) = passkeysOf(r.User.Id, r.Db)
 defn passkeyRemove(r)
   (** DELETE /auth/passkeys/:id: one of the user's own, unless it is his last way to sign in. *)
   id = app.IdOf(r.Params.id)
-  p = if value.IsMissing(id) missing else cepheus.Get(Passkey, id, r.Db)? end
+  p = if value.IsMissing(id) missing else data.Get(Passkey, id, r.Db)? end
   if value.IsMissing(p) or not value.Equal(dict.Get("User", p), r.User.Id)
     return app.Missing()
   end
-  u = cepheus.Get(User, r.User.Id, r.Db)?
+  u = data.Get(User, r.User.Id, r.Db)?
   if dict.GetOr("Hash", "", u) == "" and value.Len(passkeysOf(r.User.Id, r.Db)?) <= 1 and value.Len(identitiesOf(r.User.Id, r.Db)?) == 0
     return app.Fail(409, "This is your last way to sign in: add another first.")
   end
-  cepheus.Write(app.Gone(Passkey, id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(app.Gone(Passkey, id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
   note(r, "passkey", "A passkey was taken away: $(dict.GetOr("Name", "", p)).", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   result.Ok(missing)
 end
@@ -347,12 +347,12 @@ defn asserted(c, credential, r)
   cred = credentialOf(credential)?
   resp = cred.response
   rawId = field(cred, "rawId")?
-  found = cepheus.Find(1, p -> {Where: [[p, Passkey.Credential, B64u(rawId)]], Give: {Id: p}}, env.Db)?
+  found = data.Find(1, p -> {Where: [[p, Passkey.Credential, B64u(rawId)]], Give: {Id: p}}, env.Db)?
   if value.Len(found) == 0
     return app.Fail(401, "This passkey is not known here.")
   end
   id = found[1].Id
-  p = cepheus.Get(Passkey, id, env.Db)?
+  p = data.Get(Passkey, id, env.Db)?
   handle = handleOf(p.User, env.Db)?
   given = dict.Get("userHandle", resp)
   if value.IsText(given) and given != "" and not (value.IsText(handle) and given == handle)
@@ -360,8 +360,8 @@ defn asserted(c, credential, r)
   end
   raw = field(resp, "clientDataJSON")?
   hash = clientData(raw, "webauthn.get", c.Challenge, env)?
-  data = field(resp, "authenticatorData")?
-  d = AuthData(data)?
+  authData = field(resp, "authenticatorData")?
+  d = AuthData(authData)?
   if not crypto.IsSame(d.RpIdHash, crypto.Sha256(rpOf(env).Id, env.Keys), env.Keys)
     return wrong("it is for another site.")
   end
@@ -376,7 +376,7 @@ defn asserted(c, credential, r)
   end
   sig = field(resp, "signature")?
   key = encode.Unbase64(p.Key)?
-  signed = "$data$hash"
+  signed = "$authData$hash"
   ok = if p.Alg == -8 crypto.Verify(sig, signed, key, env.Keys)
     else crypto.VerifyWith(sig, signed, key, if p.Alg == -7 "ES256" else if p.Alg == -257 "RS256" else "PS256" end, sslOf(env)?) end
   if not ok
@@ -389,8 +389,8 @@ defn asserted(c, credential, r)
       return app.Fail(401, "This passkey's counter went back: it may be a copy. Use another way to sign in.")
     end
   end
-  done = cepheus.Write([cepheus.Expect(id, Passkey.Count, count), cepheus.Add(id, Passkey.Count, d.Count), cepheus.Add(id, Passkey.Last, env.Now()),
-    cepheus.Add(id, Passkey.Backed, d.Bs)], env.Db, by = p.User, why = r.Why)
+  done = data.Write([data.Expect(id, Passkey.Count, count), data.Add(id, Passkey.Count, d.Count), data.Add(id, Passkey.Last, env.Now()),
+    data.Add(id, Passkey.Backed, d.Bs)], env.Db, by = p.User, why = r.Why)
   if result.IsErr(done)
     return app.Fail(401, "This passkey was used at the same moment: sign in again.")
   end
@@ -410,7 +410,7 @@ defn passkeySignIn(r, x)
     note(r, "signin-failed", "A passkey was refused.")
     return got
   end
-  u = cepheus.Get(User, got.Value.User, env.Db)?
+  u = data.Get(User, got.Value.User, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return app.Fail(401, "This passkey is not known here.")
   end
@@ -472,5 +472,5 @@ defn passkeySignUp(r, x, facts, kinds)
       fields[f] = missing
     end
   end
-  signingUp(r, fields, facts, kinds, hash = "", handle = c.Handle, pow = false, gated = false, extra = (user, thing) -> app.Facts(Passkey, cepheus.New(thing), dict.Put("User", user, p)))
+  signingUp(r, fields, facts, kinds, hash = "", handle = c.Handle, pow = false, gated = false, extra = (user, thing) -> app.Facts(Passkey, data.New(thing), dict.Put("User", user, p)))
 end

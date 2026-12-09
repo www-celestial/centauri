@@ -2,7 +2,7 @@
    each, an issue whole with its samples and the proof of its fix, its state changed (resolved now, in a version, in
    the next; ignored for a time or until more events; reopened), assigned, noted, several at once. Each change is an
    event of the history (issue-resolved...), for the audit trail. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/dict
 use std/json
@@ -29,7 +29,7 @@ end
 
 defn stateCount(state, db)
   (** How many issues are in a state. *)
-  got = cepheus.Find(1, i -> {Where: [[i, Issue.State, state]], Give: {N: cepheus.Count()}}, db)
+  got = data.Find(1, i -> {Where: [[i, Issue.State, state]], Give: {N: data.Count()}}, db)
   if result.IsOk(got) and value.Len(got.Value) > 0 got.Value[1].N else 0 end
 end
 
@@ -39,17 +39,17 @@ defn adminIssues(r, q)
   where = (i, st) -> (if q.State == "all" [[i, Issue.State, st]] else [[i, Issue.State, q.State], [i, Issue.State, st]] end)
   most = if value.IsText(q.Search) r.Settings.IssuesMost else 1000 end
   (* a question holds 12 variables at most: the fields sorted and searched by first, then the others of those rows *)
-  rows = cepheus.Find(12, (i, st, fp, ti, k, pl, sd, f, l, ev, u, tn) -> {
+  rows = data.Find(12, (i, st, fp, ti, k, pl, sd, f, l, ev, u, tn) -> {
     Where: list.Concat(where(i, st), [[i, Issue.Fingerprint, fp], [i, Issue.Title, ti], [i, Issue.Kind, k], [i, Issue.Place, pl], [i, Issue.Side, sd],
       [i, Issue.First, f], [i, Issue.Last, l], [i, Issue.Events, ev], [i, Issue.Users, u], [i, Issue.Tenants, tn]]),
     Give: {Id: i, State: st, Fingerprint: fp, Title: ti, Kind: k, Place: pl, Side: sd, First: f, Last: l, Events: ev, Users: u, Tenants: tn},
-    Sort: [cepheus.Desc(l), cepheus.Desc(i)], Limit: most}, db)?
+    Sort: [data.Desc(l), data.Desc(i)], Limit: most}, db)?
   needle = if value.IsText(q.Search) text.Lower(q.Search) else missing end
   kept = list.Take(1000, [x for x in rows if value.IsMissing(needle) or text.Contains(needle, text.Lower("$(x.Title) $(x.Place) $(x.Kind) $(x.Fingerprint)"))])
   more = dict.Dict()
   if value.Len(kept) > 0
-    for x in cepheus.Find(5, (i, fp, v, a, al) -> {Where: [[i, Issue.Fingerprint, fp], cepheus.In(i, [x.Id for x in kept]), cepheus.Optional([i, Issue.Version, v]),
-      cepheus.Optional([i, Issue.Assignee, a]), cepheus.Optional([i, Issue.Alert, al])], Give: {Id: i, Version: v, Assignee: a, Alert: al}}, db)?
+    for x in data.Find(5, (i, fp, v, a, al) -> {Where: [[i, Issue.Fingerprint, fp], data.In(i, [x.Id for x in kept]), data.Optional([i, Issue.Version, v]),
+      data.Optional([i, Issue.Assignee, a]), data.Optional([i, Issue.Alert, al])], Give: {Id: i, Version: v, Assignee: a, Alert: al}}, db)?
       more["$(x.Id)"] = x
     end
   end
@@ -61,7 +61,7 @@ end
 defn adminIssuesSummary(r)
   (** GET /admin/issues/summary: for the dashboard's strip. *)
   since = r.Now - 86400
-  got = cepheus.Find(2, (i, f) -> {Where: [[i, Issue.First, f], cepheus.Above(f, since)], Give: {N: cepheus.Count()}}, r.Db)?
+  got = data.Find(2, (i, f) -> {Where: [[i, Issue.First, f], data.Above(f, since)], Give: {N: data.Count()}}, r.Db)?
   result.Ok({New: if value.Len(got) > 0 got[1].N else 0 end, Regressed: stateCount("regressed", r.Db), Open: stateCount("open", r.Db), Version: VersionOf(r.Env)})
 end
 
@@ -79,14 +79,14 @@ end
 defn adminIssue(r)
   (** GET /admin/issues/:id: an issue whole. *)
   id = IdOf(r.Params.id)
-  i = if value.IsMissing(id) missing else cepheus.Get(Issue, id, r.Db)? end
+  i = if value.IsMissing(id) missing else data.Get(Issue, id, r.Db)? end
   if value.IsMissing(i) or value.IsMissing(dict.Get("Fingerprint", i))
     return Missing()
   end
   d = detailOf(i)
   deploys = Deploys(r.Db)?
-  samples = cepheus.Find(4, (x, at, v, dt) -> {Where: [[x, IssueEvent.Issue, id], [x, IssueEvent.At, at], [x, IssueEvent.Version, v], [x, IssueEvent.Detail, dt]],
-    Give: {Id: x, At: at, Version: v, Detail: dt}, Sort: [cepheus.Desc(at), cepheus.Desc(x)], Limit: 200}, r.Db)?
+  samples = data.Find(4, (x, at, v, dt) -> {Where: [[x, IssueEvent.Issue, id], [x, IssueEvent.At, at], [x, IssueEvent.Version, v], [x, IssueEvent.Detail, dt]],
+    Give: {Id: x, At: at, Version: v, Detail: dt}, Sort: [data.Desc(at), data.Desc(x)], Limit: 200}, r.Db)?
   hours = HoursOf(i.Hours)
   link = dict.Get("IssuesTraceLink", r.Settings)
   first = list.First([s for s in samples if value.IsText(s.Detail) and text.Contains("\"Trace\"", s.Detail)])
@@ -121,7 +121,7 @@ end
 
 defn routeHours(route, db)
   (** The hours of a route as the processes wrote them: [{Hour, Requests, Errors, Sketch}], those of every process. *)
-  rows = cepheus.Find(3, (x, k, dt) -> {Where: [[x, RouteHour.Key, k], cepheus.Prefix(k, "$route|"), [x, RouteHour.Detail, dt]], Give: {Detail: dt}, Limit: 20000}, db)?
+  rows = data.Find(3, (x, k, dt) -> {Where: [[x, RouteHour.Key, k], data.Prefix(k, "$route|"), [x, RouteHour.Detail, dt]], Give: {Detail: dt}, Limit: 20000}, db)?
   out = []
   for x in rows
     got = json.Parse(x.Detail)
@@ -204,7 +204,7 @@ defn changedIssue(r, id, x)
   (** An issue's state changed as x says (api.IssueChange, or Do assign with User): an Ok of its new row, a 404 for no
       issue, a 422 for a change that can't be. Written with an Expect of its count of events and its state: an event
       that came meanwhile, or another admin, makes it a 409 to read again. *)
-  i = if value.IsMissing(IdOf(id)) missing else cepheus.Get(Issue, IdOf(id), r.Db)? end
+  i = if value.IsMissing(IdOf(id)) missing else data.Get(Issue, IdOf(id), r.Db)? end
   if value.IsMissing(i) or value.IsMissing(dict.Get("Fingerprint", i))
     return Missing("There is no such issue.")
   end
@@ -247,7 +247,7 @@ defn changedIssue(r, id, x)
     user = dict.Get("User", x)
     if value.IsSome(user)
       k = kindNamed("centauri_user", r.Env)
-      u = if value.IsMissing(k) missing else cepheus.Get(k, user, r.Db)? end
+      u = if value.IsMissing(k) missing else data.Get(k, user, r.Db)? end
       if value.IsMissing(u) or dict.Get("Super", u) != true
         return Fail(422, "Check the fields.", fields = {User: "A super-admin of the platform."})
       end
@@ -259,9 +259,9 @@ defn changedIssue(r, id, x)
   d = dict.Dict([p for p in dict.Pairs(d) if value.IsSome(p.Value)])
   fields.State = state
   fields.Detail = json.Text(d)
-  ops = list.Concat([cepheus.Expect(n, Issue.Events, i.Events), cepheus.Expect(n, Issue.State, i.State)], changes(Issue, n, i, fields))
-  ops = list.Concat(ops, Facts(Event, cepheus.New(1), {At: now, Kind: kind, User: by, Ip: dict.GetOr("Ip", "", r), Route: r.Route, Detail: text.Trim("$(i.Title) [$(i.Fingerprint)] $said")}))
-  cepheus.Write(ops, r.Db, by = by, why = r.Why)?
+  ops = list.Concat([data.Expect(n, Issue.Events, i.Events), data.Expect(n, Issue.State, i.State)], changes(Issue, n, i, fields))
+  ops = list.Concat(ops, Facts(Event, data.New(1), {At: now, Kind: kind, User: by, Ip: dict.GetOr("Ip", "", r), Route: r.Route, Detail: text.Trim("$(i.Title) [$(i.Fingerprint)] $said")}))
+  data.Write(ops, r.Db, by = by, why = r.Why)?
   result.Ok(IssueRowOf(n, dict.Merge(i, fields)))
 end
 
@@ -272,16 +272,16 @@ defn adminIssueNote(r, x)
   (** POST /admin/issues/:id/notes: a note of a super-admin, the 50 newest kept. *)
   Retry(defn ()
     n = IdOf(r.Params.id)
-    i = if value.IsMissing(n) missing else cepheus.Get(Issue, n, r.Db)? end
+    i = if value.IsMissing(n) missing else data.Get(Issue, n, r.Db)? end
     if value.IsMissing(i) or value.IsMissing(dict.Get("Fingerprint", i))
       return Missing("There is no such issue.")
     end
     d = detailOf(i)
     d.Notes = list.Take(50, list.Prepend({At: r.Now, By: r.User.Id, Text: x.Text}, dict.GetOr("Notes", [], d)))
-    ops = list.Concat([cepheus.Expect(n, Issue.Detail, i.Detail)], changes(Issue, n, i, {Detail: json.Text(d)}))
-    ops = list.Concat(ops, Facts(Event, cepheus.New(1), {At: r.Now, Kind: "issue-note", User: r.User.Id, Ip: dict.GetOr("Ip", "", r), Route: r.Route,
+    ops = list.Concat([data.Expect(n, Issue.Detail, i.Detail)], changes(Issue, n, i, {Detail: json.Text(d)}))
+    ops = list.Concat(ops, Facts(Event, data.New(1), {At: r.Now, Kind: "issue-note", User: r.User.Id, Ip: dict.GetOr("Ip", "", r), Route: r.Route,
       Detail: "$(i.Title) [$(i.Fingerprint)]"}))
-    cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+    data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
     result.Ok(missing)
   end)
 end
@@ -307,15 +307,15 @@ defn RouteHoursWritten(env, routes)
     x = p.Value
     key = "$(p.Key)|$(x.Hour)|$(env.Prefix)"
     sk = if dict.Has("Sketch", x) x.Sketch else Sketched(dict.Dict(), list.Sort(dict.GetOr("Times", [], x))) end
-    found = cepheus.Find(2, (h, dt) -> {Where: [[h, RouteHour.Key, key], [h, RouteHour.Detail, dt]], Give: {Id: h, Detail: dt}}, env.Db)?
+    found = data.Find(2, (h, dt) -> {Where: [[h, RouteHour.Key, key], [h, RouteHour.Detail, dt]], Give: {Id: h, Detail: dt}}, env.Db)?
     was = if value.Len(found) > 0 result.UnwrapOr({}, json.Parse(found[1].Detail)) else {} end
     old = dict.Dict([{Key: text.Number(q.Key), Value: q.Value} for q in dict.Pairs(dict.GetOr("Sketch", {}, was))])
     d = {Route: p.Key, Hour: x.Hour, Requests: dict.GetOr("Requests", 0, was) + x.Requests, Errors: dict.GetOr("Errors", 0, was) + dict.GetOr("Errors", 0, x),
       Sketch: SketchMerged(old, sk), Version: VersionOf(env)}
     if value.Len(found) == 0
-      cepheus.Insert(RouteHour, {Key: key, Hour: x.Hour, Detail: json.Text(d)}, env.Db, why = "route hour")?
+      data.Insert(RouteHour, {Key: key, Hour: x.Hour, Detail: json.Text(d)}, env.Db, why = "route hour")?
     else
-      cepheus.Write([cepheus.Retract(found[1].Id, RouteHour.Detail, found[1].Detail), cepheus.Add(found[1].Id, RouteHour.Detail, json.Text(d))], env.Db, why = "route hour")?
+      data.Write([data.Retract(found[1].Id, RouteHour.Detail, found[1].Detail), data.Add(found[1].Id, RouteHour.Detail, json.Text(d))], env.Db, why = "route hour")?
     end
   end
   result.Ok(missing)
@@ -325,13 +325,13 @@ defn RouteHoursPruned(env)
   (** The hours of the routes older than APP_ISSUES_KEEP days let go, 500 at most at once: what the admin's sampler
       asks at each new hour, so that they stay bounded whatever the uptime. An Ok of how many went. *)
   low = Hour(env.Now()) - env.Settings.IssuesKeep * 24
-  old = cepheus.Find(2, (h, at) -> {Where: [[h, RouteHour.Hour, at], cepheus.Below(at, low)], Give: {Id: h}, Limit: 500}, env.Db)?
+  old = data.Find(2, (h, at) -> {Where: [[h, RouteHour.Hour, at], data.Below(at, low)], Give: {Id: h}, Limit: 500}, env.Db)?
   ops = []
   for x in old
     ops = list.Concat(ops, Gone(RouteHour, x.Id, env.Db)?)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, why = "route hours kept")?
+    data.Write(ops, env.Db, why = "route hours kept")?
   end
   result.Ok(value.Len(old))
 end

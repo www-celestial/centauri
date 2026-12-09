@@ -7,7 +7,7 @@
       Hello = api.Get("/hello", out = check.Record({Text: check.Text()}), role = api.Public)
       hello(r) = {Text: "Hello!"}
       Of([Module("hello", serve = [Serve(Hello, hello)])]).Endpoints[1].Name --> "GET /hello" *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/bug
 use std/check
@@ -34,22 +34,22 @@ use std/value
 (** A route: an endpoint of a contract and its handler. The handler is handler(r) for an endpoint that takes nothing,
     handler(r, x) for one with a body or a query, x read through its shape. It gives a value, which leaves through the
     endpoint's out (only the fields it declares), or an Err (Fail, or one of Cepheus, passed on by ?). A page endpoint
-    (out = api.Page) gives its rows, at most r.Limit of them after r.After, as cepheus.Find gives them with Limit:
+    (out = api.Page) gives its rows, at most r.Limit of them after r.After, as data.Find gives them with Limit:
     r.Limit, After: r.After; Centauri makes the page and its cursor.
 
       Serve(api.Get("/ping", role = api.Public), r -> missing).Endpoint.Path --> "/ping" *)
 Serve(endpoint, handler) = {Endpoint: endpoint, Handler: handler}
 
 (** A kind of Cepheus that keeps its name and fields for the administration, which lists the kinds and their things:
-    cepheus.Kind, and keys more, in small letters so that they meet no field. secret names the fields that hold a
+    data.Kind, and keys more, in small letters so that they meet no field. secret names the fields that hold a
     secret, as the hash of a password or a token: the administration never sends them to a page (it shows "(secret)")
     and never changes them. title names the field that names a thing where a link shows it (an invoice's Number);
     missing, its first field of text, not secret.
 
-      Kind("note", {Text: cepheus.Text()})["name"] --> "note"
-      Kind("key", {Hash: cepheus.Text()}, secret = ["Hash"])["secret"] --> ["Hash"]
-      Kind("invoice", {Number: cepheus.Int()}, title = "Number")["title"] --> "Number" *)
-Kind(name, fields, secret = [], title = missing) = cepheus.Kind(name, fields) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
+      Kind("note", {Text: data.Text()})["name"] --> "note"
+      Kind("key", {Hash: data.Text()}, secret = ["Hash"])["secret"] --> ["Hash"]
+      Kind("invoice", {Number: data.Int()}, title = "Number")["title"] --> "Number" *)
+Kind(name, fields, secret = [], title = missing) = data.Kind(name, fields) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
   then dict.Put("title", title)
 
 (** A module: its name, its kinds and rules of Cepheus, its routes (Serve), and for a module of the framework, who
@@ -67,8 +67,8 @@ Kind(name, fields, secret = [], title = missing) = cepheus.Kind(name, fields) th
 
       Module("notes", serve = []).Name --> "notes" *)
 Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
-  migrations = [], ends = missing, pages = missing, messages = missing) = {Name: name, Kinds: kinds, Rules: rules, Serve: serve, Who: who, Settings: settings, Start: start, Key: key,
-  Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends, Pages: pages, Messages: messages}
+  migrations = [], ends = missing, pages = missing, messages = missing, first = missing) = {Name: name, Kinds: kinds, Rules: rules, Serve: serve, Who: who, Settings: settings, Start: start, Key: key,
+  Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends, Pages: pages, Messages: messages, First: first}
 
 (** The roles of an app unless it names its own: each role with the roles it includes. owner and admin manage the
     members of their tenant (the endpoints of auth need admin); member is the role of every user who signs up. *)
@@ -206,7 +206,7 @@ defn Start(a, s, db, readDb = missing, clock = missing)
   state.Browser = browser
   state.Geo = geo
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
-  env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)),
+  env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
     Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: a.Pages,
     Started: sys.Now(), Prefix: "$(encode.Hex(crypto.Random(3, keys)))-", Guards: guards,
     Expanded: dict.Dict([{Key: r, Value: Expand([r], a.Roles)} for r in dict.Keys(a.Roles)]),
@@ -362,33 +362,39 @@ end
 
 defn Run(a)
   (** Serves an app until a stop signal: reads its settings from the environment (each from APP_ and its name; a
-      wrong or missing one stops the start, with all of them named), connects to Cepheus with the kinds of every
-      module (Cepheus declares those it lacks: adding a field needs no migration), defines the rules, starts the
+      wrong or missing one stops the start, with all of them named) and from its file of settings (SettingsFile),
+      opens its database (DatabaseUrl: Cepheus, PostgreSQL, MySQL or MariaDB, SQLite) with the kinds of every module
+      (each backend declares those it lacks: adding a field needs no migration), defines the rules, starts the
       modules' keepers, and serves, with TLS when Cert and Key are given, and /metrics on 127.0.0.1:AdminPort when it
-      is given. Without APP_CEPHEUS_URL in dev, the database is a fork in memory, which keeps nothing. *)
+      is given. Without a database in dev, the database is a fork in memory, which keeps nothing. At the first launch,
+      with a file of settings and no database (or Setup on), it serves the setup page first (Setup), reached with the
+      code it prints, and goes on with what the page wrote. *)
   started = sys.Now()
   got = Load(a.Fields, defaults = a.Defaults)
   if result.IsErr(got)
     stop(got.Error)
   end
   s = got.Value
-  db = missing
-  readDb = missing
-  if value.IsMissing(dict.Get("CepheusUrl", s))
-    log.Warn("no APP_CEPHEUS_URL: the database is in memory, and nothing is kept")
-    db = ready("database", cepheus.Fork(cepheus.Empty, a.Kinds))
-  else
-    connected = cepheus.Connect(s.CepheusUrl, a.Kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s))
-    if result.IsErr(connected) and not value.IsMissing(Retyped(dict.GetOr("Message", "", connected.Error)))
-      stop([Retyped(connected.Error.Message)])
+  if s.Setup == "on"
+    ready("setup", Setup(a, s))
+    got = Load(a.Fields, defaults = a.Defaults)
+    if result.IsErr(got)
+      stop(got.Error)
     end
-    db = ready("connect", connected)
-    if s.GetDb == "read"
-      readDb = ready("connect with the token that reads", cepheus.Connect(s.CepheusUrl, a.Kinds, token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s)))
-    end
+    s = got.Value
+    s.Setup = "off"
   end
+  if value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s))
+    log.Warn("no APP_DATABASE_URL: the database is in memory, and nothing is kept")
+  end
+  dbs = OpenDb(a, s)
+  if result.IsErr(dbs) and not value.IsMissing(Retyped(dict.GetOr("Message", "", dbs.Error)))
+    stop([Retyped(dbs.Error.Message)])
+  end
+  db = ready("connect", dbs).Db
+  readDb = dbs.Value.ReadDb
   if value.Len(a.Rules) > 0
-    ready("rules", cepheus.Define(a.Rules, db))
+    ready("rules", data.Define(a.Rules, db))
   end
   env = ready("start", Start(a, s, db, readDb = readDb))
   wrong = []
@@ -427,6 +433,52 @@ defn Run(a)
     flushOtel(env.State.Otel)   (* what waits leaves before the process does *)
   end
   ready("serve", served)
+end
+
+defn OpenDb(a, s)
+  (** The database of an app's settings, with the kinds of its modules: an Ok of {Db, ReadDb}. DatabaseUrl (or
+      CepheusUrl) names it: cepheus:// with CepheusToken and CepheusCa, postgres://, mysql:// or mariadb://, sqlite:PATH,
+      the bytes of files of SQL kept where FilesUrl says; without either, a fork of Cepheus's Empty in memory. ReadDb is
+      the connection of CepheusReadToken when GetDb is read. *)
+  url = dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)
+  if value.IsMissing(url)
+    return result.Ok({Db: data.Fork(data.Empty, a.Kinds)?, ReadDb: missing})
+  end
+  db = data.Open(url, a.Kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s), files = dict.Get("FilesUrl", s))?
+  readDb = if dict.Get("GetDb", s) == "read" data.Open(url, a.Kinds, token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s))? else missing end
+  result.Ok({Db: db, ReadDb: readDb})
+end
+
+defn Move(a)
+  (** A program that copies all the data of an app to another database, empty, of any backend (data.Move): APP_MOVE_TO
+      its URL and APP_MOVE_FILES where the bytes of files go there (on SQL), the app's own database as Run opens it.
+      Stop the app first, then start it on the new database (APP_DATABASE_URL, or the file of settings, which this
+      program rewrites when the app has one). A task of the app runs it: cesia do move. *)
+  got = Load(a.Fields, defaults = a.Defaults)
+  if result.IsErr(got)
+    stop(got.Error)
+  end
+  s = got.Value
+  to = sys.Env("APP_MOVE_TO")
+  if not value.IsText(to)
+    stop(["APP_MOVE_TO: the URL of the database to move to, as postgres://app@localhost/app."])
+  end
+  files = sys.Env("APP_MOVE_FILES")
+  from = ready("connect", OpenDb(a, s)).Db
+  target = ready("connect to APP_MOVE_TO", data.Open(to, a.Kinds, files = files))
+  moved = ready("move", data.Move(from, target, a.Kinds, why = "moved by cesia do move"))
+  data.Close(target)
+  io.Print("moved $(moved.Things) things, $(moved.Files) files and $(moved.Links) links to $(data.Backend(target)) in $(math.Round(moved.Seconds)) s$(if value.Len(moved.Skipped) > 0 "; $(value.Len(moved.Skipped)) files whose owner was erased stayed behind" else "" end).")
+  path = dict.Get("SettingsFile", s)
+  if value.IsText(path)
+    kept = dict.Put("DatabaseUrl", to, if sys.Exists(path) ready("settings", Parsed(ready("settings", sys.Read(path)))) else {} end)
+    kept = if value.IsText(files) dict.Put("FilesUrl", files, kept) else kept end
+    ready("settings", sys.Write("$path.part", Written(kept), private = true))
+    ready("settings", sys.Rename("$path.part", path))
+    io.Print("$path names it: the app uses it from its next start.")
+  else
+    io.Print("Start the app with APP_DATABASE_URL set to it.")
+  end
 end
 
 (* The spans, metrics and logs a tracer of std/otel still holds, sent before the process ends. A function of its own, so

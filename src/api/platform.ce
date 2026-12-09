@@ -84,9 +84,22 @@ AdminThingHistory = Get("/admin/data/:kind/:id/history", out = check.List(Change
 AdminCreate = Post("/admin/data/:kind", body = check.Record({Fields: check.Text(2, 1000000, lines = true)}), out = ThingRow, role = Super,
   about = "Makes a thing.")
 
-(** A thing of a kind of the app deleted by a super-admin, as cepheus.Delete: its links and the rules of the database
+(** A thing of a kind of the app deleted by a super-admin, as data.Delete: its links and the rules of the database
     may refuse it (409, saying why). *)
 AdminDelete = Delete("/admin/data/:kind/:id", out = check.Record({Id: check.Id()}), role = Super, about = "Deletes a thing.")
+
+(** The database of the app: its backend (cepheus, postgres, mysql or sqlite) and the count of its kinds. *)
+AdminDatabase = Get("/admin/database", out = check.Record({Backend: check.Text(0, 20), Kinds: check.Int(0)}), role = Super,
+  about = "The backend of the database.")
+
+(** All the data of the app copied to another database, empty, of any backend, as data.Move does it: To its URL, as
+    APP_DATABASE_URL takes it, Files where the bytes of files go there, on SQL. When the app has a file of settings
+    (SettingsFile), it then names the new database, and the app uses it from its next start; else set
+    APP_DATABASE_URL. The history stays with the old database. Skipped counts the files whose bytes can't be read any
+    more (their owner was erased). *)
+AdminMove = Post("/admin/move", body = check.Record({To: check.Secret(1, 2000), Files: check.Secret(1, 2000, optional = true)}),
+  out = check.Record({Backend: check.Text(0, 20), Things: check.Int(0), Files: check.Int(0), Links: check.Int(0), Skipped: check.Int(0),
+  Seconds: check.Float(0), Written: check.Bool()}), role = Super, about = "Moves all the data to another database.")
 
 (** The fields of a thing changed by a super-admin: Fields, a JSON object of the fields to change, each read through the
     shape of its type (a date in seconds since 1970); a secret field is refused. The thing as it is now comes back. *)
@@ -239,7 +252,7 @@ AdminShows = [AdminSeries, AdminTail, AdminLogTail]
 
 (** The endpoints of the app's part of the administration, served by package app. *)
 AdminOfApp = [AdminApp, AdminSettings, AdminLogs, AdminEndpoints, AdminMetrics, AdminEvents, AdminKinds, AdminData, AdminEdit, AdminFacets,
-  AdminThingHistory, AdminCreate, AdminDelete]
+  AdminThingHistory, AdminCreate, AdminDelete, AdminDatabase, AdminMove]
 
 (** The endpoints of the accounts' part, served by package auth. *)
 AdminOfAccounts = [AdminStats, AdminUsers, AdminUser, AdminDisable, AdminEnable, AdminSignOut, AdminSuper, AdminTenants, AdminTenant, AdminRoles,

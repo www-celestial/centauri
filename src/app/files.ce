@@ -9,7 +9,7 @@
    the bytes the server holds; the client sends the rest with Upload-Offset and Upload-Length, and a wrong offset gets
    a 409 that says the right one. A download has a strong ETag and honours If-Range, so that a download cut goes on
    from where it stopped (Chrome's own downloads do) and never mixes two versions of a file. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/dict
 use std/encode
 use std/crypto
@@ -25,13 +25,13 @@ defn Files(name, more = {})
   (** A kind of files of the app, as scans of invoices: each thing a file, with its tenant, its name, its size, its
       media type (checked by its first bytes), its parts (their ids, in order, and the size of each but the last), its
       owner (the thing whose key seals its bytes: the tenant, unless the handler says otherwise) and when it came; and
-      the fields of more, a kind's own (an image's width and height). Erasing the owner's key (cepheus.Erase) makes
+      the fields of more, a kind's own (an image's width and height). Erasing the owner's key (data.Erase) makes
       every file of his unreadable, everywhere.
 
         Files("scan")["name"] --> "scan"
-        dict.Has("Width", Files("photo", more = {Width: cepheus.Int()})) --> true *)
-  Kind(name, dict.Merge({Tenant: cepheus.Link(), Name: cepheus.Text(), Size: cepheus.Int(), Type: cepheus.Text(), Parts: cepheus.Text(),
-    PartSize: cepheus.Int(), Owner: cepheus.Link(), Created: cepheus.Date()}, more))
+        dict.Has("Width", Files("photo", more = {Width: data.Int()})) --> true *)
+  Kind(name, dict.Merge({Tenant: data.Link(), Name: data.Text(), Size: data.Int(), Type: data.Text(), Parts: data.Text(),
+    PartSize: data.Int(), Owner: data.Link(), Created: data.Date()}, more))
 end
 
 (* The first bytes of the types an upload may declare, as their formats define them: a declared type is believed only
@@ -171,11 +171,11 @@ end
 
 defn uploading(key, env)
   (** The upload of a key that went on so far, {Id, Parts, Held, Length, Type, Name, PartSize}, or missing. *)
-  rows = cepheus.Find(1, u -> {Where: [[u, Uploading.Key, key]], Give: {Id: u}}, env.Db)?
+  rows = data.Find(1, u -> {Where: [[u, Uploading.Key, key]], Give: {Id: u}}, env.Db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  u = cepheus.Get(Uploading, rows[1].Id, env.Db)?
+  u = data.Get(Uploading, rows[1].Id, env.Db)?
   result.Ok(if value.IsMissing(u) missing else dict.Put("Id", rows[1].Id, u) end)
 end
 
@@ -297,9 +297,9 @@ end
 defn putPart(bytes, n, owner, r)
   (** A part of a file: an Ok of its id, a file of the vault, or a fact of a fork. *)
   if r.Env.Forked
-    return cepheus.Insert(Bytes, {Bytes: bytes}, r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
+    return data.Insert(Bytes, {Bytes: bytes}, r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
   end
-  cepheus.Put(Parts, "$n", bytes, r.Db, owner = owner, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
+  data.Put(Parts, "$n", bytes, r.Db, owner = owner, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
 end
 
 defn FileOf(bytes, name = "file", type = "application/octet-stream")
@@ -314,7 +314,7 @@ end
 defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
   (** Stores an uploaded file, as it comes, by parts of UploadPart bytes, then its thing of a kind of Files, in the
       tenant of who asks, sealed under the key of owner (the tenant unless given), with more fields of the kind if
-      given: an Ok of its id. ops are more operations written in the group that makes the thing (cepheus.New(1)): an
+      given: an Ok of its id. ops are more operations written in the group that makes the thing (data.New(1)): an
       Expect that the group is refused without, a link to it, the facts of a job (jobs.Later) that exists if and only
       if the file does. The file is never whole in memory: one part at most. A file cut short, or a part or a group
       the database refuses, leaves no file (its parts written are deleted). *)
@@ -373,9 +373,9 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
     forgetUpload(resume, r)
     return failed
   end
-  data = dict.Merge(fields, {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
+  fields2 = dict.Merge(fields, {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
     Parts: text.Join(" ", ["$i" for i in ids]), PartSize: size, Owner: key, Created: r.Now})
-  made = cepheus.Write(list.Concat(Facts(kind, cepheus.New(1), data), ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
+  made = data.Write(list.Concat(Facts(kind, data.New(1), fields2), ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
   made = if result.IsOk(made) result.Ok(made.Value.Things[1]) else made end
   if result.IsErr(made)
     dropParts(ids, r)
@@ -386,8 +386,8 @@ end
 
 defn partSizeOf(resume, r)
   (** The size of the parts of an upload that goes on: that of its first parts, whatever UploadPart says now. *)
-  rows = cepheus.Find(1, u -> {Where: [[u, Uploading.Key, resume.Key]], Give: {Id: u}}, r.Db)
-  u = if result.IsOk(rows) and value.Len(rows.Value) > 0 cepheus.Get(Uploading, rows.Value[1].Id, r.Db) else result.Ok(missing) end
+  rows = data.Find(1, u -> {Where: [[u, Uploading.Key, resume.Key]], Give: {Id: u}}, r.Db)
+  u = if result.IsOk(rows) and value.Len(rows.Value) > 0 data.Get(Uploading, rows.Value[1].Id, r.Db) else result.Ok(missing) end
   if result.IsOk(u) and value.IsDict(u.Value) u.Value.PartSize else r.Settings.UploadPart end
 end
 
@@ -395,9 +395,9 @@ defn heldOn(resume, ids, size, file, r)
   (** An upload cut short that may go on: its whole parts kept with its key, and the Err of the cut, a 400 whose
       Upload-Offset says where to go on from. *)
   held = value.Len(ids) * size
-  data = {Key: resume.Key, Parts: text.Join(" ", ["$i" for i in ids]), Held: held, Length: file.Size, Type: file.Type, Name: file.Name, PartSize: size, At: resume.At}
-  wrote = if value.IsMissing(resume.Id) cepheus.Write(Facts(Uploading, cepheus.New(1), data), r.Db, why = r.Why)
-    else cepheus.Write([cepheus.Add(resume.Id, Uploading.Parts, data.Parts), cepheus.Add(resume.Id, Uploading.Held, held)], r.Db, why = r.Why) end
+  fields2 = {Key: resume.Key, Parts: text.Join(" ", ["$i" for i in ids]), Held: held, Length: file.Size, Type: file.Type, Name: file.Name, PartSize: size, At: resume.At}
+  wrote = if value.IsMissing(resume.Id) data.Write(Facts(Uploading, data.New(1), fields2), r.Db, why = r.Why)
+    else data.Write([data.Add(resume.Id, Uploading.Parts, fields2.Parts), data.Add(resume.Id, Uploading.Held, held)], r.Db, why = r.Why) end
   if result.IsErr(wrote)
     dropParts(ids, r)
     return wrote
@@ -410,7 +410,7 @@ defn forgetUpload(resume, r)
   if value.IsSome(resume) and value.IsSome(resume.Id)
     ops = Gone(Uploading, resume.Id, r.Db)
     if result.IsOk(ops) and value.Len(ops.Value) > 0
-      _ = cepheus.Write(ops.Value, r.Db, why = r.Why)
+      _ = data.Write(ops.Value, r.Db, why = r.Why)
     end
   end
 end
@@ -421,10 +421,10 @@ defn dropParts(ids, r)
     if r.Env.Forked
       ops = Gone(Bytes, id, r.Db)
       if result.IsOk(ops) and value.Len(ops.Value) > 0
-        _ = cepheus.Write(ops.Value, r.Db, why = r.Why)
+        _ = data.Write(ops.Value, r.Db, why = r.Why)
       end
     else
-      _ = cepheus.Delete(Parts, id, r.Db, why = r.Why)
+      _ = data.Delete(Parts, id, r.Db, why = r.Why)
     end
   end
 end
@@ -475,10 +475,10 @@ allDigits(s) = text.ByteLength(s) > 0 and text.ByteLength(s) <= 15 and value.IsM
 defn readPart(id, from, n, r)
   (** n bytes of a part from its byte from (from 0). *)
   if r.Env.Forked
-    b = cepheus.Get(Bytes, id, r.Db)?
+    b = data.Get(Bytes, id, r.Db)?
     return result.Ok(text.ByteSlice(from + 1, from + n, b.Bytes))
   end
-  cepheus.Read(Parts, id, r.Db, from = from, len = n)
+  data.Read(Parts, id, r.Db, from = from, len = n)
 end
 
 defn disposition(name)
@@ -501,7 +501,7 @@ defn Download(kind, id, r)
 end
 
 defn Sent(f, id, r, headers, fresh = false)
-  (** The answer that sends a file, f its fields as cepheus.Get gives them and id its id, with these headers and then
+  (** The answer that sends a file, f its fields as data.Get gives them and id its id, with these headers and then
       its strong ETag, whole or the range its Range header asks (206; If-Range of another version gets the whole file),
       read part by part as it goes: never whole in memory. With fresh, a request whose If-None-Match names its ETag
       gets a 304 without a body, as a cache asks again of a file that never changes. It checks no right: the caller
@@ -554,7 +554,7 @@ end
 partIds(f) = [text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", f)) if x != ""]   (* The ids of a file's parts, in order. *)
 
 defn Contents(f, r, most = missing)
-  (** An Ok of the whole bytes of a file, f its fields as cepheus.Get gives them: for a program that needs a file whole,
+  (** An Ok of the whole bytes of a file, f its fields as data.Get gives them: for a program that needs a file whole,
       as an image's decoder does; a 413 past most bytes, before a part is read. It checks no right: the caller read f
       through Own, or a job through the thing that names it. *)
   if value.IsSome(most) and f.Size > most
@@ -574,12 +574,12 @@ defn Remove(kind, id, r, ops = [])
   (** Deletes a file of a kind of Files: its thing, with ops in the same group (an Expect, a link taken away, a job),
       then its parts. An Ok, or the Err of the group, and then nothing is deleted. It checks no right: the caller read
       the file through Own, or a job through the thing that names it. *)
-  f = cepheus.Get(kind, id, r.Db)?
+  f = data.Get(kind, id, r.Db)?
   if value.IsMissing(f)
     return result.Ok(missing)
   end
   gone = Gone(kind, id, r.Db)?
-  cepheus.Write(list.Concat(gone, ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
+  data.Write(list.Concat(gone, ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
   dropParts(partIds(f), r)
   result.Ok(missing)
 end

@@ -4,7 +4,7 @@
    secret, so the time of a reply tells nothing of it. The cookie is __Host-sid over https (the browser then insists on
    Secure, Path=/ and no Domain, so no other subdomain can set it), HttpOnly (no script reads it), SameSite=Strict (no
    page of another site sends it). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use std/crypto
 use std/dict
@@ -46,7 +46,7 @@ defn NewSession(user, member, tenant, req, env, thing = 1)
   secret = encode.Hex(crypto.Random(32, env.Keys))
   now = env.Now()
   agent = dict.GetOr("user-agent", "", dict.Dict([{Key: text.Lower(h.Name), Value: h.Value} for h in req.Headers]))
-  ops = app.Facts(Session, cepheus.New(thing), {User: user, Member: member, Tenant: tenant, Hash: hashOf(secret, env.Keys), Started: now,
+  ops = app.Facts(Session, data.New(thing), {User: user, Member: member, Tenant: tenant, Hash: hashOf(secret, env.Keys), Started: now,
     Seen: now, Ends: now + env.Settings.SessionMax, Ip: dict.GetOr("Ip", "", req), Agent: text.ByteSlice(1, list.Min([300, text.ByteLength(agent)]), agent)})
   {Ops: ops, Value: id -> "$id.$secret"}
 end
@@ -85,7 +85,7 @@ defn Who(req, env)
   if value.IsMissing(p)
     return result.Ok(missing)
   end
-  s = cepheus.Get(Session, p.Id, env.Db)?
+  s = data.Get(Session, p.Id, env.Db)?
   if value.IsMissing(s) or not value.IsText(s.Hash) or not crypto.IsSame(hashOf(p.Secret, env.Keys), s.Hash, env.Keys)
     return result.Ok(missing)
   end
@@ -93,20 +93,20 @@ defn Who(req, env)
   if now >= s.Ends or now >= s.Seen + env.Settings.SessionIdle
     return result.Ok(missing)
   end
-  u = cepheus.Get(User, s.User, env.Db)?
+  u = data.Get(User, s.User, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return result.Ok(missing)
   end
   roles = []
   if not value.IsMissing(s.Member)
-    m = cepheus.Get(Member, s.Member, env.Db)?
+    m = data.Get(Member, s.Member, env.Db)?
     if value.IsMissing(m) or value.IsMissing(m.Tenant)
       return result.Ok(missing)
     end
     roles = app.RolesOf(m.Roles, env)
   end
   if now - s.Seen > 300
-    fiber.Spawn(() -> cepheus.Write([cepheus.Expect(p.Id, Session.Seen, s.Seen), cepheus.Add(p.Id, Session.Seen, now)], env.Db, by = s.User, why = "session seen"))
+    fiber.Spawn(() -> data.Write([data.Expect(p.Id, Session.Seen, s.Seen), data.Add(p.Id, Session.Seen, now)], env.Db, by = s.User, why = "session seen"))
   end
   result.Ok({Id: s.User, Tenant: s.Tenant, Member: s.Member, Session: p.Id, Roles: roles, Super: u.Super == true, Email: u.Email,
     Name: dict.GetOr("Name", "", u), Until: list.Min([s.Ends, s.Seen + env.Settings.SessionIdle]), Checked: not value.IsMissing(dict.Get("Checked", u)),
@@ -120,11 +120,11 @@ defn Ends(user, env, until)
   member = dict.Get("Member", user)
   key = dict.Get("Key", user)
   w = if not value.IsMissing(key)
-    cepheus.Watch(1, h -> {Where: [[key, Key.Hash, h]], Give: {H: h}}, env.Db, until = until)
+    data.Watch(1, h -> {Where: [[key, Key.Hash, h]], Give: {H: h}}, env.Db, until = until)
   else if value.IsMissing(member)
-    cepheus.Watch(2, (h, d) -> {Where: [[user.Session, Session.Hash, h], [user.Id, User.Disabled, d]], Give: {H: h, D: d}}, env.Db, until = until)
+    data.Watch(2, (h, d) -> {Where: [[user.Session, Session.Hash, h], [user.Id, User.Disabled, d]], Give: {H: h, D: d}}, env.Db, until = until)
   else
-    cepheus.Watch(3, (h, d, r) -> {Where: [[user.Session, Session.Hash, h], [user.Id, User.Disabled, d], [member, Member.Roles, r]], Give: {H: h, D: d, R: r}}, env.Db, until = until)
+    data.Watch(3, (h, d, r) -> {Where: [[user.Session, Session.Hash, h], [user.Id, User.Disabled, d], [member, Member.Roles, r]], Give: {H: h, D: d, R: r}}, env.Db, until = until)
   end
   out = fiber.Channel(size = 1)
   if result.IsOk(w)
@@ -150,14 +150,14 @@ defn EndSessions(ids, by, why, db)
     ops = list.Concat(ops, app.Gone(Session, id, db)?)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, db, by = by, why = why)?
+    data.Write(ops, db, by = by, why = why)?
   end
   result.Ok(value.Len(ids))
 end
 
 (** The sessions of a user, as {Id, Started, Seen, Ip, Agent}, the newest first. *)
-SessionsOf(user, db) = cepheus.Find(5, (s, st, se, ip, ag) -> {Where: [[s, Session.User, user], [s, Session.Started, st], [s, Session.Seen, se],
-  [s, Session.Ip, ip], [s, Session.Agent, ag]], Give: {Id: s, Started: st, Seen: se, Ip: ip, Agent: ag}, Sort: [cepheus.Desc(st), cepheus.Desc(s)]}, db)
+SessionsOf(user, db) = data.Find(5, (s, st, se, ip, ag) -> {Where: [[s, Session.User, user], [s, Session.Started, st], [s, Session.Seen, se],
+  [s, Session.Ip, ip], [s, Session.Agent, ag]], Give: {Id: s, Started: st, Seen: se, Ip: ip, Agent: ag}, Sort: [data.Desc(st), data.Desc(s)]}, db)
 
 (** The kinds of package auth (this file is read last of the package: each kind is defined before). *)
 Kinds = [User, Tenant, Member, Session, Invite, Failure, Proof, Code, Key, Totp, Recovery, Step, Passkey, Ceremony, Identity, Flow]

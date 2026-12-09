@@ -1,7 +1,7 @@
 (* The app's part of the administration of the platform, for its super-admins: the app and its modules, its
    settings (secrets masked), the last lines of its log, its endpoints, its metrics, the events of its history, its
    kinds and their things. Each is an endpoint of package api (AdminOfApp), which the admin pages read. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/check
 use std/dict
@@ -21,7 +21,44 @@ defn adminOfApp()
    {Endpoint: api.AdminKinds, Handler: adminKinds, Module: "centauri"}, {Endpoint: api.AdminData, Handler: adminData, Module: "centauri"},
    {Endpoint: api.AdminEdit, Handler: adminEdit, Module: "centauri"}, {Endpoint: api.AdminFacets, Handler: adminFacets, Module: "centauri"},
    {Endpoint: api.AdminThingHistory, Handler: adminThingHistory, Module: "centauri"}, {Endpoint: api.AdminCreate, Handler: adminCreate, Module: "centauri"},
-   {Endpoint: api.AdminDelete, Handler: adminDelete, Module: "centauri"}]
+   {Endpoint: api.AdminDelete, Handler: adminDelete, Module: "centauri"}, {Endpoint: api.AdminDatabase, Handler: adminDatabase, Module: "centauri"},
+   {Endpoint: api.AdminMove, Handler: adminMove, Module: "centauri"}]
+end
+
+adminDatabase(r) = {Backend: data.Backend(r.Env.Db), Kinds: value.Len(r.Env.App.Kinds)}
+
+defn adminMove(r, x)
+  (** POST /admin/move: every thing of the app's kinds copied to the database of x.To, which must hold none; the file
+      of settings then names it, when the app has one. *)
+  target = data.Open(x.To, r.Env.App.Kinds, files = dict.Get("Files", x))
+  if result.IsErr(target)
+    return Fail(422, "The database doesn't answer.", fields = {To: dict.GetOr("Message", "It can't be opened.", target.Error)})
+  end
+  moved = data.Move(r.Env.Db, target.Value, r.Env.App.Kinds, why = "moved by #$(r.User.Id)")
+  backend = data.Backend(target.Value)
+  data.Close(target.Value)
+  if result.IsErr(moved)
+    return Fail(409, dict.GetOr("Message", "The data can't be moved.", moved.Error))
+  end
+  written = movedSettings(r.Settings, x)?
+  m = moved.Value
+  {Backend: backend, Things: m.Things, Files: m.Files, Links: m.Links, Skipped: value.Len(m.Skipped), Seconds: m.Seconds, Written: written}
+end
+
+defn movedSettings(s, x)
+  (** The file of settings, when the app has one, naming the database the data moved to: an Ok of whether it did. *)
+  path = dict.Get("SettingsFile", s)
+  if not value.IsText(path)
+    return result.Ok(false)
+  end
+  old = if sys.Exists(path) Parsed(sys.Read(path)?)? else {} end
+  kept = dict.Put("DatabaseUrl", x.To, old)
+  if value.IsText(dict.Get("Files", x))
+    kept = dict.Put("FilesUrl", x.Files, kept)
+  end
+  sys.Write("$path.part", Written(kept), private = true)?
+  sys.Rename("$path.part", path)?
+  result.Ok(true)
 end
 
 defn adminApp(r)
@@ -73,23 +110,23 @@ defn adminEvents(r, q)
       a range of the field At. *)
   since = dict.Get("Since", q)
   until = dict.Get("Until", q)
-  cepheus.Find(8, (e, at, k, u, t, ip, route, d) -> {
+  data.Find(8, (e, at, k, u, t, ip, route, d) -> {
     Where: list.Concat([[e, Event.At, at], [e, Event.Kind, k], [e, Event.Ip, ip], [e, Event.Route, route], [e, Event.Detail, d]],
       list.Concat(if value.IsMissing(q.Kind) [] else [[e, Event.Kind, q.Kind]] end,
         list.Concat(if value.IsMissing(q.Tenant) [] else [[e, Event.Tenant, q.Tenant]] end,
           list.Concat(if value.IsMissing(q.User) [] else [[e, Event.User, q.User]] end,
             list.Concat(if value.IsMissing(dict.Get("Route", q)) [] else [[e, Event.Route, q.Route]] end,
               if value.IsMissing(since) and value.IsMissing(until) []
-              else if value.IsMissing(until) [cepheus.Above(at, since - 0.000001)]
-              else if value.IsMissing(since) [cepheus.Below(at, until)]
-              else [cepheus.Between(at, since, until)] end))))),
-    Give: {Id: e, At: at, Kind: k, Ip: ip, Route: route, Detail: d}, Sort: [cepheus.Desc(at), cepheus.Desc(e)], Limit: r.Limit, After: r.After,
+              else if value.IsMissing(until) [data.Above(at, since - 0.000001)]
+              else if value.IsMissing(since) [data.Below(at, until)]
+              else [data.Between(at, since, until)] end))))),
+    Give: {Id: e, At: at, Kind: k, Ip: ip, Route: route, Detail: d}, Sort: [data.Desc(at), data.Desc(e)], Limit: r.Limit, After: r.After,
   }, r.Db) then result.MapOk(rows -> [withWho(x, r.Db) for x in rows])
 end
 
 defn withWho(x, db)
   (** An event's row with its user and tenant, which some events have not. *)
-  e = cepheus.Get(Event, x.Id, db)
+  e = data.Get(Event, x.Id, db)
   out = x
   if result.IsOk(e) and not value.IsMissing(e.Value)
     out.User = e.Value.User
@@ -141,7 +178,7 @@ defn countOf(k, db)
   if value.IsMissing(field) or value.IsMissing(db)
     return missing
   end
-  got = cepheus.Find(2, (t, v) -> {Where: [[t, k[field], v]], Give: {N: cepheus.Count(t)}}, db)
+  got = data.Find(2, (t, v) -> {Where: [[t, k[field], v]], Give: {N: data.Count(t)}}, db)
   if result.IsOk(got) and value.Len(got.Value) > 0 got.Value[1].N else if result.IsOk(got) 0 else missing end
 end
 
@@ -219,8 +256,8 @@ defn adminData(r, q)
     [[t, kind[x[1]], x[2]] for x in wanted])
   after = if value.IsDict(r.After) {Id: r.After.Id} else r.After end
   if not value.IsText(dict.Get("Search", q))
-    rows = cepheus.Find(2, (t, v) -> {Where: where(t, v), Give: {Id: t}, Sort: [t], Limit: r.Limit, After: after}, r.Db)?
-    return result.Ok(withLinks([[x.Id, cepheus.Get(kind, x.Id, r.Db)?] for x in rows], kind, r.Env, r.Db))
+    rows = data.Find(2, (t, v) -> {Where: where(t, v), Give: {Id: t}, Sort: [t], Limit: r.Limit, After: after}, r.Db)?
+    return result.Ok(withLinks([[x.Id, data.Get(kind, x.Id, r.Db)?] for x in rows], kind, r.Env, r.Db))
   end
   needle = text.Fold(q.Search)
   texts = [p.Key for p in dict.Pairs(fields) if p.Value.Type == "text" and not (p.Key in dict.GetOr("secret", [], kind))]
@@ -228,9 +265,9 @@ defn adminData(r, q)
   read = 0
   from = after
   while value.Len(out) < r.Limit and read < searchBudget
-    block = cepheus.Find(2, (t, v) -> {Where: where(t, v), Give: {Id: t}, Sort: [t], Limit: searchBlock, After: from}, r.Db)?
+    block = data.Find(2, (t, v) -> {Where: where(t, v), Give: {Id: t}, Sort: [t], Limit: searchBlock, After: from}, r.Db)?
     for x in block
-      thing = cepheus.Get(kind, x.Id, r.Db)?
+      thing = data.Get(kind, x.Id, r.Db)?
       if value.Len(out) < r.Limit and list.Any([holds(dict.Get(f, thing), needle) for f in texts])
         out = list.Append([x.Id, thing], out)
       end
@@ -296,7 +333,7 @@ defn linksOf(thing, kind, env, db, seen0)
       else if value.IsSome(k)
         one = {Id: id, Kind: k.name}
         t = titleOf(k)
-        got = if value.IsText(t) cepheus.Get(k, id, db) else result.Err({Message: "no title"}) end
+        got = if value.IsText(t) data.Get(k, id, db) else result.Err({Message: "no title"}) end
         if result.IsOk(got) and value.IsDict(got.Value) and not value.IsMissing(dict.Get(t, got.Value))
           one.Title = value.Text(got.Value[t])
         end
@@ -319,7 +356,7 @@ defn adminFacets(r)
   for p in dict.Pairs(dict.GetOr("fields", {}, kind))
     f = p.Value
     if (f.Type == "text" or f.Type == "bool") and not f.Unique and not f.Many and not (p.Key in dict.GetOr("secret", [], kind)) and p.Key != "Search"
-      got = cepheus.Find(2, (t, v) -> {Where: [[t, kind[p.Key], v]], Give: {Value: v, N: cepheus.Count(t)}, Sort: [cepheus.Desc(cepheus.Count(t))], Limit: 13}, r.Db)?
+      got = data.Find(2, (t, v) -> {Where: [[t, kind[p.Key], v]], Give: {Value: v, N: data.Count(t)}, Sort: [data.Desc(data.Count(t))], Limit: 13}, r.Db)?
       if value.Len(got) >= 2 and value.Len(got) <= 12
         out = list.Append({Field: p.Key, Values: [{Value: value.Text(x.Value), Count: x.N} for x in got]}, out)
       end
@@ -336,8 +373,8 @@ defn adminThingHistory(r)
     return Missing()
   end
   head = "$(r.Params.kind) $id:"
-  rows = cepheus.Find(4, (e, at, k, d) -> {Where: [[e, Event.At, at], [e, Event.Kind, k], [e, Event.Detail, d], cepheus.Prefix(d, head),
-    cepheus.In(k, ["data-created", "data-edited", "data-deleted"])], Give: {Id: e, At: at, Kind: k, Detail: d}, Sort: [cepheus.Desc(at), cepheus.Desc(e)], Limit: 50}, r.Db)?
+  rows = data.Find(4, (e, at, k, d) -> {Where: [[e, Event.At, at], [e, Event.Kind, k], [e, Event.Detail, d], data.Prefix(d, head),
+    data.In(k, ["data-created", "data-edited", "data-deleted"])], Give: {Id: e, At: at, Kind: k, Detail: d}, Sort: [data.Desc(at), data.Desc(e)], Limit: 50}, r.Db)?
   users = kindNamed("centauri_user", r.Env)
   out = []
   for x in rows
@@ -345,7 +382,7 @@ defn adminThingHistory(r)
     row = {At: x.At, Kind: x.Kind, Fields: named(text.Slice(value.Len(head) + 1, value.Len(x.Detail), x.Detail)), Who: ""}
     if value.IsNumber(dict.Get("User", w))
       row.User = w.User
-      u = if value.IsSome(users) cepheus.Get(users, w.User, r.Db) else result.Err({Message: "no users"}) end
+      u = if value.IsSome(users) data.Get(users, w.User, r.Db) else result.Err({Message: "no users"}) end
       row.Who = if result.IsOk(u) and value.IsDict(u.Value) and value.IsText(dict.Get("Name", u.Value)) and u.Value.Name != "" u.Value.Name
         else if result.IsOk(u) and value.IsDict(u.Value) and value.IsText(dict.Get("Email", u.Value)) u.Value.Email else "#$(w.User)" end
     end
@@ -424,24 +461,24 @@ defn adminCreate(r, x)
   if value.Len(fields) == 0
     return Fail(422, "Check the fields.", fields = {Fields: "Give at least one field."})
   end
-  id = cepheus.Insert(kind, fields, r.Db, by = r.User.Id, why = r.Why)?
+  id = data.Insert(kind, fields, r.Db, by = r.User.Id, why = r.Why)?
   _ = Note(r.Env, "data-created", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(fields))).", user = r.User.Id, ip = r.Ip, route = r.Route)
-  result.Ok(withLinks([[id, cepheus.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
+  result.Ok(withLinks([[id, data.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
 end
 
 defn adminDelete(r)
-  (** DELETE /admin/data/:kind/:id: a thing of a kind of the app deleted, as cepheus.Delete: a link to it that refuses
+  (** DELETE /admin/data/:kind/:id: a thing of a kind of the app deleted, as data.Delete: a link to it that refuses
       (onDelete) and the rules may refuse it, a conflict (409) that says why. The thing stays in the history. *)
   kind = ownKind(r.Params.kind, r.Env)
   id = IdOf(r.Params.id)
   if value.IsMissing(kind) or value.IsMissing(id)
     return Missing()
   end
-  thing = cepheus.Get(kind, id, r.Db)?
+  thing = data.Get(kind, id, r.Db)?
   if value.IsMissing(thing) or value.Len(thing) == 0
     return Missing()
   end
-  done = cepheus.Delete(kind, id, r.Db, by = r.User.Id, why = r.Why)
+  done = data.Delete(kind, id, r.Db, by = r.User.Id, why = r.Why)
   if result.IsErr(done)
     return Fail(409, dict.GetOr("Message", "The database refused it.", done.Error))
   end
@@ -460,7 +497,7 @@ defn adminEdit(r, x)
   if value.IsMissing(kind) or value.IsMissing(id)
     return Missing()
   end
-  thing = cepheus.Get(kind, id, r.Db)?
+  thing = data.Get(kind, id, r.Db)?
   if value.IsMissing(thing) or value.Len(thing) == 0
     return Missing()
   end
@@ -469,10 +506,10 @@ defn adminEdit(r, x)
   seen = Unchanged(kind, id, masked(thing, kind), r)?
   if value.Len(seen) > 0 and list.All([not fields[p.Key].Many and not value.IsMissing(p.Value) for p in dict.Pairs(changed)])
     (* what the admin saw, checked in the same write: a change made meanwhile refuses it, never overwritten *)
-    cepheus.Write(list.Concat(seen, [cepheus.Add(id, kind[p.Key], p.Value) for p in dict.Pairs(changed)]), r.Db, by = r.User.Id, why = r.Why)?
+    data.Write(list.Concat(seen, [data.Add(id, kind[p.Key], p.Value) for p in dict.Pairs(changed)]), r.Db, by = r.User.Id, why = r.Why)?
   else
-    cepheus.Update(kind, id, changed, r.Db, by = r.User.Id, why = r.Why)?
+    data.Update(kind, id, changed, r.Db, by = r.User.Id, why = r.Why)?
   end
   _ = Note(r.Env, "data-edited", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(changed))).", user = r.User.Id, ip = r.Ip, route = r.Route)
-  result.Ok(withLinks([[id, cepheus.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
+  result.Ok(withLinks([[id, data.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
 end

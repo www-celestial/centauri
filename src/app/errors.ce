@@ -37,6 +37,7 @@ defn Problem(e, id, detailed = false)
 
         Problem({Kind: "api", Status: 409, Message: "Paid already."}, "r1").Body.detail --> "Paid already."
         Problem({Kind: "cepheus", Code: "conflict", Message: "..."}, "r1").Status --> 409
+        Problem({Kind: "data", Code: "unique", Message: "..."}, "r1").Status --> 409
         Problem({Kind: "io", Message: "disk full"}, "r1").Body.detail --> "Something went wrong on our side. Request r1." *)
   kind = if value.IsDict(e) dict.Get("Kind", e) else missing end
   status = 500
@@ -46,7 +47,7 @@ defn Problem(e, id, detailed = false)
     status = e.Status
     message = if value.IsText(dict.Get("Message", e)) e.Message else http.Reason(status) end
     fields = dict.Get("Fields", e)
-  else if kind == "cepheus" and dict.Has(dict.GetOr("Code", "", e), cepheusCodes)
+  else if (kind == "cepheus" or kind == "data") and dict.Has(dict.GetOr("Code", "", e), cepheusCodes)
     known = cepheusCodes[e.Code]
     status = known[1]
     message = if status == 500 message else known[2] end

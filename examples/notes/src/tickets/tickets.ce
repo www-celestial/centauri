@@ -1,7 +1,7 @@
 (** The tickets: the handlers of their endpoints, and the module an app lists in app.Of([auth.Module(), tickets.Module]).
     Each handler writes with r.User.Tenant and reads a ticket named from outside through app.Own, which answers 404
     for another tenant's. Made by cesia do new-module tickets. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use src/tickets/api as e
 use std/dict
@@ -14,13 +14,13 @@ end
 
 defn add(r, x)
   (** POST /tickets. *)
-  id = cepheus.Insert(Ticket, {Tenant: r.User.Tenant, Name: x.Name, Note: x.Note, Created: r.Now}, r.Db, by = r.User.Id, why = r.Why)?
+  id = data.Insert(Ticket, {Tenant: r.User.Tenant, Name: x.Name, Note: x.Note, Created: r.Now}, r.Db, by = r.User.Id, why = r.Why)?
   shown(id, app.Own(Ticket, id, r)?)
 end
 
 (* GET /tickets: a page, the newest first. *)
-listed(r) = cepheus.Find(4, (t, n, o, c) -> {Where: [[t, Ticket.Tenant, r.User.Tenant], [t, Ticket.Name, n], [t, Ticket.Note, o], [t, Ticket.Created, c]],
-  Give: {Id: t, Name: n, Note: o, Created: c}, Sort: [cepheus.Desc(c), cepheus.Desc(t)], Limit: r.Limit, After: r.After}, r.Db)
+listed(r) = data.Find(4, (t, n, o, c) -> {Where: [[t, Ticket.Tenant, r.User.Tenant], [t, Ticket.Name, n], [t, Ticket.Note, o], [t, Ticket.Created, c]],
+  Give: {Id: t, Name: n, Note: o, Created: c}, Sort: [data.Desc(c), data.Desc(t)], Limit: r.Limit, After: r.After}, r.Db)
 
 defn one(r)
   (** GET /tickets/:id. *)
@@ -31,14 +31,14 @@ end
 defn edit(r, x)
   (** PUT /tickets/:id. *)
   t = app.Own(Ticket, r.Params.id, r)?
-  cepheus.Update(Ticket, t.Id, {Name: x.Name, Note: x.Note}, r.Db, by = r.User.Id, why = r.Why)?
+  data.Update(Ticket, t.Id, {Name: x.Name, Note: x.Note}, r.Db, by = r.User.Id, why = r.Why)?
   shown(t.Id, app.Own(Ticket, t.Id, r)?)
 end
 
 defn remove(r)
   (** DELETE /tickets/:id. *)
   t = app.Own(Ticket, r.Params.id, r)?
-  cepheus.Write(app.Gone(Ticket, t.Id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(app.Gone(Ticket, t.Id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
   result.Ok(missing)
 end
 

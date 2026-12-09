@@ -13,8 +13,8 @@
       Welcome = Kind("welcome", check.Record({Email: check.Email()}), (job, env) -> result.Ok(job.Email))
       Welcome.Tries --> 8
       value.Len(Later(Welcome, {Email: "ana@example.com"})) --> 5
-      value.Len(Later(Kind("seen", check.Record({User: check.Id()}), (job, env) -> missing), {User: cepheus.New(1)}, thing = 2)) --> 7 *)
-use deps/www-celestial/cepheus/cesia/cepheus
+      value.Len(Later(Kind("seen", check.Record({User: check.Id()}), (job, env) -> missing), {User: data.New(1)}, thing = 2)) --> 7 *)
+use src/app/data
 use src/api
 use src/app
 use std/bug
@@ -36,11 +36,11 @@ use std/value
 (** A job: its kind's name, its arguments as JSON, its state, when it may run (0: at once), its tries so far, the end
     of the lease of the process that runs it, its last error, its key (unique: a second job of the same key is never
     written), when it ended. *)
-Job = app.Kind("centauri_job", {Kind: cepheus.Text(), Args: cepheus.Text(), State: cepheus.Text(), RunAt: cepheus.Date(),
-  Tries: cepheus.Int(), Lease: cepheus.Date(), Error: cepheus.Text(), Key: cepheus.Text(unique = true), Done: cepheus.Date(),
-  Refs: cepheus.Text(), Ref1: cepheus.Link(), Ref2: cepheus.Link(), Ref3: cepheus.Link(), Ref4: cepheus.Link(), Trace: cepheus.Text()})
+Job = app.Kind("centauri_job", {Kind: data.Text(), Args: data.Text(), State: data.Text(), RunAt: data.Date(),
+  Tries: data.Int(), Lease: data.Date(), Error: data.Text(), Key: data.Text(unique = true), Done: data.Date(),
+  Refs: data.Text(), Ref1: data.Link(), Ref2: data.Link(), Ref3: data.Link(), Ref4: data.Link(), Trace: data.Text()})
 
-(* The links of a job to things new in its group: a field of its arguments whose value is cepheus.New(k) is kept as a
+(* The links of a job to things new in its group: a field of its arguments whose value is data.New(k) is kept as a
    link, which Cepheus writes with the thing's id; Refs names those fields, in the order of Ref1 to Ref4. *)
 refProps = [Job.Ref1, Job.Ref2, Job.Ref3, Job.Ref4]
 
@@ -80,10 +80,10 @@ Stop(message) = result.Err({Kind: "job", Stop: true, Message: message})
 
 defn Later(kind, args, at = missing, key = missing, thing = 1000000)
   (** The facts of a new job of a kind with these arguments, to write in the group of the write that asks for it:
-      cepheus.Write(list.Concat(myOps, jobs.Later(Welcome, {...})), r.Db). A field may name a thing new in the group,
-      cepheus.New(1) (four of them at most): the job gets its id. It runs at once, or at the instant at; key,
+      data.Write(list.Concat(myOps, jobs.Later(Welcome, {...})), r.Db). A field may name a thing new in the group,
+      data.New(1) (four of them at most): the job gets its id. It runs at once, or at the instant at; key,
       unique, makes a second job of the same key refused with the group (a slot of a schedule, a mail sent once). thing
-      is its number among the new things of the group, cepheus.New(thing): a second job of the same group names
+      is its number among the new things of the group, data.New(thing): a second job of the same group names
       another. Arguments that don't fit the shape are a bug of the program, and stop it here. *)
   given = if value.IsDict(args) args else {} end
   refs = [p.Key for p in dict.Pairs(given) if value.IsInt(p.Value) and p.Value < 0]
@@ -94,12 +94,12 @@ defn Later(kind, args, at = missing, key = missing, thing = 1000000)
   end
   got = check.Read(kind.Args, placed)
   bug.Assert(result.IsOk(got), "The arguments of the job $(kind.Name) don't fit its shape: $(if result.IsErr(got) json.Text(got.Error) else "" end).")
-  data = json.Text(got.Value)
-  bug.Assert(text.ByteLength(data) <= 65536, "The arguments of the job $(kind.Name) take more than 64 KiB: keep the data in things of its own.")
-  job = cepheus.New(thing)
-  ops = app.Facts(Job, job, {Kind: kind.Name, Args: data, State: "ready", RunAt: if value.IsMissing(at) 0 else at end, Tries: 0, Key: key,
+  encoded = json.Text(got.Value)
+  bug.Assert(text.ByteLength(encoded) <= 65536, "The arguments of the job $(kind.Name) take more than 64 KiB: keep the data in things of its own.")
+  job = data.New(thing)
+  ops = app.Facts(Job, job, {Kind: kind.Name, Args: encoded, State: "ready", RunAt: if value.IsMissing(at) 0 else at end, Tries: 0, Key: key,
     Refs: if value.Len(refs) == 0 missing else text.Join(",", refs) end, Trace: otel.Header()})
-  list.Concat(ops, [cepheus.Add(job, refProps[k], given[refs[k]]) for k in 1..value.Len(refs)])
+  list.Concat(ops, [data.Add(job, refProps[k], given[refs[k]]) for k in 1..value.Len(refs)])
 end
 
 defn argsOf(j)
@@ -174,7 +174,7 @@ end
 
 defn Work(env, every, until = missing)
   (** The jobs of this process, until it stops: JobWorkers fibers that run them as they come due, one that gives them
-      out (it wakes at each change of the ready jobs, a cepheus.Watch, and at the next one due: nothing polls in a
+      out (it wakes at each change of the ready jobs, a data.Watch, and at the next one due: nothing polls in a
       loop), takes back every 10 seconds the jobs whose process died, and forgets the jobs done JobKeep ago, and one
       fiber for each schedule. until, a channel that a test closes, stops the fiber that gives them out. *)
   n = env.Settings.JobWorkers
@@ -226,20 +226,20 @@ end
 
 defn due(now, limit, db)
   (** The ready jobs due at an instant, the earliest first. *)
-  cepheus.Find(2, (j, t) -> {Where: [[j, Job.State, "ready"], [j, Job.RunAt, t], cepheus.Below(t, now + 0.001)], Give: {Id: j, At: t},
+  data.Find(2, (j, t) -> {Where: [[j, Job.State, "ready"], [j, Job.RunAt, t], data.Below(t, now + 0.001)], Give: {Id: j, At: t},
     Sort: [t, j], Limit: limit}, db)
 end
 
 defn nextDue(now, db)
   (** The instant of the next ready job not yet due, or missing. *)
-  rows = cepheus.Find(2, (j, t) -> {Where: [[j, Job.State, "ready"], [j, Job.RunAt, t], cepheus.Above(t, now)], Give: {At: t}, Sort: [t], Limit: 1}, db)
+  rows = data.Find(2, (j, t) -> {Where: [[j, Job.State, "ready"], [j, Job.RunAt, t], data.Above(t, now)], Give: {At: t}, Sort: [t], Limit: 1}, db)
   if result.IsOk(rows) and value.Len(rows.Value) > 0 rows.Value[1].At else missing end
 end
 
 defn dispatching(queue, done, n, kinds, env, until)
   (** Gives out the jobs as they come due, never one twice while it runs here, until the process stops or until
       closes. *)
-  w = cepheus.Watch(1, j -> {Where: [[j, Job.State, "ready"]], Give: {J: j}}, env.Db)
+  w = data.Watch(1, j -> {Where: [[j, Job.State, "ready"]], Give: {J: j}}, env.Db)
   if result.IsErr(w)
     log.Error("jobs: the ready jobs can't be watched; they are looked for every second", {Error: dict.GetOr("Message", "", w.Error)})
   end
@@ -310,15 +310,15 @@ defn RunOne(id, kinds, env, beat = true)
   (** Takes a job that is due and runs it: an Ok of its new state ("done", "ready" to run again, "dead"), or of missing
       when it wasn't due or another took it. With beat, its lease is renewed while it runs; a test runs it without. *)
   now = env.Now()
-  j = cepheus.Get(Job, id, env.Db)?
+  j = data.Get(Job, id, env.Db)?
   if value.IsMissing(j) or j.State != "ready" or dict.GetOr("RunAt", 0, j) > now + 0.001
     return result.Ok(missing)
   end
   kind = dict.Get(j.Kind, kinds)
   lease = if value.IsMissing(kind) 60 else kind.Lease end
   until = now + lease
-  took = cepheus.Write([cepheus.Expect(id, Job.State, "ready"), cepheus.Add(id, Job.State, "running"), cepheus.Add(id, Job.Lease, until),
-    cepheus.Incr(id, Job.Tries)], env.Db, why = "job taken")
+  took = data.Write([data.Expect(id, Job.State, "ready"), data.Add(id, Job.State, "running"), data.Add(id, Job.Lease, until),
+    data.Incr(id, Job.Tries)], env.Db, why = "job taken")
   if result.IsErr(took)
     return result.Ok(missing)
   end
@@ -350,7 +350,7 @@ defn RunOne(id, kinds, env, beat = true)
         outcome = result.Err({Kind: "job", Message: "It ran past its most, $(kind.Most) seconds."})
       else
         longer = env.Now() + lease
-        renewed = cepheus.Write([cepheus.Expect(id, Job.Lease, until), cepheus.Add(id, Job.Lease, longer)], env.Db, why = "job lease")
+        renewed = data.Write([data.Expect(id, Job.Lease, until), data.Add(id, Job.Lease, longer)], env.Db, why = "job lease")
         if result.IsOk(renewed)
           until = longer
         end
@@ -377,24 +377,24 @@ defn finish(id, name, tries, most, outcome, until, env)
   (** Writes how a run ended: done, ready again after its backoff, or dead; only if the job is still this run's (its
       lease the same), else nothing: another took it back meanwhile. *)
   now = env.Now()
-  ops = [cepheus.Expect(id, Job.State, "running"), cepheus.Expect(id, Job.Lease, until)]
+  ops = [data.Expect(id, Job.State, "running"), data.Expect(id, Job.Lease, until)]
   state = "done"
   if result.IsOk(outcome)
-    ops = list.Concat(ops, [cepheus.Add(id, Job.State, "done"), cepheus.Add(id, Job.Done, now)])
+    ops = list.Concat(ops, [data.Add(id, Job.State, "done"), data.Add(id, Job.Done, now)])
   else
     e = outcome.Error
     message = clean(messageOf(e))
     final = tries >= most or (value.IsDict(e) and dict.Get("Stop", e) == true)
     state = if final "dead" else "ready" end
-    ops = list.Concat(ops, [cepheus.Add(id, Job.State, state), cepheus.Add(id, Job.Error, message)])
-    ops = list.Concat(ops, if final [cepheus.Add(id, Job.Done, now)] else [cepheus.Add(id, Job.RunAt, now + backoff(tries))] end)
+    ops = list.Concat(ops, [data.Add(id, Job.State, state), data.Add(id, Job.Error, message)])
+    ops = list.Concat(ops, if final [data.Add(id, Job.Done, now)] else [data.Add(id, Job.RunAt, now + backoff(tries))] end)
     if final
       log.Error("a job is dead", {Job: id, Kind: name, Try: tries, Error: message})
     else
       log.Warn("a job failed, and runs again", {Job: id, Kind: name, Try: tries, Error: message})
     end
   end
-  wrote = cepheus.Write(ops, env.Db, why = "job $name #$id $state")
+  wrote = data.Write(ops, env.Db, why = "job $name #$id $state")
   metrics.Add("jobs_total", labels = {kind: name, state: state})
   if result.IsErr(wrote) result.Ok(missing) else result.Ok(state) end
 end
@@ -403,15 +403,15 @@ defn TakeBack(kinds, env)
   (** The jobs whose lease passed while they ran, as when their process died: ready again, or dead after their tries.
       An Ok of how many. *)
   now = env.Now()
-  rows = cepheus.Find(2, (j, l) -> {Where: [[j, Job.State, "running"], [j, Job.Lease, l], cepheus.Below(l, now)], Give: {Id: j, Lease: l}, Limit: 500}, env.Db)?
+  rows = data.Find(2, (j, l) -> {Where: [[j, Job.State, "running"], [j, Job.Lease, l], data.Below(l, now)], Give: {Id: j, Lease: l}, Limit: 500}, env.Db)?
   for row in rows
-    j = cepheus.Get(Job, row.Id, env.Db)?
+    j = data.Get(Job, row.Id, env.Db)?
     kind = dict.Get(j.Kind, kinds)
     final = value.IsMissing(kind) or dict.GetOr("Tries", 0, j) >= kind.Tries
     state = if final "dead" else "ready" end
-    ops = [cepheus.Expect(row.Id, Job.State, "running"), cepheus.Expect(row.Id, Job.Lease, row.Lease), cepheus.Add(row.Id, Job.State, state),
-      cepheus.Add(row.Id, Job.Error, "Its run stopped before its end: its process stopped, or it ran past its lease.")]
-    _ = cepheus.Write(if final list.Append(cepheus.Add(row.Id, Job.Done, now), ops) else ops end, env.Db, why = "job taken back")
+    ops = [data.Expect(row.Id, Job.State, "running"), data.Expect(row.Id, Job.Lease, row.Lease), data.Add(row.Id, Job.State, state),
+      data.Add(row.Id, Job.Error, "Its run stopped before its end: its process stopped, or it ran past its lease.")]
+    _ = data.Write(if final list.Append(data.Add(row.Id, Job.Done, now), ops) else ops end, env.Db, why = "job taken back")
   end
   result.Ok(value.Len(rows))
 end
@@ -419,13 +419,13 @@ end
 defn Forget(env)
   (** The jobs done more than JobKeep seconds ago, forgotten, 500 a round: an Ok of how many. The dead are kept. *)
   old = env.Now() - env.Settings.JobKeep
-  rows = cepheus.Find(2, (j, d) -> {Where: [[j, Job.State, "done"], [j, Job.Done, d], cepheus.Below(d, old)], Give: {Id: j}, Limit: 500}, env.Db)?
+  rows = data.Find(2, (j, d) -> {Where: [[j, Job.State, "done"], [j, Job.Done, d], data.Below(d, old)], Give: {Id: j}, Limit: 500}, env.Db)?
   ops = []
   for row in rows
     ops = list.Concat(ops, app.Gone(Job, row.Id, env.Db)?)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, why = "jobs done forgotten")?
+    data.Write(ops, env.Db, why = "jobs done forgotten")?
   end
   result.Ok(value.Len(rows))
 end
@@ -434,7 +434,7 @@ defn slotted(s, at, z, env)
   (** Writes the job of a slot of a schedule, under its unique key: an Ok of true when this process wrote it, of false
       when another had. *)
   stamp = Stamp(at, z)
-  made = cepheus.Write(Later(s.Kind, {Slot: stamp, At: at}, at = at, key = "$(s.Name)@$stamp"), env.Db, why = "schedule $(s.Name) $stamp")
+  made = data.Write(Later(s.Kind, {Slot: stamp, At: at}, at = at, key = "$(s.Name)@$stamp"), env.Db, why = "schedule $(s.Name) $stamp")
   if result.IsOk(made)
     return result.Ok(true)
   end
@@ -504,12 +504,12 @@ end
 
 defn Retry(id, env, by = 0)
   (** A dead job made ready again, its tries back to 0: an Ok, or a 404 for a job that is not dead. *)
-  j = cepheus.Get(Job, id, env.Db)?
+  j = data.Get(Job, id, env.Db)?
   if value.IsMissing(j) or j.State != "dead"
     return app.Missing("There is no dead job $id.")
   end
-  cepheus.Write([cepheus.Expect(id, Job.State, "dead"), cepheus.Add(id, Job.State, "ready"), cepheus.Add(id, Job.Tries, 0),
-    cepheus.Add(id, Job.RunAt, env.Now())], env.Db, by = by, why = "job retried")?
+  data.Write([data.Expect(id, Job.State, "dead"), data.Add(id, Job.State, "ready"), data.Add(id, Job.Tries, 0),
+    data.Add(id, Job.RunAt, env.Now())], env.Db, by = by, why = "job retried")?
   result.Ok(missing)
 end
 
@@ -517,26 +517,26 @@ defn Cancel(id, env, by = 0)
   (** A job that waits made dead, so that it never runs: its error says who cancelled it. An Ok, or a 409 for a job
       that runs now (its lease would let it finish), or a 404 for one that is no longer waiting. A dead job may be
       run again by Retry. *)
-  j = cepheus.Get(Job, id, env.Db)?
+  j = data.Get(Job, id, env.Db)?
   if not value.IsMissing(j) and j.State == "running"
     return app.Fail(409, "Job $id is running: it can't be cancelled now.")
   end
   if value.IsMissing(j) or j.State != "ready"
     return app.Missing("There is no waiting job $id.")
   end
-  cepheus.Write([cepheus.Expect(id, Job.State, "ready"), cepheus.Add(id, Job.State, "dead"),
-    cepheus.Add(id, Job.Error, "cancelled by user $by")], env.Db, by = by, why = "job cancelled")?
+  data.Write([data.Expect(id, Job.State, "ready"), data.Add(id, Job.State, "dead"),
+    data.Add(id, Job.Error, "cancelled by user $by")], env.Db, by = by, why = "job cancelled")?
   result.Ok(missing)
 end
 
 defn List(state, db, limit = 100, kind = missing)
   (** The jobs of a state, the latest first, of one kind when given: an Ok of {Id, Kind, State, RunAt, Tries, Error,
       Key}. *)
-  rows = cepheus.Find(2, (j, k) -> {Where: if value.IsMissing(kind) [[j, Job.State, state], [j, Job.Kind, k]] else [[j, Job.State, state], [j, Job.Kind, k], [j, Job.Kind, kind]] end,
-    Give: {Id: j, Kind: k}, Sort: [cepheus.Desc(j)], Limit: limit}, db)?
+  rows = data.Find(2, (j, k) -> {Where: if value.IsMissing(kind) [[j, Job.State, state], [j, Job.Kind, k]] else [[j, Job.State, state], [j, Job.Kind, k], [j, Job.Kind, kind]] end,
+    Give: {Id: j, Kind: k}, Sort: [data.Desc(j)], Limit: limit}, db)?
   out = []
   for row in rows
-    j = cepheus.Get(Job, row.Id, db)?
+    j = data.Get(Job, row.Id, db)?
     out = list.Append({Id: row.Id, Kind: row.Kind, State: state, RunAt: dict.GetOr("RunAt", 0, j), Tries: dict.GetOr("Tries", 0, j),
       Error: dict.GetOr("Error", "", j), Key: dict.GetOr("Key", "", j), Args: dict.GetOr("Args", "", j)}, out)
   end

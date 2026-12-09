@@ -1,5 +1,6 @@
 (* Settings: one way. Each setting is a field of a shape, read once at the start from a variable of the environment,
-   APP_ and its name in capitals, CepheusUrl from APP_CEPHEUS_URL. A setting the environment doesn't give takes the
+   APP_ and its name in capitals, DatabaseUrl from APP_DATABASE_URL, or from the file of settings (SettingsFile, a
+   settings.ce that the setup page writes), which the environment overrides. A setting neither gives takes the
    app's default (Of's defaults), else Centauri's. A wrong or missing one stops the start, with every wrong one named;
    a secret (check.Secret) never reaches a log. Three profiles, dev, test and prod, and their only differences are
    Centauri's, written in Profiles. *)
@@ -18,6 +19,11 @@ Core = {
   Origin: check.Url(optional = true),
   Port: check.Int(0, 65535, optional = true, default = 8080),
   Host: check.Text(1, 255, optional = true, default = "127.0.0.1"),
+  DatabaseUrl: check.Secret(1, 2000, optional = true),   (* cepheus://, postgres://, mysql:// (mariadb://) or sqlite:PATH *)
+  FilesUrl: check.Secret(1, 2000, optional = true, default = "file:files"),   (* the bytes of files on SQL: file:DIR or s3:// *)
+  SettingsFile: check.Text(1, 1000, optional = true),
+  SiteName: check.Text(1, 200, optional = true),
+  Setup: check.OneOf(["off", "on"], optional = true, default = "off"),
   CepheusUrl: check.Text(1, 1000, optional = true),
   CepheusToken: check.Secret(optional = true),
   CepheusReadToken: check.Secret(optional = true),
@@ -153,15 +159,27 @@ defn Read(fields, given, defaults = {})
     s.Origin = "http://localhost:$(s.Port)"
   end
   wrong = []
-  if s.Profile == "prod"
+  if s.Profile == "prod" and value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)) and value.IsText(dict.Get("SettingsFile", s))
+    s.Setup = "on"   (* the first launch: the setup page writes the database, the Origin and the Secret *)
+  end
+  if s.Profile == "prod" and s.Setup != "on"
     if not text.StartsWith("https://", s.Origin)
       wrong = list.Append("APP_ORIGIN: an https:// address is needed in prod.", wrong)
     end
     if value.IsMissing(dict.Get("Secret", s))
       wrong = list.Append("APP_SECRET: a secret of 32 bytes at least is needed in prod (the key of the cursors and of the challenges).", wrong)
     end
-    if value.IsMissing(dict.Get("CepheusUrl", s))
-      wrong = list.Append("APP_CEPHEUS_URL: the database is needed in prod, as cepheus://localhost:7400/app.", wrong)
+    if value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s))
+      wrong = list.Append("APP_DATABASE_URL: the database is needed in prod, as postgres://app@localhost/app, mysql://app@localhost/app, sqlite:app.db or cepheus://localhost:7400/app; or APP_SETTINGS_FILE, whose setup page writes it.", wrong)
+    end
+  end
+  url = dict.Get("DatabaseUrl", s)
+  if value.IsText(url)
+    if not list.Any([text.StartsWith(p, url) for p in ["cepheus://", "postgres://", "postgresql://", "mysql://", "mariadb://", "sqlite:"]])
+      wrong = list.Append("APP_DATABASE_URL: cepheus://, postgres://, mysql:// (or mariadb://) or sqlite:PATH.", wrong)
+    end
+    if value.IsText(dict.Get("CepheusUrl", s)) and s.CepheusUrl != url
+      wrong = list.Append("APP_DATABASE_URL: APP_CEPHEUS_URL names another database: give one of them.", wrong)
     end
   end
   if s.Profile == "test" and not dict.Has("LogRequests", given) and not dict.Has("LogRequests", defaults)
@@ -195,15 +213,18 @@ defn Read(fields, given, defaults = {})
   if not (text.StartsWith("http://", s.OtelEndpoint) or text.StartsWith("https://", s.OtelEndpoint))
     wrong = list.Append("APP_OTEL_ENDPOINT: the http:// or https:// address of a collector of OTLP, as http://127.0.0.1:4318.", wrong)
   end
-  if s.GetDb == "read" and value.IsMissing(dict.Get("CepheusReadToken", s))
+  if s.GetDb == "read" and value.IsText(url) and not text.StartsWith("cepheus://", url)
+    wrong = list.Append("APP_GET_DB: read takes a token of Cepheus that reads only; on SQL, fork or same.", wrong)
+  else if s.GetDb == "read" and value.IsMissing(dict.Get("CepheusReadToken", s))
     wrong = list.Append("APP_GET_DB: read needs APP_CEPHEUS_READ_TOKEN, a token of Cepheus that reads only.", wrong)
   end
   if value.Len(wrong) > 0 result.Err(wrong) else result.Ok(s) end
 end
 
 defn Load(fields, defaults = {})
-  (** The settings of the environment: each field read from its variable (Env), then as Read does. Needs the
-      permission env=APP_... of each, which cesia do gives from the task's allow. *)
+  (** The settings of the environment: each field read from its variable (Env), over those of the file of settings when
+      APP_SETTINGS_FILE (or the app's default SettingsFile) names one that is there, then as Read does. Needs the
+      permission env=APP_... of each, which cesia do gives from the task's allow, and read of the file. *)
   given = {}
   for name in dict.Keys(fields)
     v = sys.Env(Env(name))
@@ -211,13 +232,98 @@ defn Load(fields, defaults = {})
       given[name] = v
     end
   end
-  got = Read(fields, given, defaults = defaults)
+  path = dict.GetOr("SettingsFile", dict.Get("SettingsFile", defaults), given)
+  fromFile = {}
+  if value.IsText(path) and sys.Exists(path)
+    got = ReadFile(path)
+    if result.IsErr(got)
+      return result.Err(["APP_SETTINGS_FILE: $(got.Error)"])
+    end
+    fromFile = dict.Dict([p for p in dict.Pairs(got.Value) if dict.Has(p.Key, fields)])
+  end
+  got = Read(fields, dict.Merge(fromFile, given), defaults = defaults)
   if result.IsErr(got)
     return got
   end
   s = got.Value
-  s.Given = dict.Dict([{Key: k, Value: true} for k in dict.Keys(given)])
+  s.Given = dict.Dict(list.Concat([{Key: k, Value: true} for k in dict.Keys(given)], [{Key: k, Value: true} for k in dict.Keys(fromFile)]))
+  s.FromFile = dict.Dict([{Key: k, Value: true} for k in dict.Keys(fromFile) if not dict.Has(k, given)])
   result.Ok(s)
+end
+
+defn ReadFile(path)
+  (** The settings of a file of settings, a settings.ce: one Name = value a line, the value a text in quotes (a $ in it
+      written $$, a quote \", a backslash \\), a whole number, a number or true or false; (* comments *) and blank lines
+      between. An Ok of a map of names to texts, as the environment gives them, or an Err of what is wrong.
+
+        Parsed("(* site *)\nPort = 9000\nSiteName = \"Ana's $$$$5 shop\"\n") --> result.Ok({Port: "9000", SiteName: "Ana's $$5 shop"})
+
+      and Parsed(Written(values)) gives values back, as texts. *)
+  got = sys.Read(path)
+  if result.IsErr(got)
+    return result.Err("$path can't be read: $(dict.GetOr("Message", "", got.Error))")
+  end
+  Parsed(got.Value)
+end
+
+defn Parsed(source)
+  (** The settings of the text of a settings.ce, as ReadFile gives them. *)
+  out = {}
+  n = 0
+  inComment = false
+  for line in text.Split("\n", source)
+    n += 1
+    l = text.Trim(line)
+    if inComment
+      inComment = not text.Contains("*)", l)
+    else if text.StartsWith("(*", l)
+      inComment = not text.Contains("*)", l)
+    else if l != ""
+      at = text.ByteFind("=", 1, l)
+      if value.IsMissing(at)
+        return result.Err("line $n: Name = value, not $l")
+      end
+      name = text.Trim(text.ByteSlice(1, at - 1, l))
+      v = text.Trim(text.ByteSlice(at + 1, text.ByteLength(l), l))
+      if text.StartsWith("\"", v)
+        if not text.EndsWith("\"", v) or text.ByteLength(v) < 2
+          return result.Err("line $n: the text of $name ends with a quote")
+        end
+        v = unquoted(text.ByteSlice(2, text.ByteLength(v) - 1, v))
+      end
+      out[name] = v
+    end
+  end
+  result.Ok(out)
+end
+
+defn unquoted(s)
+  (** The text inside the quotes of a line: \\ a backslash, \" a quote, $$$$ a $$. *)
+  out = []
+  cs = text.Chars(s)
+  i = 1
+  while i <= value.Len(cs)
+    c = cs[i]
+    if (c == "\\" or c == "$$") and i < value.Len(cs) and (cs[i + 1] == c or (c == "\\" and cs[i + 1] == "\""))
+      out = list.Append(cs[i + 1], out)
+      i += 2
+    else
+      out = list.Append(c, out)
+      i += 1
+    end
+  end
+  text.Join("", out)
+end
+
+defn Written(values)
+  (** The text of a settings.ce of these settings (names to texts, numbers or booleans), one a line, by name. *)
+  lines = ["(* The settings of this app, written by its setup page. APP_ and a name in capitals, in the environment,",
+    "   overrides a line: APP_DATABASE_URL overrides DatabaseUrl. Keep this file to its owner: it holds secrets. *)"]
+  for name in list.Sort(dict.Keys(values))
+    v = values[name]
+    lines = list.Append(if value.IsText(v) "$name = \"$(v then text.Replace("\\", "\\\\") then text.Replace("\"", "\\\"") then text.Replace("$$", "$$$$"))\"" else "$name = $(value.Text(v))" end, lines)
+  end
+  "$(text.Join("\n", lines))\n"
 end
 
 defn Rows(fields, s, defaults = {}, given = {})

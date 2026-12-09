@@ -104,7 +104,7 @@ end
 defn forkBody(t, ready, done)
   (** The transaction of a fork: given to the fork, held until Close, then rolled back. *)
   fiber.Send(result.Ok(t), ready)
-  fiber.Receive(done)
+  _ = fiber.Receive(done)
   result.Err({Kind: "data", Code: "fork", Message: "a fork's writes go nowhere"})
 end
 

@@ -6,7 +6,7 @@
    the alerts are held and counted (an event issue-alert-held): a flood of errors is one mail a minute at most, and a
    few an hour. An issue that only pages told (Untrusted, anybody can send it) alerts nothing unless
    APP_ISSUES_CLIENT_ALERTS is on. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use src/hooks
 use src/jobs
@@ -88,7 +88,7 @@ defn recipients(env)
   if value.IsMissing(users)
     return []
   end
-  got = cepheus.Find(3, (u, e, d) -> {Where: [[u, users.Super, true], [u, users.Email, e], cepheus.Optional([u, users.Disabled, d])], Give: {Email: e, Disabled: d},
+  got = data.Find(3, (u, e, d) -> {Where: [[u, users.Super, true], [u, users.Email, e], data.Optional([u, users.Disabled, d])], Give: {Email: e, Disabled: d},
     Limit: 50}, env.Db)
   if result.IsErr(got)
     return []
@@ -104,7 +104,7 @@ defn IssueAlerts(env)
       the pages' word). *)
   s = env.Settings
   db = env.Db
-  rows = cepheus.Find(3, (i, al, st) -> {Where: [[i, app.Issue.Alert, al], [i, app.Issue.State, st]], Give: {Id: i, Alert: al, State: st}, Limit: 200}, db)?
+  rows = data.Find(3, (i, al, st) -> {Where: [[i, app.Issue.Alert, al], [i, app.Issue.State, st]], Give: {Id: i, Alert: al, State: st}, Limit: 200}, db)?
   if value.Len(rows) == 0
     return result.Ok({Sent: 0, Held: 0, Quiet: 0})
   end
@@ -112,26 +112,26 @@ defn IssueAlerts(env)
   ops = []
   told = []
   for r in rows
-    ops = list.Concat(ops, [cepheus.Expect(r.Id, app.Issue.Alert, r.Alert), cepheus.Retract(r.Id, app.Issue.Alert, r.Alert)])
-    i = cepheus.Get(app.Issue, r.Id, db)?
+    ops = list.Concat(ops, [data.Expect(r.Id, app.Issue.Alert, r.Alert), data.Retract(r.Id, app.Issue.Alert, r.Alert)])
+    i = data.Get(app.Issue, r.Id, db)?
     pages = dict.Get("Side", i) == "client"
     if r.Alert in wanted and r.State != "ignored" and (not pages or s.IssuesClientAlerts == "on")
       told = list.Append(dict.Merge(i, {Id: r.Id, Alert: r.Alert}), told)
     end
   end
   now = env.Now()
-  past = cepheus.Find(2, (e, at) -> {Where: [[e, app.Event.Kind, "issue-alert"], [e, app.Event.At, at], cepheus.Above(at, now - 3600)], Give: {N: cepheus.Count()}}, db)?
+  past = data.Find(2, (e, at) -> {Where: [[e, app.Event.Kind, "issue-alert"], [e, app.Event.At, at], data.Above(at, now - 3600)], Give: {N: data.Count()}}, db)?
   sent = if value.Len(past) > 0 past[1].N else 0 end
   room = list.Max(0, s.IssuesAlertsMost - sent)
   out = list.Take(room, told)
   held = value.Len(told) - value.Len(out)
   k = 1
   for i in out
-    ops = list.Concat(ops, app.Facts(app.Event, cepheus.New(k), {At: now, Kind: "issue-alert", Ip: "", Route: "", Detail: "$(i.Alert): $(i.Title) [$(i.Fingerprint)]"}))
+    ops = list.Concat(ops, app.Facts(app.Event, data.New(k), {At: now, Kind: "issue-alert", Ip: "", Route: "", Detail: "$(i.Alert): $(i.Title) [$(i.Fingerprint)]"}))
     k += 1
   end
   if held > 0
-    ops = list.Concat(ops, app.Facts(app.Event, cepheus.New(k), {At: now, Kind: "issue-alert-held", Ip: "", Route: "",
+    ops = list.Concat(ops, app.Facts(app.Event, data.New(k), {At: now, Kind: "issue-alert-held", Ip: "", Route: "",
       Detail: "$held held: more than APP_ISSUES_ALERTS_MOST ($(s.IssuesAlertsMost)) in an hour"}))
   end
   if value.Len(out) > 0
@@ -148,7 +148,7 @@ defn IssueAlerts(env)
       end
     end
   end
-  cepheus.Write(ops, db, why = "issue alerts")?
+  data.Write(ops, db, why = "issue alerts")?
   result.Ok({Sent: value.Len(out), Held: held, Quiet: value.Len(rows) - value.Len(told)})
 end
 

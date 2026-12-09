@@ -2,7 +2,7 @@
    its cookie, from the app's origin (http.SameOrigin, at the upgrade), and asks its shows by the names of api.Live
    endpoints and their arguments, in the query of /live (shows=[{"Show": "invoices.unpaid", "Args": {}}]): each is
    checked, its role and the shape of its arguments, and its handler writes the question itself (the page never sends
-   one). A show is a cepheus.Watch: the writes are the events, from any process of any server, without a broker. The
+   one). A show is a data.Watch: the writes are the events, from any process of any server, without a broker. The
    page's actions are the app's endpoints by their names, sent through the same door as over HTTP (one handler, two
    transports). A sign-out, a session that ends, a role taken away end the screens of the session.
 
@@ -12,7 +12,7 @@
    after a break runs once, and the values the page saw (Base, the header Centauri-Base) for app.Unchanged; an action
    stamped with another account (Who) is refused, so that the next user of a browser never sends the actions of the
    one before. The page gets its settings (the outbox, the delays) with its screen. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/check
 use std/crypto
@@ -30,7 +30,7 @@ use std/text
 use std/value
 
 (** A live screen served: an endpoint of api.Live and its handler, handler(s, args), s the screen ({User, Db, Ended,
-    Settings, Env, Now}) and args read through the endpoint's shape, that gives a cepheus.Watch (an Ok of it, or its
+    Settings, Env, Now}) and args read through the endpoint's shape, that gives a data.Watch (an Ok of it, or its
     channel of changes), the watch made with until = s.Ended so that it ends with the screen.
 
       Live(api.Live("notes.mine", role = api.Signed), (s, args) -> missing).Endpoint.Name --> "notes.mine" *)
@@ -216,13 +216,13 @@ defn act(e, handle, s, args, translating)
   end
   out = handle({Method: q.Method, Path: parts[1], Query: if value.Len(parts) > 1 parts[2] else "" end, Headers: headers, Body: q.Body,
     Peer: dict.GetOr("Peer", "", r)})
-  data = if out.Body == "" result.Ok(missing) else json.Parse(out.Body) end
+  parsed = if out.Body == "" result.Ok(missing) else json.Parse(out.Body) end
   trace = dict.Get("Trace", out)
   if out.Status < 400
-    v = if result.IsOk(data) data else result.Ok(out.Body) end
+    v = if result.IsOk(parsed) parsed else result.Ok(out.Body) end
     return if value.IsText(trace) live.Traced(v, trace) else v end
   end
-  p = if result.IsOk(data) and value.IsDict(data.Value) data.Value else {} end
+  p = if result.IsOk(parsed) and value.IsDict(parsed.Value) parsed.Value else {} end
   e = {Kind: "api", Status: out.Status, Message: dict.GetOr("detail", http.Reason(out.Status), p), Fields: dict.GetOr("errors", {}, p)}
   if value.IsText(dict.Get("instance", p))
     e.Instance = p.instance

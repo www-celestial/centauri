@@ -4,7 +4,7 @@
    declares what is missing. What Cepheus's proposal A2 would do (rename a field, change its type, drop it) is not
    built: Rename, Retype and Drop say so and stop the start, with the way that works without it: add the new field,
    fill it (Fill), move the readers to it, then stop writing the old one (expand, then contract). *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/dict
 use std/fiber
 use std/list
@@ -23,36 +23,36 @@ Migration(name, run) = {Name: name, Run: run}
 
 defn Fill(kind, field, f, over = "Tenant", batch = 500)
   (** The run of a migration that gives a new field of a kind to each thing that lacks it, f(thing) its value (the
-      thing's fields as cepheus.Get gives them, and its Id), over a field every thing has; batch things a group, each
+      thing's fields as data.Get gives them, and its Id), over a field every thing has; batch things a group, each
       written only if it still lacks the field (Expect), so that a writer of the new version at the same moment is
       never overwritten. Run again, it fills what is left.
 
-        Fill(Kind("client", {Tenant: cepheus.Link(), Country: cepheus.Text()}), "Country", c -> "FR") then value.IsFunction() --> true *)
+        Fill(Kind("client", {Tenant: data.Link(), Country: data.Text()}), "Country", c -> "FR") then value.IsFunction() --> true *)
   env -> filled(kind, field, f, over, batch, env)
 end
 
 defn filled(kind, field, f, over, batch, env)
   total = 0
   while true
-    rows = cepheus.Find(3, (x, o, v) -> {Where: [[x, kind[over], o], cepheus.Not([x, kind[field], v])], Give: {Id: x}, Limit: batch}, env.Db)?
+    rows = data.Find(3, (x, o, v) -> {Where: [[x, kind[over], o], data.Not([x, kind[field], v])], Give: {Id: x}, Limit: batch}, env.Db)?
     if value.Len(rows) == 0
       log.Info("migration: filled", {Kind: dict.GetOr("name", "", kind), Field: field, Things: total})
       return result.Ok(total)
     end
     ops = []
     for row in rows
-      t = cepheus.Get(kind, row.Id, env.Db)?
+      t = data.Get(kind, row.Id, env.Db)?
       if not value.IsMissing(t)
         v = f(dict.Put("Id", row.Id, t))
         if not value.IsMissing(v)
-          ops = list.Concat(ops, [cepheus.Expect(row.Id, kind[field]), cepheus.Add(row.Id, kind[field], v)])
+          ops = list.Concat(ops, [data.Expect(row.Id, kind[field]), data.Add(row.Id, kind[field], v)])
         end
       end
     end
     if value.Len(ops) == 0
       return result.Err({Kind: "migration", Message: "Fill gave no value of $field to the things that lack it."})
     end
-    done = cepheus.Write(ops, env.Db, why = "migration: fill $(dict.GetOr("name", "", kind))/$field")
+    done = data.Write(ops, env.Db, why = "migration: fill $(dict.GetOr("name", "", kind))/$field")
     if result.IsErr(done) and done.Error.Code != "conflict"
       return done
     end
@@ -79,11 +79,11 @@ leaseOf = 60
 
 defn runOf(name, db)
   (** The run of a migration by its name: an Ok of {Id, State, Lease, Error}, or of missing. *)
-  rows = cepheus.Find(1, m -> {Where: [[m, MigrationRun.Name, name]], Give: {Id: m}}, db)?
+  rows = data.Find(1, m -> {Where: [[m, MigrationRun.Name, name]], Give: {Id: m}}, db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  m = cepheus.Get(MigrationRun, rows[1].Id, db)?
+  m = data.Get(MigrationRun, rows[1].Id, db)?
   result.Ok(dict.Put("Id", rows[1].Id, m))
 end
 
@@ -93,7 +93,7 @@ defn takenRun(mi, env)
   now = env.Now()
   r = runOf(mi.Name, env.Db)?
   if value.IsMissing(r)
-    made = cepheus.Write(Facts(MigrationRun, cepheus.New(1), {Name: mi.Name, State: "running", Started: now, Lease: now + leaseOf}), env.Db, why = "migration $(mi.Name)")
+    made = data.Write(Facts(MigrationRun, data.New(1), {Name: mi.Name, State: "running", Started: now, Lease: now + leaseOf}), env.Db, why = "migration $(mi.Name)")
     if result.IsOk(made)
       return result.Ok({Id: made.Value.Things[1], Lease: now + leaseOf})
     end
@@ -105,8 +105,8 @@ defn takenRun(mi, env)
   if r.State == "running" and dict.GetOr("Lease", 0, r) > now
     return result.Ok("wait")
   end
-  took = cepheus.Write([cepheus.Expect(r.Id, MigrationRun.State, r.State), cepheus.Expect(r.Id, MigrationRun.Lease, dict.Get("Lease", r)),
-    cepheus.Add(r.Id, MigrationRun.State, "running"), cepheus.Add(r.Id, MigrationRun.Lease, now + leaseOf), cepheus.Add(r.Id, MigrationRun.Started, now)], env.Db,
+  took = data.Write([data.Expect(r.Id, MigrationRun.State, r.State), data.Expect(r.Id, MigrationRun.Lease, dict.Get("Lease", r)),
+    data.Add(r.Id, MigrationRun.State, "running"), data.Add(r.Id, MigrationRun.Lease, now + leaseOf), data.Add(r.Id, MigrationRun.Started, now)], env.Db,
     why = "migration $(mi.Name) taken again")
   if result.IsOk(took) result.Ok({Id: r.Id, Lease: now + leaseOf}) else result.Ok("wait") end
 end
@@ -122,7 +122,7 @@ defn runOne(mi, t, env)
       outcome = if result.IsErr(w.Value) w.Value else result.Ok(missing) end
     else if w.Error.Kind == "timeout"
       longer = env.Now() + leaseOf
-      if result.IsOk(cepheus.Write([cepheus.Expect(t.Id, MigrationRun.Lease, lease), cepheus.Add(t.Id, MigrationRun.Lease, longer)], env.Db, why = "migration lease"))
+      if result.IsOk(data.Write([data.Expect(t.Id, MigrationRun.Lease, lease), data.Add(t.Id, MigrationRun.Lease, longer)], env.Db, why = "migration lease"))
         lease = longer
       end
     else
@@ -131,14 +131,14 @@ defn runOne(mi, t, env)
   end
   now = env.Now()
   if result.IsOk(outcome)
-    cepheus.Write([cepheus.Expect(t.Id, MigrationRun.Lease, lease), cepheus.Add(t.Id, MigrationRun.State, "done"), cepheus.Add(t.Id, MigrationRun.Ended, now)], env.Db,
+    data.Write([data.Expect(t.Id, MigrationRun.Lease, lease), data.Add(t.Id, MigrationRun.State, "done"), data.Add(t.Id, MigrationRun.Ended, now)], env.Db,
       why = "migration $(mi.Name) done")?
     log.Info("migration done", {Name: mi.Name})
     return result.Ok(missing)
   end
   message = dict.GetOr("Message", value.Text(outcome.Error), if value.IsDict(outcome.Error) outcome.Error else {} end)
-  _ = cepheus.Write([cepheus.Add(t.Id, MigrationRun.State, "failed"), cepheus.Add(t.Id, MigrationRun.Error, text.ByteSlice(1, list.Min([2000, text.ByteLength(message)]), message)),
-    cepheus.Add(t.Id, MigrationRun.Ended, now)], env.Db, why = "migration $(mi.Name) failed")
+  _ = data.Write([data.Add(t.Id, MigrationRun.State, "failed"), data.Add(t.Id, MigrationRun.Error, text.ByteSlice(1, list.Min([2000, text.ByteLength(message)]), message)),
+    data.Add(t.Id, MigrationRun.Ended, now)], env.Db, why = "migration $(mi.Name) failed")
   result.Err({Kind: "migration", Message: "The migration $(mi.Name) failed: $message"})
 end
 

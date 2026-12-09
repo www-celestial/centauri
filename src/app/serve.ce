@@ -4,7 +4,7 @@
    through the shape of the output, or its Err as Problem Details. Each request writes one line of the log and two
    metrics, and none of them holds a secret, a body, a query or a cookie; with Otel on, it is a span of std/otel too,
    named by its route, whose calls to Cepheus and to other services are its children. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/check
 use std/crypto
@@ -39,9 +39,9 @@ defn page(folder, rest)
   if out.Status == 404 and not text.Contains(".", rest) http.FileResponse("$folder/index.html") else out end
 end
 
-defn json200(data, status = 200)
+defn json200(body, status = 200)
   (** A JSON response of Centauri's own. *)
-  out = http.Json(data, status = status)
+  out = http.Json(body, status = status)
   out.Done = true
   out
 end
@@ -237,7 +237,7 @@ end
 defn readiness(env)
   (** /health/ready: 200 while the database answers and the process isn't stopping, else 503; what Docker and
       Kubernetes ask before they send it requests. *)
-  db = cepheus.Get(Event, 1, env.Db)
+  db = data.Get(Event, 1, env.Db)
   if result.IsOk(db) and not sys.StopAsked() json200({Status: "ready"}) else json200({Status: "not ready"}, status = 503) end
 end
 
@@ -258,7 +258,7 @@ defn Note(env, kind, detail, user = missing, tenant = missing, ip = "", route = 
   if not value.IsMissing(tenant)
     fields.Tenant = tenant
   end
-  cepheus.Insert(Event, fields, env.Db, by = if value.IsMissing(user) 0 else user end, why = "event $kind")
+  data.Insert(Event, fields, env.Db, by = if value.IsMissing(user) 0 else user end, why = "event $kind")
 end
 
 defn allowedRole(need, user, roles)
@@ -305,10 +305,10 @@ defn getDb(env)
   (** The database of a GET: a fork, whose writes go nowhere and are caught (dev and test); the connection of the
       token that only reads, whose writes Cepheus refuses (prod with APP_CEPHEUS_READ_TOKEN); or the app's own. *)
   mode = env.Settings.GetDb
-  if mode == "fork" cepheus.Fork(env.Db) else if mode == "read" result.Ok(env.ReadDb) else result.Ok(env.Db) end
+  if mode == "fork" data.Fork(env.Db) else if mode == "read" result.Ok(env.ReadDb) else result.Ok(env.Db) end
 end
 
-probe(db) = cepheus.Write([cepheus.Expect(1, Event.Kind)], db)?.Group   (* The number of the next group of a fork. *)
+probe(db) = data.Write([data.Expect(1, Event.Kind)], db)?.Group   (* The number of the next group of a fork. *)
 
 (* Base64 with - and _ for + and /, without =: a cursor goes in a query string as it is. *)
 url64(s) = text.Replace("=", "", text.Replace("/", "_", text.Replace("+", "-", encode.Base64(s))))
@@ -480,7 +480,7 @@ defn served(b, e, req, env, rid)
     if streams
       got = result.Ok(closedAfter(got.Value, db))   (* a file read as it goes reads its fork to its end *)
     else
-      cepheus.Close(db)   (* a fork is kept until it is closed: one a GET would grow the process without end *)
+      data.Close(db)   (* a fork is kept until it is closed: one a GET would grow the process without end *)
     end
   end
   if result.IsErr(got)
@@ -548,7 +548,7 @@ end
 
 defn streamedThenClosed(produce, send, db)
   got = fiber.Wait(fiber.Spawn(() -> produce(send)))
-  cepheus.Close(db)
+  data.Close(db)
   if result.IsOk(got) got.Value else got end
 end
 
@@ -580,7 +580,7 @@ defn outOf(shape)
 end
 
 defn taken(names, x)
-  (** The fields of x of these names that it has: x itself when it has those and no other, as a row that cepheus.Find
+  (** The fields of x of these names that it has: x itself when it has those and no other, as a row that data.Find
       gave in the shape of its endpoint. *)
   if value.Len(x) == value.Len(names)
     all = true
@@ -630,7 +630,7 @@ defn failed(e, rid, env, endpoint, user = missing)
     fields = if value.IsText(fp) {Id: rid, Route: endpoint.Name, Error: message, Issue: fp} else {Id: rid, Route: endpoint.Name, Error: message} end
     log.Error("request failed", fields)
     Keep({At: sys.Now(), Level: "error", Message: "request failed", Fields: fields}, env.State)
-  else if value.IsDict(e) and dict.Get("Kind", e) == "cepheus"
+  else if value.IsDict(e) and (dict.Get("Kind", e) == "cepheus" or dict.Get("Kind", e) == "data")
     log.Warn("refused by the database", {Id: rid, Route: endpoint.Name, Code: dict.Get("Code", e), Message: dict.Get("Message", e)})
   end
   metrics.Add("centauri_requests_total", labels = {route: endpoint.Name, status: p.Status})
@@ -638,16 +638,18 @@ defn failed(e, rid, env, endpoint, user = missing)
 end
 
 defn errKind(e)
-  (** The kind of the issue of an Err: err: and its Kind, and the Code of Cepheus's.
+  (** The kind of the issue of an Err: err: and its Kind, and the Code of the database's (Cepheus's, or of SQL's,
+      Kind data).
 
         errKind({Kind: "cepheus", Code: "unreachable"}) --> "err:cepheus.unreachable"
+        errKind({Kind: "data", Code: "unreachable"}) --> "err:data.unreachable"
         errKind({Kind: "io", Message: "disk full"}) --> "err:io" *)
   if not value.IsDict(e)
     return "err"
   end
   k = dict.GetOr("Kind", "", e)
   c = dict.Get("Code", e)
-  if value.IsText(c) and k == "cepheus" "err:$k.$c" else if value.IsText(k) and k != "" "err:$k" else "err" end
+  if value.IsText(c) and (k == "cepheus" or k == "data") "err:$k.$c" else if value.IsText(k) and k != "" "err:$k" else "err" end
 end
 
 defn routeOf(env, method, path)

@@ -143,7 +143,35 @@ defn Settings(p)
       Replied(got, rows -> web.Table(rows, [web.Column(Say("Name"), s -> web.Text(s.Name, font = "strong"), sort = "Name", width = 180),
         web.Column(Say("Variable"), s -> web.Text(s.Env, color = gray), sort = "Env", width = 230), web.Column(Say("Value"), s -> s.Value),
         web.Column(Say("From"), s -> web.Pill(fromOf(s.From), tone = if s.From == "env" "Info" else "Muted" end, dot = false), sort = "From", width = 90)], height = missing, label = Say("Settings")))]),
+    database(p),
   ], gap = 12)
+end
+
+defn database(p)
+  (** The database: its backend, and all the data moved to another one, empty, of any backend (data.Move). *)
+  got = Call(api.AdminDatabase, {}, p)
+  to = web.Signal("")
+  files = web.Signal("")
+  asking = web.Signal(missing)
+  said = web.Signal(missing)
+  move = () -> web.Set(said, Call(api.AdminMove, if web.Get(files) == "" {To: web.Get(to)} else {To: web.Get(to), Files: web.Get(files)} end, p))
+  card(Say("Database"), Say("Move copies every thing, file and link to another database, empty, of any backend; the history stays behind. Stop the writes meanwhile, then restart the app on the new one."), [
+    Replied(got, d -> setting(Say("Backend"), Say("Cepheus, PostgreSQL, MySQL or MariaDB, or SQLite, as APP_DATABASE_URL names it."), web.Pill(d.Backend, tone = "Info", dot = false))),
+    setting(Say("Move to"), Say("postgres://user:password@host/name, mysql://..., sqlite:app.db or cepheus://host:7400/name"), web.Input(to, label = Say("Move to"), width = 320)),
+    setting(Say("Files there"), Say("On SQL: file:folder or s3://key:secret@bucket/prefix?region=..."), web.Input(files, label = Say("Files there"), width = 320)),
+    Confirm(asking, Say("Move all the data"), move),
+    Question(asking),
+    () -> moved(web.Get(said)),
+  ])
+end
+
+defn moved(r)
+  (** What the move answered: what it copied, or its problem. *)
+  if value.IsMissing(r)
+    return missing
+  end
+  Replied(r, m -> web.Text(Say("{Things} things, {Files} files and {Links} links moved to {Backend}. {Then}", {Things: Num(m.Things), Files: Num(m.Files), Links: Num(m.Links),
+    Backend: m.Backend, Then: if m.Written Say("The file of settings names it: restart the app.") else Say("Restart the app with APP_DATABASE_URL set to it.") end}), color = green))
 end
 
 defn card(title, about, rows)

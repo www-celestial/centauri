@@ -8,7 +8,7 @@
     CHROME names the browser, its profile is in PROFILE; LANG, en by default, is the language of the browser (with fr
     the pages speak French, and the player reads them in French). Build the pages first: cesia build --target wasm
     admin/page.ce. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use src/filled
 use src/invoices
@@ -128,14 +128,14 @@ end
 
 defn invoiceNamed(office, number, db)
   (** The invoice of an office (its tenant, as the unpaid table shows it) and number: {Id, Status, PaidAt}. *)
-  rows = cepheus.Find(3, (i, st, t) -> {Where: [[i, invoices.Invoice.Number, text.Number(number)], [i, invoices.Invoice.Tenant, t], [i, invoices.Invoice.Status, st]],
+  rows = data.Find(3, (i, st, t) -> {Where: [[i, invoices.Invoice.Number, text.Number(number)], [i, invoices.Invoice.Tenant, t], [i, invoices.Invoice.Status, st]],
     Give: {Id: i, Status: st, Tenant: t}}, db)?
   result.Ok(list.First([r for r in rows if "$(r.Tenant)" == office]))
 end
 
 defn countWhy(what, db)
   (** How many events of the history say what, as the audit trail keeps each change once. *)
-  rows = cepheus.Find(2, (e, d) -> {Where: [[e, app.Event.Detail, d]], Give: {D: d}}, db)?
+  rows = data.Find(2, (e, d) -> {Where: [[e, app.Event.Detail, d]], Give: {D: d}}, db)?
   result.Ok(value.Len([r for r in rows if text.Contains(what, r.D)]))
 end
 
@@ -230,7 +230,7 @@ defn steps(conn, t, proxy, out)
     return result.Ok(fiber.Receive(lines).Value)
   end
   (* someone else changes the invoice being edited, meanwhile *)
-  _ = cepheus.Write([cepheus.Add(id, invoices.Invoice.BillTo, "Changed by Bruno meanwhile")], t.Db, why = "another admin")
+  _ = data.Write([data.Add(id, invoices.Invoice.BillTo, "Changed by Bruno meanwhile")], t.Db, why = "another admin")
   sys.Sleep(2)
   offline(conn, c, false)
   play(conn, c, lines, out, "back")
@@ -240,11 +240,11 @@ defn steps(conn, t, proxy, out)
     return result.Ok(fiber.Receive(lines).Value)
   end
   play(conn, c, lines, out, "conflict", shot = "conflict")
-  inv = cepheus.Get(invoices.Invoice, id, t.Db)
+  inv = data.Get(invoices.Invoice, id, t.Db)
   said(lines, if result.IsOk(inv) and value.IsDict(inv.Value) and inv.Value.Status == "paid" "ok the invoice asked paid while away is paid" else "FAIL the invoice asked paid while away: $inv" end)
   play(conn, c, lines, out, "keepMine")
   sys.Sleep(1)
-  held = cepheus.Get(invoices.Invoice, id, t.Db)
+  held = data.Get(invoices.Invoice, id, t.Db)
   said(lines, if billOf(held) == "Renamed while away" "ok Keep mine wrote the change over the value now" else "FAIL keep mine: $held" end)
   (* 2. the connection dropped as a change goes: the proxy cuts every TCP connection *)
   before = countWhy("invoice $id: BillTo", t.Db)?
@@ -258,7 +258,7 @@ defn steps(conn, t, proxy, out)
     return result.Ok(fiber.Receive(lines).Value)
   end
   once = countWhy("invoice $id: BillTo", t.Db)? - before
-  after = cepheus.Get(invoices.Invoice, id, t.Db)
+  after = data.Get(invoices.Invoice, id, t.Db)
   said(lines, if billOf(after) == "Cut in flight" and once == 1 "ok the change cut in flight made once" else "FAIL cut in flight: $once $after" end)
   (* 3. the app restarts (a deploy): a new process on the same database, the proxy sends the page there *)
   restarted = app.Start(invoices.App, t.Env.Settings, t.Db)?
@@ -268,7 +268,7 @@ defn steps(conn, t, proxy, out)
   play(conn, c, lines, out, "again", arg = "After the restart")
   play(conn, c, lines, out, "back")
   sys.Sleep(1)
-  last = cepheus.Get(invoices.Invoice, id, t.Db)
+  last = data.Get(invoices.Invoice, id, t.Db)
   said(lines, if billOf(last) == "After the restart" "ok a change after the restart made by the new process" else "FAIL after the restart: $last" end)
   result.Ok(fiber.Receive(lines).Value)
 end

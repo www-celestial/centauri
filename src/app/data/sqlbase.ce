@@ -236,7 +236,7 @@ defn openSql(url, kinds, files, max, ns)
   end
   store = storeOf(if value.IsMissing(files) "file:files" else files end)?
   db = {Sql: pool, Dialect: d.Dialect, Ns: if d.Dialect == "sqlite" missing else ns end, Props: props, Kinds: byName, Store: store,
-    Wake: fiber.Table(8), Fork: missing, Url: url}
+    Wake: fiber.Table(8), Rules: fiber.Table(4), Fork: missing, Url: url}
   made = sync(db)
   if result.IsErr(made)
     sql.Close(pool)
@@ -471,7 +471,7 @@ defn sqlClose(db)
   (** Close of a database of SQL: a fork rolled back, a database's connections closed. *)
   if not value.IsMissing(db.Fork)
     fiber.Send(true, db.Fork.Done)
-    fiber.Wait(db.Fork.Task)
+    _ = fiber.Wait(db.Fork.Task)
     return missing
   end
   sql.Close(db.Sql)

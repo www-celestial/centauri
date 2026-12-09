@@ -2,7 +2,7 @@
     invoices (some paid), an accountant invited, a key of a program, two-factor and a passkey of an owner, the flag of the export opened to one office, sign-ins that failed, a request of another site, a job of mail that died
     and a report that waits, and the issues of a month of errors, one resolved in 1.4 and proven, one regressed. What the tutorial of the admin pages shows (tools/admin-serve.ce) and what their test in a
     browser plays (tools/admin-shot.ce). The super-admin is super@app.test, password "correct horse super". *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/api
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/apptest
@@ -62,10 +62,10 @@ defn App(port, rows = 0, more = {})
     ops = []
     for j in 1..m
       n = k + j
-      ops = list.Concat(ops, app.Facts(invoices.Client, cepheus.New(j), {Tenant: ada.Tenant, Name: "Client n° $n", Search: "client n° $n", Email: "c$n@example.org",
+      ops = list.Concat(ops, app.Facts(invoices.Client, data.New(j), {Tenant: ada.Tenant, Name: "Client n° $n", Search: "client n° $n", Email: "c$n@example.org",
         Key: "$(ada.Tenant)/c$n@example.org", City: if math.Mod(n, 2) == 0 "Paris" else "Lyon" end, Country: "FR"}))
     end
-    cepheus.Write(ops, t.Db)?
+    data.Write(ops, t.Db)?
     k += m
   end
   (* signs of trouble: sign-ins that fail, a request of another site, a job that died, one that waits *)
@@ -73,9 +73,9 @@ defn App(port, rows = 0, more = {})
     _ = t.SignIn("ada@example.com", "not the password at all")
   end
   _ = t.Raw("POST", "/clients", body = "{}", headers = [{Name: "origin", Value: "https://evil.example"}, {Name: "sec-fetch-site", Value: "cross-site"}])
-  _ = cepheus.Insert(jobs.Job, {Kind: "centauri.mail", Args: "{\"To\":\"ada@example.com\"}", State: "dead", RunAt: sys.Now() - 3600, Tries: 10,
+  _ = data.Insert(jobs.Job, {Kind: "centauri.mail", Args: "{\"To\":\"ada@example.com\"}", State: "dead", RunAt: sys.Now() - 3600, Tries: 10,
     Error: "550 mailbox unavailable", Key: "mail-dead-1"}, t.Db)?
-  _ = cepheus.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "ready", RunAt: sys.Now() + 86400, Tries: 0, Error: "", Key: "report-tomorrow"}, t.Db)?
+  _ = data.Insert(jobs.Job, {Kind: "report", Args: "{}", State: "ready", RunAt: sys.Now() + 86400, Tries: 0, Error: "", Key: "report-tomorrow"}, t.Db)?
   issues(t, boss)?
   result.Ok(t)
 end
@@ -87,9 +87,9 @@ defn issues(t, boss)
       that refuses cards, new. Each error told as the app tells it (app.Report), at the time it happened. *)
   now = t.Env.Now()
   day = 86400
-  ops = list.Concat(app.Facts(app.Event, cepheus.New(1), {At: now - 30 * day, Kind: "deploy", Ip: "", Route: "", Detail: "1.3"}),
-    app.Facts(app.Event, cepheus.New(2), {At: now - 5 * day, Kind: "deploy", Ip: "", Route: "", Detail: "1.4"}))
-  cepheus.Write(ops, t.Db)?
+  ops = list.Concat(app.Facts(app.Event, data.New(1), {At: now - 30 * day, Kind: "deploy", Ip: "", Route: "", Detail: "1.3"}),
+    app.Facts(app.Event, data.New(2), {At: now - 5 * day, Kind: "deploy", Ip: "", Route: "", Detail: "1.4"}))
+  data.Write(ops, t.Db)?
   pay = "POST /invoices/:id/pay"
   (* the requests of the route of the bug, each hour of the month: slower before the fix *)
   for h in 1..(30 * 24)

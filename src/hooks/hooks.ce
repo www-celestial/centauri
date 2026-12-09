@@ -6,7 +6,7 @@
     group of what it does, so that a message replayed is refused and one sent twice does its work once.
 
       Sign("msg_2KWPBgLlAfxdpx2AI54pPJ85f4W", 1674087231, "{\"type\":\"invoice.paid\"}", "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw") then text.StartsWith("v1,") --> true *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use src/jobs
 use std/check
@@ -26,12 +26,12 @@ use std/value
 (** An endpoint of another service that gets the app's messages: its tenant, its address, its secret (sealed under the
     app's key: the database never holds it in clear), the types of messages it takes (none: all), whether it still
     takes them (a 410 Gone turns it off), and when it was made. *)
-Endpoint = app.Kind("centauri_hook", {Tenant: cepheus.Link(), Url: cepheus.Text(), Secret: cepheus.Text(), Types: cepheus.Text(many = true),
-  Active: cepheus.Bool(), Created: cepheus.Date()}, secret = ["Secret"])
+Endpoint = app.Kind("centauri_hook", {Tenant: data.Link(), Url: data.Text(), Secret: data.Text(), Types: data.Text(many = true),
+  Active: data.Bool(), Created: data.Date()}, secret = ["Secret"])
 
 (** A message received: the id its sender gave it, unique, and when it came; forgotten once its time can no longer be
     accepted. *)
-Seen = app.Kind("centauri_hook_seen", {Key: cepheus.Text(unique = true), At: cepheus.Date()})
+Seen = app.Kind("centauri_hook_seen", {Key: data.Text(unique = true), At: data.Date()})
 
 (** The settings of the webhooks: the seconds a message received may be away from now (5 minutes, as the reference
     library takes), and the seconds a try of a message sent has. *)
@@ -67,7 +67,7 @@ defn Add(url, types, r)
   end
   secret = NewSecret(r.Keys)
   sealed = encode.Base64(crypto.Seal(secret, sealKey(r.Env), r.Keys))
-  made = cepheus.Write(app.Facts(Endpoint, cepheus.New(1), {Tenant: r.User.Tenant, Url: url, Secret: sealed, Types: types, Active: true, Created: r.Now}),
+  made = data.Write(app.Facts(Endpoint, data.New(1), {Tenant: r.User.Tenant, Url: url, Secret: sealed, Types: types, Active: true, Created: r.Now}),
     r.Db, by = r.User.Id, why = r.Why)?
   result.Ok({Id: made.Things[1], Secret: secret})
 end
@@ -85,20 +85,20 @@ end
 Send = jobs.Kind("centauri.hook", check.Record({Endpoint: check.Id(), Id: check.Text(1, 100), Type: check.Text(1, 200), Data: check.Text(0, 1000000, lines = true)}),
   (job, env) -> sending(job, env), tries = 8, lease = 120)
 
-defn Later(type, data, r, thing = 1000002)
+defn Later(type, content, r, thing = 1000002)
   (** The facts of the jobs that tell each active endpoint of the tenant of who asks, subscribed to this type, about
       data: to write in the group of the write that caused it (an invoice paid and its message, both or neither). Each
       message has an id, the same at every try, which its receiver keeps to do it once. An Ok of the operations. *)
-  rows = cepheus.Find(2, (e, a) -> {Where: [[e, Endpoint.Tenant, r.User.Tenant], [e, Endpoint.Active, a]], Give: {Id: e, Active: a}}, r.Db)?
+  rows = data.Find(2, (e, a) -> {Where: [[e, Endpoint.Tenant, r.User.Tenant], [e, Endpoint.Active, a]], Give: {Id: e, Active: a}}, r.Db)?
   ops = []
   k = 0
   for row in rows
     if row.Active == true
-      e = cepheus.Get(Endpoint, row.Id, r.Db)?
+      e = data.Get(Endpoint, row.Id, r.Db)?
       types = dict.GetOr("Types", [], e)
       if value.Len(types) == 0 or type in types
         id = "msg_$(encode.Hex(crypto.Random(16, r.Keys)))"
-        ops = list.Concat(ops, jobs.Later(Send, {Endpoint: row.Id, Id: id, Type: type, Data: json.Text(data)}, thing = thing + k))
+        ops = list.Concat(ops, jobs.Later(Send, {Endpoint: row.Id, Id: id, Type: type, Data: json.Text(content)}, thing = thing + k))
         k += 1
       end
     end
@@ -118,7 +118,7 @@ two(n) = if n < 10 "0$n" else "$n" end   (* A number of two digits. *)
 
 defn sending(job, env)
   (** Sends a message to its endpoint, signed; done on a 2xx, the endpoint turned off on a 410, tried again else. *)
-  e = cepheus.Get(Endpoint, job.Endpoint, env.Db)?
+  e = data.Get(Endpoint, job.Endpoint, env.Db)?
   if value.IsMissing(e) or e.Active != true
     return result.Ok(missing)
   end
@@ -139,7 +139,7 @@ defn sending(job, env)
   end
   status = got.Value.Status
   if status == 410
-    _ = cepheus.Write([cepheus.Expect(job.Endpoint, Endpoint.Active, true), cepheus.Add(job.Endpoint, Endpoint.Active, false)], env.Db, why = "webhook endpoint gone")
+    _ = data.Write([data.Expect(job.Endpoint, Endpoint.Active, true), data.Add(job.Endpoint, Endpoint.Active, false)], env.Db, why = "webhook endpoint gone")
     log.Warn("a webhook endpoint answered 410 Gone: turned off", {Endpoint: job.Endpoint})
     return result.Ok(missing)
   end
@@ -181,11 +181,11 @@ defn Verify(r, secret, tolerance = missing)
   if not matched
     return app.Fail(401, "This webhook's signature is wrong.")
   end
-  seen = cepheus.Find(1, s -> {Where: [[s, Seen.Key, id]], Give: {S: s}}, r.Db)?
+  seen = data.Find(1, s -> {Where: [[s, Seen.Key, id]], Give: {S: s}}, r.Db)?
   payload = json.Parse(r.Body)
-  data = if result.IsOk(payload) payload.Value else missing end
-  result.Ok({Id: id, Type: if value.IsDict(data) dict.Get("type", data) else missing end, Data: if value.IsDict(data) dict.Get("data", data) else missing end,
-    Payload: data, Again: value.Len(seen) > 0, Seen: app.Facts(Seen, cepheus.New(999999), {Key: id, At: r.Env.Now()})})
+  body = if result.IsOk(payload) payload.Value else missing end
+  result.Ok({Id: id, Type: if value.IsDict(body) dict.Get("type", body) else missing end, Data: if value.IsDict(body) dict.Get("data", body) else missing end,
+    Payload: body, Again: value.Len(seen) > 0, Seen: app.Facts(Seen, data.New(999999), {Key: id, At: r.Env.Now()})})
 end
 
 defn forgetting(env)
@@ -193,7 +193,7 @@ defn forgetting(env)
   while not sys.StopAsked()
     sys.Sleep(60)
     old = env.Now() - 2 * env.Settings.HookTolerance
-    rows = cepheus.Find(2, (s, a) -> {Where: [[s, Seen.At, a], cepheus.Below(a, old)], Give: {Id: s}, Limit: 500}, env.Db)
+    rows = data.Find(2, (s, a) -> {Where: [[s, Seen.At, a], data.Below(a, old)], Give: {Id: s}, Limit: 500}, env.Db)
     if result.IsOk(rows)
       ops = []
       for row in rows.Value
@@ -203,7 +203,7 @@ defn forgetting(env)
         end
       end
       if value.Len(ops) > 0
-        _ = cepheus.Write(ops, env.Db, why = "webhooks seen forgotten")
+        _ = data.Write(ops, env.Db, why = "webhooks seen forgotten")
       end
     end
   end

@@ -2,7 +2,7 @@
     with the images module, which makes the variants and serves them, as app.Of([auth.Module(), images.Module(kinds =
     [profile.Photos]), profile.Module]) (tests/profile.test.ce). A photo sent is kept as it came, private; its variants (160 to 1280 pixels wide, AVIF, WebP and JPEG, upright,
     without the phone's place) are made by a job a moment later, and served at signed addresses cached for a year. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/images
 use src/profile/api as e
@@ -12,11 +12,11 @@ use std/value
 
 defn profileOf(user, r)
   (** The profile of a member of the tenant of the session, with its Id, or missing. *)
-  rows = cepheus.Find(1, p -> {Where: [[p, Profile.Key, "$user"], [p, Profile.Tenant, r.User.Tenant]], Give: {Id: p}}, r.Db)?
+  rows = data.Find(1, p -> {Where: [[p, Profile.Key, "$user"], [p, Profile.Tenant, r.User.Tenant]], Give: {Id: p}}, r.Db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  result.Ok(dict.Put("Id", rows[1].Id, cepheus.Get(Profile, rows[1].Id, r.Db)?))
+  result.Ok(dict.Put("Id", rows[1].Id, data.Get(Profile, rows[1].Id, r.Db)?))
 end
 
 defn shown(p, r)
@@ -32,8 +32,8 @@ defn set(r, file)
       it replaces deleted in the same group, its variants by a job after. *)
   p = profileOf(r.User.Id, r)?
   old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
-  ops = if value.IsMissing(p) app.Facts(Profile, cepheus.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: cepheus.New(1)})
-    else [cepheus.Expect(p.Id, Profile.Photo, old), cepheus.Add(p.Id, Profile.Photo, cepheus.New(1))] end
+  ops = if value.IsMissing(p) app.Facts(Profile, data.New(2), {Tenant: r.User.Tenant, User: r.User.Id, Key: "$(r.User.Id)", Photo: data.New(1)})
+    else [data.Expect(p.Id, Profile.Photo, old), data.Add(p.Id, Profile.Photo, data.New(1))] end
   id = images.Store(Photos, file, r, ops = ops, replaces = old)?
   images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
 end
@@ -48,7 +48,7 @@ defn drop(r)
   if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))
     return app.Missing("You have no photo.")
   end
-  images.Delete(Photos, p.Photo, r, ops = [cepheus.Expect(p.Id, Profile.Photo, p.Photo), cepheus.Retract(p.Id, Profile.Photo, p.Photo)])
+  images.Delete(Photos, p.Photo, r, ops = [data.Expect(p.Id, Profile.Photo, p.Photo), data.Retract(p.Id, Profile.Photo, p.Photo)])
 end
 
 (** The module of the profiles. *)

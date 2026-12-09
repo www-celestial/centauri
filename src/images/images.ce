@@ -9,7 +9,7 @@
     deletion.
 
       Module().Name --> "images" *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/api/images as ai
 use src/app
@@ -65,15 +65,15 @@ defn Kind(name)
 
         Kind("photo")["name"] --> "photo"
         dict.Has("BlurHash", Kind("photo")) --> true *)
-  app.Files(name, more = {Width: cepheus.Int(), Height: cepheus.Int(), Format: cepheus.Text(), Frames: cepheus.Int(), Alpha: cepheus.Bool(),
-    Hash: cepheus.Text(), State: cepheus.Text(), BlurHash: cepheus.Text(), Lqip: cepheus.Text()})
+  app.Files(name, more = {Width: data.Int(), Height: data.Int(), Format: data.Text(), Frames: data.Int(), Alpha: data.Bool(),
+    Hash: data.Text(), State: data.Text(), BlurHash: data.Text(), Lqip: data.Text()})
 end
 
 (** The variants of every image, files too: the image they were made from, their key (unique: the image, the version
     of its bytes and the variant, so that a job run twice, or two requests at once, keep one), their width, height and
     format. *)
-Variant = app.Files("centauri_image_variant", more = {Image: cepheus.Link(), Key: cepheus.Text(unique = true), Width: cepheus.Int(),
-  Height: cepheus.Int(), Format: cepheus.Text()})
+Variant = app.Files("centauri_image_variant", more = {Image: data.Link(), Key: data.Text(unique = true), Width: data.Int(),
+  Height: data.Int(), Format: data.Text()})
 
 isImageKind(k) = dict.Has("Hash", k) and dict.Has("State", k) and dict.Has("Parts", k) and dict.Has("BlurHash", k)   (* A kind made by Kind? *)
 
@@ -405,7 +405,7 @@ end
 defn dropping(kind, img, by)
   (** The operations that delete an image: its version taken away, so that no variant is written after, its state
       "gone", so that its addresses answer 404 at once, and the job that takes its variants and its bytes away. *)
-  ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash), cepheus.Retract(img.Id, kind.Hash, img.Hash), cepheus.Add(img.Id, kind.State, "gone")]
+  ops = [data.Expect(img.Id, kind.Hash, img.Hash), data.Retract(img.Id, kind.Hash, img.Hash), data.Add(img.Id, kind.State, "gone")]
   list.Concat(ops, jobs.Later(Drop, {Image: img.Id, Kind: dict.Get("name", kind)}, thing = by))
 end
 
@@ -425,7 +425,7 @@ defn Store(kind, file, r, fields = {}, ops = [], replaces = missing)
       never from its name or the type its client sent; its size from its header, before a pixel is decoded, against
       ImagePixels: a 415 for bytes of no image the app reads (an SVG unless ImageSvg is "raster"), a 413 past the
       pixels or frames allowed, a 422 for one that can't be read in ImageSeconds. fields are more fields of the kind,
-      ops more operations of the group (the link of a profile to cepheus.New(1), the new image); replaces, the id of
+      ops more operations of the group (the link of a profile to data.New(1), the new image); replaces, the id of
       an image of the tenant that this one replaces: deleted in the same group, its variants after. *)
   s = r.Settings
   g = app.Gather(file, r)?
@@ -450,7 +450,7 @@ defn Store(kind, file, r, fields = {}, ops = [], replaces = missing)
   end
   more = {Width: i.Width, Height: i.Height, Format: format, Frames: if animated i.Frames else 1 end, Alpha: i.Alpha,
     Hash: encode.Hex(crypto.Blake2b(bytes, r.Keys)), State: "waiting"}
-  later = jobs.Later(Make, {Image: cepheus.New(1), Kind: dict.Get("name", kind)})
+  later = jobs.Later(Make, {Image: data.New(1), Kind: dict.Get("name", kind)})
   app.Store(kind, dict.Put("Type", image.Mime(format), g.File), r, fields = dict.Merge(fields, more), ops = list.Concat(list.Concat(later, gone), ops))
 end
 
@@ -458,7 +458,7 @@ defn Delete(kind, id, r, ops = [])
   (** Deletes an image of the tenant of who asks, with ops in the same group (the link of a profile taken away): its
       addresses answer 404 at once, and a job takes its variants and its bytes away. An Ok, or a 404. *)
   img = Own(kind, id, r)?
-  cepheus.Write(list.Concat(dropping(kind, img, 1000000), ops), r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Concat(dropping(kind, img, 1000000), ops), r.Db, by = r.User.Id, why = r.Why)?
   result.Ok(missing)
 end
 
@@ -472,11 +472,11 @@ end
 
 defn findVariant(key, db)
   (** The variant of a key, with its Id, or missing. *)
-  rows = cepheus.Find(1, v -> {Where: [[v, Variant.Key, key]], Give: {Id: v}}, db)?
+  rows = data.Find(1, v -> {Where: [[v, Variant.Key, key]], Give: {Id: v}}, db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  v = cepheus.Get(Variant, rows[1].Id, db)?
+  v = data.Get(Variant, rows[1].Id, db)?
   result.Ok(if value.IsMissing(v) missing else dict.Put("Id", rows[1].Id, v) end)
 end
 
@@ -520,7 +520,7 @@ defn variant(kind, img, spec, made, r)
   stem = text.Split(".", img.Name)[1]
   file = app.FileOf(bytes, name = "$stem-$(SpecText(dict.Put("Expires", missing, spec)))", type = image.Mime(spec.Format))
   got = app.Store(Variant, file, r, owner = img.Owner, fields = {Image: img.Id, Key: key, Width: i.Width, Height: i.Height, Format: spec.Format},
-    ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash)])
+    ops = [data.Expect(img.Id, kind.Hash, img.Hash)])
   if result.IsErr(got) and value.IsDict(got.Error) and dict.Get("Code", got.Error) == "unique"
     again = findVariant(key, r.Db)?
     return if value.IsSome(again) result.Ok(again.Id) else got end
@@ -554,7 +554,7 @@ end
 defn failed(kind, img, message, env)
   (** An image that no variant can be made of: its state "failed" (the admin makes them again from its page), and the
       job given up. *)
-  _ = cepheus.Write([cepheus.Expect(img.Id, kind.State, "waiting"), cepheus.Add(img.Id, kind.State, "failed")], env.Db, why = dict.GetOr("Why", "images", env))
+  _ = data.Write([data.Expect(img.Id, kind.State, "waiting"), data.Add(img.Id, kind.State, "failed")], env.Db, why = dict.GetOr("Why", "images", env))
   jobs.Stop(message)
 end
 
@@ -573,7 +573,7 @@ defn made(job, env)
   if value.IsMissing(kind)
     return jobs.Stop("This app has no kind of images $(job.Kind).")
   end
-  img = cepheus.Get(kind, job.Image, env.Db)?
+  img = data.Get(kind, job.Image, env.Db)?
   if value.IsMissing(img) or not value.IsText(dict.Get("Hash", img)) or img.State != "waiting"
     return result.Ok(missing)   (* deleted, or made already *)
   end
@@ -615,9 +615,9 @@ defn making(kind, img, env)
     end
   end
   marks = placeholders(base, img, s)?
-  ops = [cepheus.Expect(img.Id, kind.Hash, img.Hash), cepheus.Expect(img.Id, kind.State, "waiting"), cepheus.Add(img.Id, kind.State, "ready")]
+  ops = [data.Expect(img.Id, kind.Hash, img.Hash), data.Expect(img.Id, kind.State, "waiting"), data.Add(img.Id, kind.State, "ready")]
   ops = list.Concat(ops, app.Facts(kind, img.Id, marks))
-  done = cepheus.Write(ops, env.Db, why = why)
+  done = data.Write(ops, env.Db, why = why)
   if result.IsErr(done) and dict.Get("Code", done.Error) == "conflict"
     return result.Ok(missing)   (* deleted meanwhile: its own job takes the variants away *)
   end
@@ -630,13 +630,13 @@ defn dropped(job, env)
   if value.IsMissing(kind)
     return jobs.Stop("This app has no kind of images $(job.Kind).")
   end
-  img = cepheus.Get(kind, job.Image, env.Db)?
+  img = data.Get(kind, job.Image, env.Db)?
   if value.IsSome(img) and img.State != "gone"
     return jobs.Stop("Image $(job.Image) was not deleted.")
   end
   r = asJob(env, if value.IsMissing(img) 0 else tenantOf(img) end, dict.GetOr("Why", "images", env))
   while true
-    rows = cepheus.Find(1, v -> {Where: [[v, Variant.Image, job.Image]], Give: {Id: v}, Limit: 100}, env.Db)?
+    rows = data.Find(1, v -> {Where: [[v, Variant.Image, job.Image]], Give: {Id: v}, Limit: 100}, env.Db)?
     if value.Len(rows) == 0
       break
     end
@@ -645,7 +645,7 @@ defn dropped(job, env)
     end
   end
   if value.IsSome(img)
-    app.Remove(kind, job.Image, r, ops = [cepheus.Expect(job.Image, kind.State, "gone")])?
+    app.Remove(kind, job.Image, r, ops = [data.Expect(job.Image, kind.State, "gone")])?
   end
   result.Ok(missing)
 end
@@ -656,7 +656,7 @@ defn imageOf(id, db, env)
   (** The image of an id among the kinds of images of the app: an Ok of {Kind, Image}, or of missing (none, or
       deleted). *)
   for k in imageKinds(env)
-    t = cepheus.Get(k, id, db)?
+    t = data.Get(k, id, db)?
     if value.IsSome(t) and value.IsText(dict.Get("Hash", t))
       t.Id = id
       return result.Ok({Kind: k, Image: t})
@@ -737,7 +737,7 @@ defn served(r)
   if result.IsErr(made)
     return if value.IsDict(made.Error) and dict.Get("Code", made.Error) == "conflict" app.Missing() else refused(made.Error) end
   end
-  v = cepheus.Get(Variant, made.Value, env.Db)?
+  v = data.Get(Variant, made.Value, env.Db)?
   app.Sent(v, made.Value, dict.Put("Db", env.Db, r), headersOf(v.Type, s), fresh = true)
 end
 
@@ -755,7 +755,7 @@ end
 
 defn row(kind, id, img, env)
   (** An image as the admin sees it. *)
-  n = cepheus.Find(1, v -> {Where: [[v, Variant.Image, id]], Give: {N: cepheus.Count()}}, env.Db)
+  n = data.Find(1, v -> {Where: [[v, Variant.Image, id]], Give: {N: data.Count()}}, env.Db)
   shown = dict.Put("Id", id, img)
   link = if value.IsText(dict.Get("Hash", img)) and numberIn("Width", img) > 0 Url(shown, env, width = list.Last(shownWidths(shown, env.Settings)), format = "webp") else "" end
   textIn = name -> if value.IsText(dict.Get(name, img)) img[name] else "" end
@@ -769,10 +769,10 @@ defn adminImages(r, q)
   out = []
   for k in imageKinds(r.Env)
     if value.IsMissing(q.Kind) or dict.Get("name", k) == q.Kind
-      rows = cepheus.Find(2, (i, st) -> {Where: if value.IsMissing(q.State) [[i, k.State, st]] else [[i, k.State, st], [i, k.State, q.State]] end,
-        Give: {Id: i}, Sort: [cepheus.Desc(i)], Limit: 200}, r.Db)?
+      rows = data.Find(2, (i, st) -> {Where: if value.IsMissing(q.State) [[i, k.State, st]] else [[i, k.State, st], [i, k.State, q.State]] end,
+        Give: {Id: i}, Sort: [data.Desc(i)], Limit: 200}, r.Db)?
       for one in rows
-        img = cepheus.Get(k, one.Id, r.Db)?
+        img = data.Get(k, one.Id, r.Db)?
         if value.IsSome(img)
           out = list.Append(row(k, one.Id, img, r.Env), out)
         end
@@ -797,11 +797,11 @@ defn adminAgain(r)
   f = adminFound(r)?
   img = f.Image
   rr = asJob(r.Env, tenantOf(img), r.Why)
-  rows = cepheus.Find(1, v -> {Where: [[v, Variant.Image, img.Id]], Give: {Id: v}}, r.Env.Db)?
+  rows = data.Find(1, v -> {Where: [[v, Variant.Image, img.Id]], Give: {Id: v}}, r.Env.Db)?
   for one in rows
     app.Remove(Variant, one.Id, rr)?
   end
-  cepheus.Write(list.Concat([cepheus.Expect(img.Id, f.Kind.Hash, img.Hash), cepheus.Add(img.Id, f.Kind.State, "waiting")],
+  data.Write(list.Concat([data.Expect(img.Id, f.Kind.Hash, img.Hash), data.Add(img.Id, f.Kind.State, "waiting")],
     jobs.Later(Make, {Image: img.Id, Kind: dict.Get("name", f.Kind)})), r.Env.Db, by = r.User.Id, why = r.Why)?
   _ = app.Note(r.Env, "image-again", "The variants of image $(img.Id) made again.", user = r.User.Id, ip = r.Ip, route = r.Route)
   result.Ok(missing)
@@ -810,7 +810,7 @@ end
 defn adminDelete(r)
   (** DELETE /admin/images/:id: an image of any tenant deleted, its variants too. *)
   f = adminFound(r)?
-  cepheus.Write(dropping(f.Kind, f.Image, 1000000), r.Env.Db, by = r.User.Id, why = r.Why)?
+  data.Write(dropping(f.Kind, f.Image, 1000000), r.Env.Db, by = r.User.Id, why = r.Why)?
   _ = app.Note(r.Env, "image-deleted", "Image $(f.Image.Id) deleted by a super-admin.", user = r.User.Id, ip = r.Ip, route = r.Route)
   result.Ok(missing)
 end

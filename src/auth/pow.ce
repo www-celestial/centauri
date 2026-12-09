@@ -5,7 +5,7 @@
    keeps nothing until it is answered; then its random part is written once (unique), and no answer serves twice.
    Asked always, never, or under attack only (the setting Pow): when the failed sign-ins of the last minute pass
    PowAfter, or the login has failed 3 times. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/crypto
 use std/encode
 use std/list
@@ -75,7 +75,7 @@ defn Proved(proof, bits, env)
   if not Answers(cut[1], cut[2], asked, env.Keys)
     return result.Ok(false)
   end
-  once = cepheus.Insert(Proof, {Key: parts[3], Ends: ends}, env.Db, why = "proof of work")
+  once = data.Insert(Proof, {Key: parts[3], Ends: ends}, env.Db, why = "proof of work")
   if result.IsErr(once)
     return if once.Error.Code == "unique" result.Ok(false) else once end
   end

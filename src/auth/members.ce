@@ -1,6 +1,6 @@
 (* The members of a tenant, for its admins: the list, an invitation, the roles of each, taking one out. Nobody gives or
    takes a role that he hasn't himself (an admin makes no owner), and a tenant always keeps one owner. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use src/jobs
 use src/mail
@@ -14,9 +14,9 @@ use std/value
 
 defn members(r)
   (** GET /auth/members: a page of the members of the tenant of the session, by their e-mail. *)
-  rows = cepheus.Find(4, (m, u, e, n) -> {Where: [[m, Member.Tenant, r.User.Tenant], [m, Member.User, u], [u, User.Email, e], [u, User.Name, n]],
+  rows = data.Find(4, (m, u, e, n) -> {Where: [[m, Member.Tenant, r.User.Tenant], [m, Member.User, u], [u, User.Email, e], [u, User.Name, n]],
     Give: {Member: m, User: u, Email: e, Name: n}, Sort: [e, m], Limit: r.Limit, After: r.After}, r.Db)?
-  result.Ok([dict.Put("Roles", cepheus.Get(Member, x.Member, r.Db)?.Roles, x) for x in rows])
+  result.Ok([dict.Put("Roles", data.Get(Member, x.Member, r.Db)?.Roles, x) for x in rows])
 end
 
 defn grantable(roles, r)
@@ -34,7 +34,7 @@ end
 
 defn owners(tenant, db)
   (** How many members of a tenant have the role owner. *)
-  rows = cepheus.Find(1, m -> {Where: [[m, Member.Tenant, tenant], [m, Member.Roles, "owner"]], Give: {N: cepheus.Count()}}, db)?
+  rows = data.Find(1, m -> {Where: [[m, Member.Tenant, tenant], [m, Member.Roles, "owner"]], Give: {N: data.Count()}}, db)?
   result.Ok(if value.Len(rows) == 0 0 else rows[1].N end)
 end
 
@@ -42,13 +42,13 @@ defn invite(r, x, kinds)
   (** POST /auth/invites: a code, shown once, for this e-mail and these roles; with Mail, the job of its mail. *)
   grantable(x.Roles, r)?
   if x.Mail == true
-    cepheus.Write(jobs.Later(kinds.Invite, {Tenant: r.User.Tenant, Email: x.Email, Roles: x.Roles, By: r.User.Id}), r.Db, by = r.User.Id, why = r.Why)?
+    data.Write(jobs.Later(kinds.Invite, {Tenant: r.User.Tenant, Email: x.Email, Roles: x.Roles, By: r.User.Id}), r.Db, by = r.User.Id, why = r.Why)?
     note(r, "invite", "Invited $(x.Email) as $(x.Roles), by mail.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
     return app.Reply({}, status = 202)
   end
   code = encode.Hex(crypto.Random(24, r.Env.Keys))
   ends = r.Now + r.Settings.InviteTime
-  cepheus.Insert(Invite, {Tenant: r.User.Tenant, Email: x.Email, Roles: x.Roles, Hash: hashOf(code, r.Env.Keys), Ends: ends, By: r.User.Id}, r.Db,
+  data.Insert(Invite, {Tenant: r.User.Tenant, Email: x.Email, Roles: x.Roles, Hash: hashOf(code, r.Env.Keys), Ends: ends, By: r.User.Id}, r.Db,
     by = r.User.Id, why = r.Why)?
   note(r, "invite", "Invited $(x.Email) as $(x.Roles).", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   {Code: code, Ends: ends}
@@ -57,7 +57,7 @@ end
 defn inviteJob(job, env, texts)
   (** The job of an invitation by mail: its code made and its hash kept, then its link mailed to the address, in the
       app's first language (the invitee has no account yet). A tenant gone gets no mail. *)
-  t = cepheus.Get(Tenant, job.Tenant, env.Db)?
+  t = data.Get(Tenant, job.Tenant, env.Db)?
   if value.IsMissing(t) or value.IsMissing(dict.Get("Created", t))
     return result.Ok(missing)
   end
@@ -68,8 +68,8 @@ defn inviteJob(job, env, texts)
   if not value.IsMissing(by)
     fields.By = by
   end
-  cepheus.Insert(Invite, fields, env.Db, why = env.Why)?
-  who = if value.IsMissing(by) missing else cepheus.Get(User, by, env.Db)? end
+  data.Insert(Invite, fields, env.Db, why = env.Why)?
+  who = if value.IsMissing(by) missing else data.Get(User, by, env.Db)? end
   x = {Link: link(env, env.Settings.InvitePage, code), Tenant: dict.GetOr("Name", "", t), By: if value.IsDict(who) dict.GetOr("Name", "", who) else "" end,
     App: env.App.Name, Days: math.Ceil(env.Settings.InviteTime / 86400), Email: job.Email, Lang: env.Words.Lang}
   x.Say = s -> app.SayIn(env, env.Words.Lang, s, args = x)
@@ -90,11 +90,11 @@ defn Join(user, tenant, roles, by, why, db, now)
       id. Its Key, unique, keeps two joins at once from making two memberships. *)
   m = membershipOf(user, tenant, db)?
   if value.IsMissing(m)
-    return cepheus.Insert(Member, {User: user, Tenant: tenant, Roles: roles, Key: "$user/$tenant", Created: now}, db, by = by, why = why)
+    return data.Insert(Member, {User: user, Tenant: tenant, Roles: roles, Key: "$user/$tenant", Created: now}, db, by = by, why = why)
   end
-  ops = list.Concat([cepheus.Retract(m.Member, Member.Roles, ro) for ro in m.Roles if not (ro in roles)], [cepheus.Add(m.Member, Member.Roles, ro) for ro in roles if not (ro in m.Roles)])
+  ops = list.Concat([data.Retract(m.Member, Member.Roles, ro) for ro in m.Roles if not (ro in roles)], [data.Add(m.Member, Member.Roles, ro) for ro in roles if not (ro in m.Roles)])
   if value.Len(ops) > 0
-    cepheus.Write(ops, db, by = by, why = why)?
+    data.Write(ops, db, by = by, why = why)?
   end
   result.Ok(m.Member)
 end
@@ -103,7 +103,7 @@ defn joining(r, x)
   (** POST /auth/join: the invitation of a code for the user's e-mail; his session enters its tenant. *)
   inv = invitation(x.Invite, r.User.Email, r.Env)?
   Join(r.User.Id, inv.Tenant, inv.Roles, r.User.Id, r.Why, r.Env.Db, r.Now)?
-  cepheus.Write(inv.Gone, r.Env.Db, by = r.User.Id, why = r.Why)?
+  data.Write(inv.Gone, r.Env.Db, by = r.User.Id, why = r.Why)?
   EndSessions([r.User.Session], r.User.Id, r.Why, r.Env.Db)?
   admitted(r.User.Id, membershipOf(r.User.Id, inv.Tenant, r.Env.Db)?, r, "join")
 end
@@ -125,7 +125,7 @@ defn setRoles(r, x)
   end
   Join(m.User, r.User.Tenant, x.Roles, r.User.Id, r.Why, r.Db, r.Now)?
   note(r, "roles", "The roles of $(m.User) are now $(x.Roles).", user = r.User.Id, tenant = r.User.Tenant, every = 0)
-  u = cepheus.Get(User, m.User, r.Db)?
+  u = data.Get(User, m.User, r.Db)?
   {User: m.User, Email: u.Email, Name: dict.GetOr("Name", "", u), Roles: x.Roles}
 end
 
@@ -136,8 +136,8 @@ defn removeMember(r)
   if "owner" in m.Roles and owners(r.User.Tenant, r.Db)? <= 1
     return app.Fail(409, "A tenant keeps one owner at least.")
   end
-  cepheus.Write(app.Gone(Member, m.Member, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
-  ended = cepheus.Find(1, s -> {Where: [[s, Session.Member, m.Member]], Give: {Id: s}}, r.Db)?
+  data.Write(app.Gone(Member, m.Member, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  ended = data.Find(1, s -> {Where: [[s, Session.Member, m.Member]], Give: {Id: s}}, r.Db)?
   EndSessions([s.Id for s in ended], r.User.Id, r.Why, r.Db)?
   note(r, "removed", "$(m.User) left the tenant.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   result.Ok(missing)

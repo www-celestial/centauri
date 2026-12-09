@@ -12,7 +12,7 @@
    time (exp, iat), its nonce (the token of this sign-in, not one taken from another). An account is found by the
    provider and the subject (sub); else, by an e-mail address that the provider says is verified, linked as the
    setting OidcLink says; else made, as signing up does. The session that ends it is the same as a password's. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use std/check
 use std/crypto
@@ -29,13 +29,13 @@ use std/value
 
 (** A provider the user signed in with: his user, the provider's name, Key (unique: the provider, the issuer and the
     subject), the e-mail it gave, when it was linked and last used. *)
-Identity = app.Kind("centauri_identity", {User: cepheus.Link(), Provider: cepheus.Text(), Key: cepheus.Text(unique = true), Email: cepheus.Text(),
-  Created: cepheus.Date(), Last: cepheus.Date()})
+Identity = app.Kind("centauri_identity", {User: data.Link(), Provider: data.Text(), Key: data.Text(unique = true), Email: data.Text(),
+  Created: data.Date(), Last: data.Date()})
 
 (** A sign-in with a provider under way: its provider, the hash of the secret of its cookie, the path to go back to,
     an invitation, the user who links it (none for a sign-in), when it ends. *)
-Flow = app.Kind("centauri_oidc", {Provider: cepheus.Text(), Hash: cepheus.Text(), Return: cepheus.Text(), Invite: cepheus.Text(), User: cepheus.Link(),
-  Ends: cepheus.Date()}, secret = ["Hash"])
+Flow = app.Kind("centauri_oidc", {Provider: data.Text(), Hash: data.Text(), Return: data.Text(), Invite: data.Text(), User: data.Link(),
+  Ends: data.Date()}, secret = ["Hash"])
 
 defn Provider(name, title = missing, issuer = missing, scopes = "openid email profile")
   (** A provider of OpenID Connect of the app's own (Okta, Keycloak, Auth0, the Entra ID of one company...), beside
@@ -401,7 +401,7 @@ defn oidcStart(r, x)
   if x.Link == true
     f.User = r.User.Id
   end
-  id = cepheus.Insert(Flow, f, env.Db, why = r.Why)?
+  id = data.Insert(Flow, f, env.Db, why = r.Why)?
   q = {"response_type": "code", "client_id": p.Client, "redirect_uri": redirectOf(env), "scope": p.Scopes, "state": derived("state", secret, env),
     "code_challenge": B64u(crypto.Sha256(derived("pkce", secret, env), env.Keys)), "code_challenge_method": "S256"}
   if p.Kind == "oidc"
@@ -442,11 +442,11 @@ defn flowOf(r)
   if value.IsMissing(p)
     return bad
   end
-  f = cepheus.Get(Flow, p.Id, r.Db)?
+  f = data.Get(Flow, p.Id, r.Db)?
   if value.IsMissing(f) or not value.IsText(dict.Get("Hash", f)) or not crypto.IsSame(hashOf(p.Secret, r.Env.Keys), f.Hash, r.Env.Keys) or f.Ends <= r.Env.Now()
     return bad
   end
-  done = cepheus.Write(list.Concat([cepheus.Expect(p.Id, Flow.Hash, f.Hash)], app.Gone(Flow, p.Id, r.Db)?), r.Db, why = r.Why)
+  done = data.Write(list.Concat([data.Expect(p.Id, Flow.Hash, f.Hash)], app.Gone(Flow, p.Id, r.Db)?), r.Db, why = r.Why)
   if result.IsErr(done)
     return bad
   end
@@ -544,16 +544,16 @@ defn accountOf(r, p, who, f, facts, kinds)
   env = r.Env
   s = r.Settings
   key = identityKey(p, who)
-  found = cepheus.Find(1, i -> {Where: [[i, Identity.Key, key]], Give: {Id: i}}, env.Db)?
+  found = data.Find(1, i -> {Where: [[i, Identity.Key, key]], Give: {Id: i}}, env.Db)?
   now = env.Now()
   if not value.IsMissing(dict.Get("User", f))
     if value.Len(found) > 0
-      i = cepheus.Get(Identity, found[1].Id, env.Db)?
+      i = data.Get(Identity, found[1].Id, env.Db)?
       if not value.Equal(i.User, f.User)
         return app.Fail(409, "This account of $(p.Title) is linked to another user.")
       end
     else
-      cepheus.Insert(Identity, {User: f.User, Provider: p.Name, Key: key, Email: if value.IsText(who.Email) who.Email else "" end, Created: now, Last: now}, env.Db,
+      data.Insert(Identity, {User: f.User, Provider: p.Name, Key: key, Email: if value.IsText(who.Email) who.Email else "" end, Created: now, Last: now}, env.Db,
         by = f.User, why = r.Why)?
       note(r, "oidc-link", "$(p.Title) was linked.", user = f.User, every = 0)
     end
@@ -562,17 +562,17 @@ defn accountOf(r, p, who, f, facts, kinds)
   end
   user = missing
   if value.Len(found) > 0
-    user = cepheus.Get(Identity, found[1].Id, env.Db)?.User
-    _ = cepheus.Write([cepheus.Add(found[1].Id, Identity.Last, now)], env.Db, by = user, why = r.Why)
+    user = data.Get(Identity, found[1].Id, env.Db)?.User
+    _ = data.Write([data.Add(found[1].Id, Identity.Last, now)], env.Db, by = user, why = r.Why)
   else if who.Verified
     owner = userOf(who.Email, env.Db)?
     if not value.IsMissing(owner)
       if s.OidcLink != "verified"
         return app.Fail(409, "An account has this address: sign in to it, then link $(p.Title) from your account.")
       end
-      cepheus.Insert(Identity, {User: owner, Provider: p.Name, Key: key, Email: who.Email, Created: now, Last: now}, env.Db, by = owner, why = r.Why)?
-      if value.IsMissing(dict.Get("Checked", cepheus.Get(User, owner, env.Db)?))
-        _ = cepheus.Write([cepheus.Add(owner, User.Checked, now)], env.Db, by = owner, why = r.Why)
+      data.Insert(Identity, {User: owner, Provider: p.Name, Key: key, Email: who.Email, Created: now, Last: now}, env.Db, by = owner, why = r.Why)?
+      if value.IsMissing(dict.Get("Checked", data.Get(User, owner, env.Db)?))
+        _ = data.Write([data.Add(owner, User.Checked, now)], env.Db, by = owner, why = r.Why)
       end
       note(r, "oidc-link", "$(p.Title) was linked by its verified address.", user = owner, every = 0)
       user = owner
@@ -588,9 +588,9 @@ defn accountOf(r, p, who, f, facts, kinds)
     fields = {Email: who.Email, Name: if who.Name == "" text.Split("@", who.Email)[1] else text.ByteSlice(1, list.Min([120, text.ByteLength(who.Name)]), who.Name) end,
       Tenant: missing, Invite: dict.Get("Invite", f), Proof: missing}
     return signingUp(r, fields, facts, kinds, hash = "", checked = true, pow = false,
-      extra = (u, thing) -> app.Facts(Identity, cepheus.New(thing), {User: u, Provider: p.Name, Key: key, Email: who.Email, Created: now, Last: now}))
+      extra = (u, thing) -> app.Facts(Identity, data.New(thing), {User: u, Provider: p.Name, Key: key, Email: who.Email, Created: now, Last: now}))
   end
-  u = cepheus.Get(User, user, env.Db)?
+  u = data.Get(User, user, env.Db)?
   if value.IsMissing(u) or u.Disabled == true
     return app.Fail(403, "This account may not sign in.")
   end
@@ -612,10 +612,10 @@ end
 
 defn identitiesOf(user, db)
   (** The providers of a user, as api.Factors shows them. *)
-  rows = cepheus.Find(2, (i, c) -> {Where: [[i, Identity.User, user], [i, Identity.Created, c]], Give: {Id: i, Created: c}, Sort: [c, i]}, db)?
+  rows = data.Find(2, (i, c) -> {Where: [[i, Identity.User, user], [i, Identity.Created, c]], Give: {Id: i, Created: c}, Sort: [c, i]}, db)?
   out = []
   for x in rows
-    i = cepheus.Get(Identity, x.Id, db)?
+    i = data.Get(Identity, x.Id, db)?
     out = list.Append({Id: x.Id, Created: x.Created, Provider: i.Provider, Email: dict.GetOr("Email", "", i)}, out)
   end
   result.Ok(out)
@@ -624,15 +624,15 @@ end
 defn unlink(r)
   (** DELETE /auth/identities/:id: one of the user's own, unless it is his last way to sign in. *)
   id = app.IdOf(r.Params.id)
-  i = if value.IsMissing(id) missing else cepheus.Get(Identity, id, r.Db)? end
+  i = if value.IsMissing(id) missing else data.Get(Identity, id, r.Db)? end
   if value.IsMissing(i) or not value.Equal(dict.Get("User", i), r.User.Id)
     return app.Missing()
   end
-  u = cepheus.Get(User, r.User.Id, r.Db)?
+  u = data.Get(User, r.User.Id, r.Db)?
   if dict.GetOr("Hash", "", u) == "" and value.Len(identitiesOf(r.User.Id, r.Db)?) <= 1 and value.Len(passkeysOf(r.User.Id, r.Db)?) == 0
     return app.Fail(409, "This is your last way to sign in: add another first.")
   end
-  cepheus.Write(app.Gone(Identity, id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(app.Gone(Identity, id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
   note(r, "oidc-unlink", "$(i.Provider) was unlinked.", user = r.User.Id, every = 0)
   result.Ok(missing)
 end

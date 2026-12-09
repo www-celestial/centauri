@@ -1,33 +1,33 @@
 (* What the database keeps: clients, invoices and their lines, each of its tenant (an office), and two rules. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 
 (** A client. Search is its name folded (text.Fold), for the search as one types; Key, unique, is "tenant/e-mail";
     Overdue is given by the rule Overdue, never written; Country, added after the first version, filled for the
     clients made before by the migration Countries. *)
-Client = app.Kind("client", {Tenant: cepheus.Link(), Name: cepheus.Text(), Search: cepheus.Text(), Email: cepheus.Text(),
-  Key: cepheus.Text(unique = true), City: cepheus.Text(), Overdue: cepheus.Bool(), Country: cepheus.Text()})
+Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(), Search: data.Text(), Email: data.Text(),
+  Key: data.Text(unique = true), City: data.Text(), Overdue: data.Bool(), Country: data.Text()})
 
 (** An invoice: BillTo is the client's name when it was made, as an invoice keeps it; Status "unpaid", "late" or
     "paid"; Total the sum of its lines; Scan the file of its scan; Acknowledged when the partner said he took its
     payment. *)
-Invoice = app.Kind("invoice", {Tenant: cepheus.Link(), Number: cepheus.Int(), Client: cepheus.Link(), BillTo: cepheus.Text(),
-  Search: cepheus.Text(), Date: cepheus.Date(), Due: cepheus.Date(), Status: cepheus.Text(), Total: cepheus.Money(2), PaidAt: cepheus.Date(),
-  Scan: cepheus.Link(), Acknowledged: cepheus.Date()}, title = "Number")
+Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Int(), Client: data.Link(), BillTo: data.Text(),
+  Search: data.Text(), Date: data.Date(), Due: data.Date(), Status: data.Text(), Total: data.Money(2), PaidAt: data.Date(),
+  Scan: data.Link(), Acknowledged: data.Date()}, title = "Number")
 
 (** The scans of the invoices, files in the vault of Cepheus, sealed under the key of their office. *)
 Scans = app.Files("scan")
 
 (** A line of an invoice. *)
-Line = app.Kind("line", {Tenant: cepheus.Link(), Invoice: cepheus.Link(), Position: cepheus.Int(), Label: cepheus.Text(),
-  Quantity: cepheus.Int(), Price: cepheus.Money(2)})
+Line = app.Kind("line", {Tenant: data.Link(), Invoice: data.Link(), Position: data.Int(), Label: data.Text(),
+  Quantity: data.Int(), Price: data.Money(2)})
 
 (** A client with a late invoice is overdue: the database adds the fact, and takes it away with the last late one. *)
-Overdue = cepheus.Rule("overdue", 2, (c, i) -> {Where: [[i, Invoice.Client, c], [i, Invoice.Status, "late"]], Then: [c, Client.Overdue, true]})
+Overdue = data.Rule("overdue", 2, (c, i) -> {Where: [[i, Invoice.Client, c], [i, Invoice.Status, "late"]], Then: [c, Client.Overdue, true]})
 
 (** No invoice of a client without a name (deleted): a group that deletes a client who has one, or gives one to a
     deleted client, is refused, whatever the order of two requests that do both at once. *)
-NoInvoiceOfDeleted = cepheus.Rule("no-invoice-of-a-deleted-client", 3, (c, i, n) -> {Where: [[i, Invoice.Client, c], cepheus.Not([c, Client.Name, n])], Then: cepheus.Never})
+NoInvoiceOfDeleted = data.Rule("no-invoice-of-a-deleted-client", 3, (c, i, n) -> {Where: [[i, Invoice.Client, c], data.Not([c, Client.Name, n])], Then: data.Never})
 
 Kinds = [Client, Invoice, Line, Scans]
 Rules = [Overdue, NoInvoiceOfDeleted]

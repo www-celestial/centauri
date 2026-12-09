@@ -7,7 +7,7 @@
    measure without asking (first party, for the site alone, no address, no account, a session of a tab, kept 30 days);
    the address and the account only as APP_TELEMETRY_IP and APP_TELEMETRY_USER say, and with APP_TELEMETRY_CONSENT=ask
    only from a page whose visitor said yes. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/check
 use std/dict
@@ -174,14 +174,14 @@ defn took(r, x)
   end
   extras = s.TelemetryConsent == "none" or x.Consent
   known = dict.Dict([{Key: b.Endpoint.Name, Value: true} for b in r.Env.Served])
-  found = cepheus.Find(2, (v, w) -> {Where: [[v, ClientView.View, x.View], [v, ClientView.Session, w]], Give: {Id: v, Session: w}}, r.Db)?
+  found = data.Find(2, (v, w) -> {Where: [[v, ClientView.View, x.View], [v, ClientView.Session, w]], Give: {Id: v, Session: w}}, r.Db)?
   before = list.First(found)
   if value.IsSome(before) and before.Session != x.Session
     metrics.Add("centauri_telemetry_dropped_total", labels = {reason: "session"})
     return missing
   end
   now = r.Now
-  old = if value.IsSome(before) Flat(cepheus.Get(ClientView, before.Id, r.Db)?) else missing end
+  old = if value.IsSome(before) Flat(data.Get(ClientView, before.Id, r.Db)?) else missing end
   f = if value.IsMissing(before) {View: x.View, Session: x.Session, At: now, Untrusted: true, Errors: 0, ActionCount: 0} else {} end
   if value.IsSome(old)
     f.Reconnects = dict.Get("Reconnects", old)
@@ -284,17 +284,17 @@ defn took(r, x)
     f.Errors = dict.GetOr("Errors", 0, was) + value.Len(errors)
   end
   kept = Split(dict.Dict([p for p in dict.Pairs(f) if value.IsSome(p.Value)]), ClientView, was)
-  id = if value.IsMissing(before) cepheus.Insert(ClientView, kept, r.Db, why = "telemetry")? else before.Id end
+  id = if value.IsMissing(before) data.Insert(ClientView, kept, r.Db, why = "telemetry")? else before.Id end
   if value.IsSome(before) and value.Len(kept) > 0
-    cepheus.Update(ClientView, id, kept, r.Db, why = "telemetry")?
+    data.Update(ClientView, id, kept, r.Db, why = "telemetry")?
   end
   route = dict.GetOr("Route", dict.GetOr("Route", "", was), f)
   for a in actions
-    _ = cepheus.Insert(ClientAction, Split(dict.Dict([p for p in dict.Pairs({View: x.View, Session: x.Session, Route: route, At: now, Name: a.Name, Ms: a.Ms, Ok: a.Ok,
+    _ = data.Insert(ClientAction, Split(dict.Dict([p for p in dict.Pairs({View: x.View, Session: x.Session, Route: route, At: now, Name: a.Name, Ms: a.Ms, Ok: a.Ok,
       Waited: a.Waited, Trace: a.Trace, Server: a.Server, Untrusted: true}) if value.IsSome(p.Value)]), ClientAction, {}), r.Db, why = "telemetry")?
   end
   for e in dict.Values(errors)
-    _ = cepheus.Insert(ClientError, Split(dict.Dict([p for p in dict.Pairs({View: x.View, Session: x.Session, Route: route, At: now, Type: e.Type, Message: e.Message, Stack: e.Stack,
+    _ = data.Insert(ClientError, Split(dict.Dict([p for p in dict.Pairs({View: x.View, Session: x.Session, Route: route, At: now, Type: e.Type, Message: e.Message, Stack: e.Stack,
       Source: e.Source, Count: e.Count, Browser: dict.GetOr("Browser", dict.Get("Browser", was), f), Version: dict.GetOr("Version", dict.Get("Version", was), f),
       Os: dict.GetOr("Os", dict.Get("Os", was), f), Untrusted: true}) if value.IsSome(p.Value)]), ClientError, {}), r.Db, why = "telemetry")?
   end
@@ -345,14 +345,14 @@ defn PruneTelemetry(env)
   before = env.Now() - env.Settings.TelemetryKeep * 86400
   gone = 0
   for kind in [ClientView, ClientAction, ClientError]
-    old = cepheus.Find(2, (v, at) -> {Where: [[v, kind.At, at], cepheus.Below(at, before)], Give: {Id: v}, Limit: 1000}, env.Db)?
+    old = data.Find(2, (v, at) -> {Where: [[v, kind.At, at], data.Below(at, before)], Give: {Id: v}, Limit: 1000}, env.Db)?
     ops = []
     for o in old
       ops = list.Concat(ops, Gone(kind, o.Id, env.Db)?)
       gone += 1
     end
     if value.Len(ops) > 0
-      cepheus.Write(ops, env.Db, why = "telemetry kept $(env.Settings.TelemetryKeep) days")?
+      data.Write(ops, env.Db, why = "telemetry kept $(env.Settings.TelemetryKeep) days")?
     end
   end
   result.Ok(gone)

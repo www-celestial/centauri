@@ -1,6 +1,6 @@
 (* The data that every app shares: the events of its history (sign-ins, failures, refusals, changes of roles), the
    counters that number things without a gap, and the reads that keep a tenant's things its own. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/bug
 use std/list
 use std/dict
@@ -13,34 +13,34 @@ use std/value
 (** An event of the history: when, its kind ("signin", "signin-failed", "locked", "limited", "origin", "bot", "roles",
     or the app's own), who and in which tenant, from which address, by which route, and what happened, in words that
     hold no secret. Every write of the app is in Cepheus's history too, with who wrote it and why. *)
-Event = Kind("centauri_event", {At: cepheus.Date(), Kind: cepheus.Text(), User: cepheus.Link(), Tenant: cepheus.Link(),
-  Ip: cepheus.Text(), Route: cepheus.Text(), Detail: cepheus.Text()})
+Event = Kind("centauri_event", {At: data.Date(), Kind: data.Text(), User: data.Link(), Tenant: data.Link(),
+  Ip: data.Text(), Route: data.Text(), Detail: data.Text()})
 
 (** A counter: Key, unique, names it (a tenant's invoices: "70001/invoice"); Last is the last number it gave. *)
-Counter = Kind("centauri_counter", {Key: cepheus.Text(unique = true), Last: cepheus.Int()})
+Counter = Kind("centauri_counter", {Key: data.Text(unique = true), Last: data.Int()})
 
 (** The parts of the files of every app (files.ce), in the vault of Cepheus. *)
-Parts = cepheus.Files("centauri_part") then dict.Put("name", "centauri_part") then dict.Put("fields", {Name: cepheus.Text(), Size: cepheus.Int(),
-  Type: cepheus.Text(), Owner: cepheus.Link(), Content: cepheus.Text()})
+Parts = data.Files("centauri_part") then dict.Put("name", "centauri_part") then dict.Put("fields", {Name: data.Text(), Size: data.Int(),
+  Type: data.Text(), Owner: data.Link(), Content: data.Text()})
 
 (** The parts of the files in a fork, which holds no file: their bytes as facts. *)
-Bytes = Kind("centauri_bytes", {Bytes: cepheus.Text()})
+Bytes = Kind("centauri_bytes", {Bytes: data.Text()})
 
 (** A migration run (migrate.ce): its name (unique), its state (running, done, failed), when it started and ended, the
     lease of the process that runs it, and its error. *)
-MigrationRun = Kind("centauri_migration", {Name: cepheus.Text(unique = true), State: cepheus.Text(), Started: cepheus.Date(),
-  Ended: cepheus.Date(), Lease: cepheus.Date(), Error: cepheus.Text()})
+MigrationRun = Kind("centauri_migration", {Name: data.Text(unique = true), State: data.Text(), Started: data.Date(),
+  Ended: data.Date(), Lease: data.Date(), Error: data.Text()})
 
 (** A request made with an Idempotency-Key (idem.ce): Key, unique, the hash of its caller, endpoint and key; Hash, that
     of its method, path and body; its state (running, done), and its answer kept to be given again. *)
-Once = Kind("centauri_idempotency", {Key: cepheus.Text(unique = true), Hash: cepheus.Text(), State: cepheus.Text(), Status: cepheus.Int(),
-  Body: cepheus.Text(), Type: cepheus.Text(), At: cepheus.Date()})
+Once = Kind("centauri_idempotency", {Key: data.Text(unique = true), Hash: data.Text(), State: data.Text(), Status: data.Int(),
+  Body: data.Text(), Type: data.Text(), At: data.Date()})
 
 (** An upload cut short that its client may go on with (files.ce): Key, unique, as Once's; the parts stored so far,
     their ids in order, and the bytes they hold; the file's whole length, its type and name (its first bytes checked
     when they came), its parts' size, and when it began. *)
-Uploading = Kind("centauri_upload", {Key: cepheus.Text(unique = true), Parts: cepheus.Text(), Held: cepheus.Int(), Length: cepheus.Int(),
-  Type: cepheus.Text(), Name: cepheus.Text(), PartSize: cepheus.Int(), At: cepheus.Date()})
+Uploading = Kind("centauri_upload", {Key: data.Text(unique = true), Parts: data.Text(), Held: data.Int(), Length: data.Int(),
+  Type: data.Text(), Name: data.Text(), PartSize: data.Int(), At: data.Date()})
 
 (** The kinds of package app. *)
 (* The telemetry of the pages (telemetry.ce). Each kind holds as fields what the data pages sort and count by, and the
@@ -49,20 +49,20 @@ Uploading = Kind("centauri_upload", {Key: cepheus.Text(unique = true), Parts: ce
 (** A load of a page, as its batches told it: its route, its Web Vitals and first paint, its browser, system and place;
     in Detail its journey, the page it came from and its utm_*, its time on the page, its navigation, resources, long
     tasks, frames, WebAssembly and live screen, and the rest of its device. *)
-ClientView = Kind("centauri_client_view", {View: cepheus.Text(unique = true), Session: cepheus.Text(), Route: cepheus.Text(), At: cepheus.Date(),
-  Lcp: cepheus.Float(), Inp: cepheus.Float(), Cls: cepheus.Float(), Fcp: cepheus.Float(), Ttfb: cepheus.Float(), FirstPaint: cepheus.Float(),
-  Browser: cepheus.Text(), Os: cepheus.Text(), Mobile: cepheus.Bool(), Country: cepheus.Text(), City: cepheus.Text(), Ip: cepheus.Text(),
-  User: cepheus.Link(), UserTenant: cepheus.Link(), Errors: cepheus.Int(), Untrusted: cepheus.Bool(), Detail: cepheus.Text()})
+ClientView = Kind("centauri_client_view", {View: data.Text(unique = true), Session: data.Text(), Route: data.Text(), At: data.Date(),
+  Lcp: data.Float(), Inp: data.Float(), Cls: data.Float(), Fcp: data.Float(), Ttfb: data.Float(), FirstPaint: data.Float(),
+  Browser: data.Text(), Os: data.Text(), Mobile: data.Bool(), Country: data.Text(), City: data.Text(), Ip: data.Text(),
+  User: data.Link(), UserTenant: data.Link(), Errors: data.Int(), Untrusted: data.Bool(), Detail: data.Text()})
 
 (** An action of a page, from its click to its answer: its name, its time, whether it went; in Detail its trace and the
     server's, and whether it waited in the outbox. *)
-ClientAction = Kind("centauri_client_action", {View: cepheus.Text(), Session: cepheus.Text(), Route: cepheus.Text(), At: cepheus.Date(), Name: cepheus.Text(),
-  Ms: cepheus.Float(), Ok: cepheus.Bool(), Untrusted: cepheus.Bool(), Detail: cepheus.Text()})
+ClientAction = Kind("centauri_client_action", {View: data.Text(), Session: data.Text(), Route: data.Text(), At: data.Date(), Name: data.Text(),
+  Ms: data.Float(), Ok: data.Bool(), Untrusted: data.Bool(), Detail: data.Text()})
 
 (** An error a page saw: its kind, its message masked, how many times in the batch, the browser and system; in Detail
     its stack masked, its place and the browser's version. *)
-ClientError = Kind("centauri_client_error", {View: cepheus.Text(), Session: cepheus.Text(), Route: cepheus.Text(), At: cepheus.Date(), Type: cepheus.Text(),
-  Message: cepheus.Text(), Count: cepheus.Int(), Browser: cepheus.Text(), Os: cepheus.Text(), Untrusted: cepheus.Bool(), Detail: cepheus.Text()})
+ClientError = Kind("centauri_client_error", {View: data.Text(), Session: data.Text(), Route: data.Text(), At: data.Date(), Type: data.Text(),
+  Message: data.Text(), Count: data.Int(), Browser: data.Text(), Os: data.Text(), Untrusted: data.Bool(), Detail: data.Text()})
 
 (* The issues (issues.ce): as the pages' telemetry, what is sorted and counted by is a field, the rest in Detail. *)
 (** An issue: the errors of one fingerprint, unique; its state (open, resolved, ignored, regressed), its title (the first
@@ -72,18 +72,18 @@ ClientError = Kind("centauri_client_error", {View: cepheus.Text(), Session: ceph
     assigned, the alert that waits (new, regressed, spike), its counts an hour ("hour:count," the last
     APP_ISSUES_KEEP days), and in Detail its versions, routes, browsers, systems, the sets of its users and tenants,
     its first message and stack, its resolve, its ignore, its regressions and its notes. *)
-Issue = Kind("centauri_issue", {Fingerprint: cepheus.Text(unique = true), State: cepheus.Text(), Title: cepheus.Text(), Kind: cepheus.Text(),
-  Place: cepheus.Text(), Side: cepheus.Text(), First: cepheus.Date(), Last: cepheus.Date(), Events: cepheus.Int(), Users: cepheus.Int(),
-  Tenants: cepheus.Int(), Version: cepheus.Text(), Assignee: cepheus.Link(), Alert: cepheus.Text(), Hours: cepheus.Text(), Detail: cepheus.Text()},
+Issue = Kind("centauri_issue", {Fingerprint: data.Text(unique = true), State: data.Text(), Title: data.Text(), Kind: data.Text(),
+  Place: data.Text(), Side: data.Text(), First: data.Date(), Last: data.Date(), Events: data.Int(), Users: data.Int(),
+  Tenants: data.Int(), Version: data.Text(), Assignee: data.Link(), Alert: data.Text(), Hours: data.Text(), Detail: data.Text()},
   title = "Title")
 
 (** An event of an issue kept as its sample: the first of each version, and the newest few; in Detail its message,
     stack, route, trace, side, browser, system, user, tenant and request, masked. *)
-IssueEvent = Kind("centauri_issue_event", {Issue: cepheus.Link(), At: cepheus.Date(), Version: cepheus.Text(), Detail: cepheus.Text()})
+IssueEvent = Kind("centauri_issue_event", {Issue: data.Link(), At: data.Date(), Version: data.Text(), Detail: data.Text()})
 
 (** The requests of a route in an hour, in one process: Key "route|hour|process", unique; in Detail its route, its
     requests, its 5xx, the sketch of their times (DDSketch) and the version: what the proof of an issue reads. *)
-RouteHour = Kind("centauri_route_hour", {Key: cepheus.Text(unique = true), Hour: cepheus.Int(), Detail: cepheus.Text()})
+RouteHour = Kind("centauri_route_hour", {Key: data.Text(unique = true), Hour: data.Int(), Detail: data.Text()})
 
 Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour]
 
@@ -114,7 +114,7 @@ defn Own(kind, id, r)
   if value.IsMissing(n) or value.IsMissing(r.User)
     return Missing()
   end
-  t = cepheus.Get(kind, n, r.Db)?
+  t = data.Get(kind, n, r.Db)?
   if value.IsMissing(t) or not value.Equal(dict.Get("Tenant", t), r.User.Tenant)
     return Missing()
   end
@@ -126,11 +126,11 @@ defn counter(key, db)
   (** The counter of a key: an Ok of its id, made at its first use; two requests that make it at once get the same one,
       its key being unique. *)
   for attempt in 1..3
-    found = cepheus.Find(1, c -> {Where: [[c, Counter.Key, key]], Give: {C: c}}, db)?
+    found = data.Find(1, c -> {Where: [[c, Counter.Key, key]], Give: {C: c}}, db)?
     if value.Len(found) > 0
       return result.Ok(found[1].C)
     end
-    made = cepheus.Insert(Counter, {Key: key, Last: 0}, db, why = "counter $key")
+    made = data.Insert(Counter, {Key: key, Last: 0}, db, why = "counter $key")
     if result.IsOk(made) or made.Error.Code != "unique"
       return made
     end
@@ -139,13 +139,13 @@ defn counter(key, db)
 end
 
 defn Next(name, into, r)
-  (** The operation of cepheus.Write that gives a thing the next number of the tenant's counter name: into is
+  (** The operation of data.Write that gives a thing the next number of the tenant's counter name: into is
       [thing, property], an Int property. The database takes the number in the group that writes the thing, so the
       numbers follow each other without a gap (as the law of many countries asks of invoices), and two requests at
       once neither wait nor retry. An Ok of the operation, to write in the group that makes the thing, as
-      cepheus.Write([app.Next("invoice", [cepheus.New(1), k.Invoice.Number], r)?, ...], r.Db). *)
+      data.Write([app.Next("invoice", [data.New(1), k.Invoice.Number], r)?, ...], r.Db). *)
   c = counter("$(r.User.Tenant)/$name", r.Db)?
-  result.Ok(cepheus.Incr(c, Counter.Last, into = into))
+  result.Ok(data.Incr(c, Counter.Last, into = into))
 end
 
 defn Retry(f, times = 3)
@@ -161,20 +161,20 @@ defn Retry(f, times = 3)
 end
 
 defn Facts(kind, thing, fields)
-  (** The operations of cepheus.Write that give a thing these fields of a kind: an Add for each value, one for each
+  (** The operations of data.Write that give a thing these fields of a kind: an Add for each value, one for each
       item of a list (a field of many values); a missing value adds nothing. The thing may be a new one of the group,
-      cepheus.New(1).
+      data.New(1).
 
-        value.Len(Facts(Counter, cepheus.New(1), {Key: "a/b", Last: missing})) --> 1 *)
+        value.Len(Facts(Counter, data.New(1), {Key: "a/b", Last: missing})) --> 1 *)
   ops = []
   for p in dict.Pairs(fields)
     v = p.Value
     if value.IsArray(v)
       for one in v
-        ops = list.Append(cepheus.Add(thing, kind[p.Key], one), ops)
+        ops = list.Append(data.Add(thing, kind[p.Key], one), ops)
       end
     else if not value.IsMissing(v)
-      ops = list.Append(cepheus.Add(thing, kind[p.Key], v), ops)
+      ops = list.Append(data.Add(thing, kind[p.Key], v), ops)
     end
   end
   ops
@@ -183,7 +183,7 @@ end
 defn Gone(kind, id, db)
   (** The operations that take every fact of a kind from a thing, as it is now: an Ok of them, empty when it has none.
       Written with an Expect of a field, the group is refused if the thing changed meanwhile. *)
-  t = cepheus.Get(kind, id, db)?
+  t = data.Get(kind, id, db)?
   if value.IsMissing(t)
     return result.Ok([])
   end
@@ -191,10 +191,10 @@ defn Gone(kind, id, db)
   for p in dict.Pairs(t)
     if value.IsArray(p.Value)
       for one in p.Value
-        ops = list.Append(cepheus.Retract(id, kind[p.Key], one), ops)
+        ops = list.Append(data.Retract(id, kind[p.Key], one), ops)
       end
     else if not value.IsMissing(p.Value)
-      ops = list.Append(cepheus.Retract(id, kind[p.Key], p.Value), ops)
+      ops = list.Append(data.Retract(id, kind[p.Key], p.Value), ops)
     end
   end
   result.Ok(ops)
@@ -237,9 +237,9 @@ defn Unchanged(kind, id, current, r)
   if not dict.Has("Db", r)
     return result.Ok([])
   end
-  held = cepheus.Get(kind, id, r.Db)?
+  held = data.Get(kind, id, r.Db)?
   held = if value.IsMissing(held) {} else held end
-  result.Ok([cepheus.Expect(id, kind[f], dict.Get(f, held)) for f in dict.Keys(base.Value)])
+  result.Ok([data.Expect(id, kind[f], dict.Get(f, held)) for f in dict.Keys(base.Value)])
 end
 
 defn sameValue(a, b)

@@ -1,0 +1,219 @@
+(* All the data of an app from one database to another, of any backend to any other, as Django's manage.py dumpdata
+   then loaddata does it (django/core/management/commands, BSD), each thing read through this package and written
+   through it: first the fields that are no links, then the files (their bytes read and sealed again with the keys of
+   the target), then the links, once every thing they name is there. On SQL the things keep their ids; on Cepheus,
+   which gives its own, they get new ones, and the links follow. What moves is the state: the history (Cepheus's, or
+   the audit tables) stays with the old database, and the target's history begins with the move. *)
+use std/dict
+use std/list
+use std/result
+use std/sql
+use std/sys
+use std/value
+
+page = 500   (* the things read at a time, and written in one group *)
+
+defn idsOf(k, from)
+  (** The ids of the things of a kind: those that have a value of one of its fields, sorted. *)
+  ids = []
+  for f in dict.Keys(k["fields"])
+    last = missing
+    while true
+      after = if value.IsMissing(last) missing else {Id: last} end
+      rows = Find(2, (t, v) -> {Where: [[t, k[f], v]], Give: {Id: t}, Sort: [t], Limit: page, After: after}, from)?
+      for r in rows
+        ids = list.Append(r.Id, ids)
+      end
+      if value.Len(rows) < page
+        break
+      end
+      last = rows[value.Len(rows)].Id
+    end
+  end
+  result.Ok(list.Sort(list.Unique(ids)))
+end
+
+isLink(f) = dict.Get("Type", f) == "link"   (* A field whose values are things. *)
+
+defn valuesOf(v)
+  (** The values of a field of a thing as Get gives it: none, one, or a list of many. *)
+  if value.IsMissing(v) [] else if value.IsArray(v) v else [v] end
+end
+
+defn emptyTarget(kinds, to)
+  (** An Ok when the target holds no thing of these kinds; else an Err: a move doesn't mix two databases. *)
+  for k in kinds
+    for f in dict.Keys(k["fields"])
+      rows = Find(2, (t, v) -> {Where: [[t, k[f], v]], Give: {Id: t}, Limit: 1}, to)?
+      if value.Len(rows) > 0
+        return result.Err({Kind: "data", Code: "invalid", Message: "the target holds things of $(k["name"]) already: a move goes to an empty database"})
+      end
+    end
+  end
+  result.Ok(missing)
+end
+
+defn setLast(n, db)
+  (** SQL: the counter of things at n at least, so that the ids it gives next come after the moved ones. *)
+  d = db.Dialect
+  run("update $(tbl("centauri_ids", db)) set $(q("last", d)) = ? where $(q("name", d)) = ? and $(q("last", d)) < ?", [n, "thing", n], db)
+end
+
+defn Move(from, to, kinds, why = "moved")
+  (** Copies every thing of these kinds, its fields, its files and its links, from the database from to the database
+      to, which holds none of them yet (else an Err, and nothing is written): an Ok of {Kinds, Things, Files, Links,
+      Skipped, Seconds}, Skipped the files whose bytes can't be read any more (their owner was erased). The history
+      stays behind. A move to SQL keeps the ids; to Cepheus, things get new ids and the links follow them. The app
+      writes nothing meanwhile: stop it, or keep it read-only, for the time of the move.
+
+        Note = Kind("note", {Text: Text(), Tags: Text(many = true)})
+        kinds = [Note, Kind("tag", {Name: Text()})]
+        old = Fork(Empty, kinds)!
+        Insert(Note, {Text: "hi", Tags: ["a", "b"]}, old)!
+        target = Open("sqlite::memory:", kinds)!
+        Move(old, target, kinds)!.Things --> 1 *)
+  started = sys.Now()
+  emptyTarget(kinds, to)?
+  keep = isSql(to)
+  plain = [k for k in kinds if dict.Get("files", k) != true]
+  filed = [k for k in kinds if dict.Get("files", k) == true]
+  ids = dict.Dict()
+  most = 0
+  for k in kinds
+    got = idsOf(k, from)?
+    ids = dict.Put(k["name"], got, ids)
+    if value.Len(got) > 0
+      most = list.Max([most, got[value.Len(got)]])
+    end
+  end
+  if keep and most > 0
+    setLast(most, to)?
+  end
+  map = dict.Dict()
+  things = 0
+  links = []
+  for k in plain
+    fields = k["fields"]
+    batch = []
+    for id in ids[k["name"]]
+      t = Get(k, id, from)?
+      if not value.IsMissing(t)
+        mine = dict.Get("$id", map)
+        target = if keep id else if value.IsMissing(mine) New(value.Len(batch) + 1) else mine end
+        ops = []
+        for name in dict.Keys(fields)
+          vs = valuesOf(dict.Get(name, t))
+          if isLink(fields[name])
+            links = list.Concat(links, [{Kind: k, Field: name, From: id, To: v} for v in vs])
+          else
+            ops = list.Concat(ops, [Add(target, k[name], v) for v in vs])
+          end
+        end
+        if value.Len(ops) > 0
+          batch = list.Append({Id: id, Ops: ops, New: not keep and value.IsMissing(mine)}, batch)
+          things += 1
+        end
+      end
+      if value.Len(batch) >= page
+        map = flushed(batch, map, to, why)?
+        batch = []
+      end
+    end
+    map = flushed(batch, map, to, why)?
+  end
+  files = 0
+  skipped = []
+  for k in filed
+    for id in ids[k["name"]]
+      f = Get(k, id, from)?
+      if not value.IsMissing(f)
+        bytes = Read(k, id, from)
+        if result.IsErr(bytes)
+          skipped = list.Append(id, skipped)
+        else
+          owner = if value.IsInt(dict.Get("Owner", f)) and f.Owner > 0 dict.GetOr("$(f.Owner)", f.Owner, map) else 0 end
+          made = Put(k, dict.GetOr("Name", "", f), bytes.Value, to, type = dict.GetOr("Type", "application/octet-stream", f), owner = owner, why = why)?
+          map = dict.Put("$id", made, map)
+          files += 1
+        end
+      end
+    end
+  end
+  linked = linksWritten(links, map, keep, to, why)?
+  result.Ok({Kinds: value.Len(kinds), Things: things, Files: files, Links: linked, Skipped: skipped, Seconds: sys.Now() - started})
+end
+
+defn flushed(batch, map, to, why)
+  (** A batch of things written in one group: the map of old ids to new ones, with those Cepheus gave. *)
+  if value.Len(batch) == 0
+    return result.Ok(map)
+  end
+  done = Write(list.Flatten([b.Ops for b in batch]), to, why = why)?
+  out = map
+  for b in batch
+    if b.New
+      k = list.IndexOf(b, [x for x in batch if x.New])
+      out = dict.Put("$(b.Id)", done.Things[k], out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn linksWritten(links, map, keep, to, why)
+  (** The links, once every thing is there: each to the new id of the thing it names (the same on SQL, but for files).
+      A thing that has links alone gets its id here, on Cepheus. An Ok of how many. *)
+  out = map
+  n = 0
+  pending = links
+  while value.Len(pending) > 0
+    ops = []
+    left = []
+    fresh = []
+    for l in pending
+      target = dict.Get("$(l.To)", out)
+      target = if value.IsMissing(target) and keep l.To else target end
+      if value.IsMissing(target)
+        left = list.Append(l, left)
+      else
+        from = dict.Get("$(l.From)", out)
+        if value.IsMissing(from) and keep
+          from = l.From
+        end
+        if value.IsMissing(from)
+          k = list.IndexOf(l.From, fresh)
+          if value.IsMissing(k) or k == 0
+            fresh = list.Append(l.From, fresh)
+            k = value.Len(fresh)
+          end
+          from = New(k)
+        end
+        ops = list.Append(Add(from, l.Kind[l.Field], target), ops)
+      end
+    end
+    if value.Len(ops) == 0
+      return result.Err({Kind: "data", Code: "invalid", Message: "$(value.Len(left)) links name things that have nothing but links to each other: they can't be moved to Cepheus"})
+    end
+    for chunk in chunks(ops, page)
+      done = Write(chunk, to, why = why)?
+      n += value.Len(chunk)
+      if value.Len(fresh) > 0 and chunk == chunks(ops, page)[1]
+        for i in 1..value.Len(fresh)
+          out = dict.Put("$(fresh[i])", done.Things[i], out)
+        end
+      end
+    end
+    pending = left
+  end
+  result.Ok(n)
+end
+
+defn chunks(xs, size)
+  (** A list cut in lists of at most size. *)
+  out = []
+  i = 0
+  while i < value.Len(xs)
+    out = list.Append(list.Take(size, list.Skip(i, xs)), out)
+    i += size
+  end
+  out
+end

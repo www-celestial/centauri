@@ -1,6 +1,6 @@
 (* The core through its Handler, on a fork of Empty: no network, no server. Who is played by a module whose who reads
    a header, x-as: "anyone" is nobody, a number the user of that id in tenant 7, "super" an administrator. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use std/bug
 use std/check
@@ -14,7 +14,7 @@ use std/result
 use std/text
 use std/value
 
-Note = Kind("note", {Tenant: cepheus.Link(), Text: cepheus.Text(), Number: cepheus.Int()})
+Note = Kind("note", {Tenant: data.Link(), Text: data.Text(), Number: data.Int()})
 
 NewNote = check.Record({Text: check.Text(1, 100)})
 NoteOut = check.Record({Id: check.Id(), Text: check.Text(), Number: check.Int()})
@@ -26,12 +26,12 @@ Hello = api.Post("/hello", body = check.Record({Name: check.Text(1, 20)}), out =
 Boom = api.Get("/boom", role = api.Public)
 
 defn add(r, x)
-  id = cepheus.New(1)
-  made = cepheus.Write([cepheus.Add(id, Note.Tenant, r.User.Tenant), cepheus.Add(id, Note.Text, x.Text), Next("note", [id, Note.Number], r)?], r.Db, by = r.User.Id, why = r.Why)?
+  id = data.New(1)
+  made = data.Write([data.Add(id, Note.Tenant, r.User.Tenant), data.Add(id, Note.Text, x.Text), Next("note", [id, Note.Number], r)?], r.Db, by = r.User.Id, why = r.Why)?
   Own(Note, made.Things[1], r)
 end
 
-page(r, q) = cepheus.Find(4, (n, t, no, tn) -> {Where: [[n, Note.Tenant, tn], cepheus.In(tn, [r.User.Tenant]), [n, Note.Text, t], [n, Note.Number, no]],
+page(r, q) = data.Find(4, (n, t, no, tn) -> {Where: [[n, Note.Tenant, tn], data.In(tn, [r.User.Tenant]), [n, Note.Text, t], [n, Note.Number, no]],
   Give: {Id: n, Text: t, Number: no, Tenant: tn}, Sort: [no], Limit: r.Limit, After: r.After}, r.Db)
 
 defn who(req, t7, t8)
@@ -47,14 +47,14 @@ defn who(req, t7, t8)
 end
 
 notes(t7, t8) = Module("notes", kinds = [Note], who = (req, env) -> who(req, t7, t8), serve = [Serve(Add, add), Serve(List, page),
-  Serve(One, r -> Own(Note, r.Params.id, r)), Serve(Sneaky, r -> cepheus.Write([cepheus.Add(cepheus.New(1), Note.Text, "x")], r.Db)),
+  Serve(One, r -> Own(Note, r.Params.id, r)), Serve(Sneaky, r -> data.Write([data.Add(data.New(1), Note.Text, "x")], r.Db)),
   Serve(Hello, (r, x) -> {Text: "Hello, $(x.Name)!", Admin: true}), Serve(Boom, r -> result.Err({Kind: "io", Message: "the disk is on fire"}))])
 
 defn app(given = {})
   (** The app on a fork, with settings of the profile test, and two tenants, things of the fork. *)
-  db = cepheus.Fork(cepheus.Empty, list.Concat(Kinds, [Note]))?
-  t7 = cepheus.Insert(Note, {Text: "tenant 7"}, db)?
-  t8 = cepheus.Insert(Note, {Text: "tenant 8"}, db)?
+  db = data.Fork(data.Empty, list.Concat(Kinds, [Note]))?
+  t7 = data.Insert(Note, {Text: "tenant 7"}, db)?
+  t8 = data.Insert(Note, {Text: "tenant 8"}, db)?
   a = Of([notes(t7, t8)], name = "notes")
   s = Read(a.Fields, dict.Merge({Profile: "test", Origin: "http://shop.test"}, given), defaults = a.Defaults)?
   env = Start(a, s, db, clock = 1794528000)?
@@ -72,7 +72,7 @@ defn ask(a, method, target, body = missing, as = "5", headers = [], kind = "appl
     Body: if value.IsMissing(body) "" else if value.IsText(body) body else json.Text(body) end, Peer: "203.0.113.7"})
 end
 
-data(response) = json.Parse(response.Body).Value
+bodyOf(response) = json.Parse(response.Body).Value
 header(name, response) = http.HeaderValue(name, response.Headers)
 
 defn isMadeOwnedAndNumbered()
@@ -80,11 +80,11 @@ defn isMadeOwnedAndNumbered()
   one = ask(a, "POST", "/notes", body = {Text: "milk", Tenant: 99})
   two = ask(a, "POST", "/notes", body = {Text: "eggs"})
   other = ask(a, "POST", "/notes", body = {Text: "theirs"}, as = "8")
-  bug.Assert(one.Status == 201 and data(one).Number == 1 and data(two).Number == 2 and data(other).Number == 1, "numbered by tenant: $(one.Body) $(two.Body) $(other.Body)")
-  mine = ask(a, "GET", "/notes/$(data(one).Id)")
-  theirs = ask(a, "GET", "/notes/$(data(one).Id)", as = "8")
+  bug.Assert(one.Status == 201 and bodyOf(one).Number == 1 and bodyOf(two).Number == 2 and bodyOf(other).Number == 1, "numbered by tenant: $(one.Body) $(two.Body) $(other.Body)")
+  mine = ask(a, "GET", "/notes/$(bodyOf(one).Id)")
+  theirs = ask(a, "GET", "/notes/$(bodyOf(one).Id)", as = "8")
   junk = ask(a, "GET", "/notes/abc")
-  mine.Status == 200 and data(mine).Text == "milk" and theirs.Status == 404 and junk.Status == 404 and not text.Contains("Tenant", mine.Body)
+  mine.Status == 200 and bodyOf(mine).Text == "milk" and theirs.Status == 404 and junk.Status == 404 and not text.Contains("Tenant", mine.Body)
 end
 
 defn isInputChecked()
@@ -92,7 +92,7 @@ defn isInputChecked()
   bad = ask(a, "POST", "/notes", body = {Text: ""})
   notJson = ask(a, "POST", "/notes", body = "{nope")
   plain = ask(a, "POST", "/notes", body = "Text=x", kind = "application/x-www-form-urlencoded")
-  p = data(bad)
+  p = bodyOf(bad)
   bug.Assert(header("content-type", bad) == "application/problem+json", "Problem Details")
   bad.Status == 422 and p.errors.Text == "Text of 1 to 100 bytes." and p.status == 422 and notJson.Status == 400 and plain.Status == 415
 end
@@ -102,8 +102,8 @@ defn isPagedBySealedCursors()
   for t in ["a", "b", "c"]
     ask(a, "POST", "/notes", body = {Text: t})
   end
-  first = data(ask(a, "GET", "/notes"))
-  second = data(ask(a, "GET", "/notes?After=$(first.After)"))
+  first = bodyOf(ask(a, "GET", "/notes"))
+  second = bodyOf(ask(a, "GET", "/notes?After=$(first.After)"))
   stranger = ask(a, "GET", "/notes?After=$(first.After)", as = "8")
   forged = ask(a, "GET", "/notes?After=eyJJZCI6MX0")
   bug.Assert(value.Len(first.Rows) == 2 and value.Len(second.Rows) == 1 and second.Rows[1].Text == "c" and not ("After" in second), "pages: $first $second")
@@ -118,11 +118,11 @@ defn isCursorOfBeforeRead()
   for t in ["a", "b", "c"]
     ask(a, "POST", "/notes", body = {Text: t})
   end
-  first = data(ask(a, "GET", "/notes"))
-  t7 = cepheus.Find(1, n -> {Where: [[n, Note.Text, "tenant 7"]], Give: {N: n}}, a.Env.Db)?[1].N
+  first = bodyOf(ask(a, "GET", "/notes"))
+  t7 = data.Find(1, n -> {Where: [[n, Note.Text, "tenant 7"]], Give: {N: n}}, a.Env.Db)?[1].N
   row = json.Parse(crypto.Unseal(unurl64(first.After)?, listKey(List, {Tenant: t7}, a.Env), a.Env.Keys)?)?
   before = url64(crypto.Seal(json.Text({E: List.Name, T: t7, R: row}), a.Env.Key, a.Env.Keys))
-  second = data(ask(a, "GET", "/notes?After=$before"))
+  second = bodyOf(ask(a, "GET", "/notes?After=$before"))
   other = "$(text.ByteSlice(1, 9, before))$(if text.ByteSlice(10, 10, before) == "A" "B" else "A" end)$(text.ByteSlice(11, text.ByteLength(before), before))"
   value.Len(second.Rows) == 1 and second.Rows[1].Text == "c" and ask(a, "GET", "/notes?After=$other").Status == 400
 end
@@ -130,7 +130,7 @@ end
 defn isGetThatWritesRefused()
   a = app()?
   out = ask(a, "GET", "/sneaky")
-  out.Status == 500 and text.Contains("a GET only reads", data(out).detail)
+  out.Status == 500 and text.Contains("a GET only reads", bodyOf(out).detail)
 end
 
 defn isRoleChecked()
@@ -138,7 +138,7 @@ defn isRoleChecked()
   anyone = ask(a, "GET", "/notes", as = "anyone")
   admin = ask(a, "GET", "/admin/app", as = "5")
   super = ask(a, "GET", "/admin/app", as = "super")
-  anyone.Status == 401 and admin.Status == 403 and super.Status == 200 and data(super).Name == "notes"
+  anyone.Status == 401 and admin.Status == 403 and super.Status == 200 and bodyOf(super).Name == "notes"
 end
 
 defn isRoleWrittenWrongRefused()
@@ -151,10 +151,10 @@ defn isOutputFilteredAndErrorsHidden()
   a = app()?
   hello = ask(a, "POST", "/hello", body = {Name: "Ana"})
   boom = ask(a, "GET", "/boom")
-  bug.Assert(hello.Status == 201 and value.Equal(data(hello), {Text: "Hello, Ana!"}), "only the declared fields: $(hello.Body)")
+  bug.Assert(hello.Status == 201 and value.Equal(bodyOf(hello), {Text: "Hello, Ana!"}), "only the declared fields: $(hello.Body)")
   prod = app(given = {Profile: "prod", Origin: "https://shop.test", Secret: text.Repeat(32, "s"), CepheusUrl: "cepheus://x"})?
   hidden = ask(prod, "GET", "/boom")
-  boom.Status == 500 and text.Contains("the disk is on fire", data(boom).detail) and hidden.Status == 500 and not text.Contains("fire", hidden.Body)
+  boom.Status == 500 and text.Contains("the disk is on fire", bodyOf(boom).detail) and hidden.Status == 500 and not text.Contains("fire", hidden.Body)
 end
 
 defn isSecurityHeaders()
@@ -187,7 +187,7 @@ defn isCookieWithoutOriginRefused()
     {Name: "content-type", Value: "application/json"}], headers), Body: if method == "GET" or method == "HEAD" or method == "OPTIONS" "" else json.Text({Text: "x"}) end, Peer: "203.0.113.7"})
   refused = [bare(m, headers = [sid]) for m in ["POST", "PUT", "PATCH", "DELETE", "post"]]
   bug.Assert(value.Equal([r.Status for r in refused], [403, 403, 403, 403, 403]), "each method that changes something: $([r.Status for r in refused])")
-  bug.Assert(text.Contains("Sec-Fetch-Site", data(refused[1]).detail), "the answer says what to send: $(refused[1].Body)")
+  bug.Assert(text.Contains("Sec-Fetch-Site", bodyOf(refused[1]).detail), "the answer says what to send: $(refused[1].Body)")
   reads = [bare(m, headers = [sid]).Status for m in ["GET", "HEAD", "OPTIONS"]]
   bug.Assert(not (403 in reads), "a read is no forgery: $reads")
   fetch = bare("POST", headers = [sid, {Name: "sec-fetch-site", Value: "same-origin"}])
@@ -280,14 +280,14 @@ defn isNotFoundAProblem()
   a = app()?
   out = ask(a, "GET", "/nowhere")
   wrong = ask(a, "DELETE", "/notes")
-  out.Status == 404 and data(out).status == 404 and wrong.Status == 405 and header("content-type", wrong) == "application/problem+json"
+  out.Status == 404 and bodyOf(out).status == 404 and wrong.Status == 405 and header("content-type", wrong) == "application/problem+json"
 end
 
 defn isOpenApiInTestOnly()
   a = app()?
   doc = ask(a, "GET", "/openapi.json")
   prod = ask(app(given = {Profile: "prod", Origin: "https://shop.test", Secret: text.Repeat(32, "s"), CepheusUrl: "cepheus://x"})?, "GET", "/openapi.json")
-  doc.Status == 200 and data(doc).paths["/notes"].post.operationId == "POST /notes" and prod.Status == 404
+  doc.Status == 200 and bodyOf(doc).paths["/notes"].post.operationId == "POST /notes" and prod.Status == 404
 end
 
 defn isDataBrowsedMadeAndDeleted()
@@ -295,16 +295,16 @@ defn isDataBrowsedMadeAndDeleted()
   for t in ["milk", "Eggs and MILK", "bread"]
     ask(a, "POST", "/notes", body = {Text: t})
   end
-  kinds = data(ask(a, "GET", "/admin/kinds", as = "super"))
+  kinds = bodyOf(ask(a, "GET", "/admin/kinds", as = "super"))
   note = [k for k in kinds if k.Name == "note"][1]
-  found = data(ask(a, "GET", "/admin/data/note?Search=milk", as = "super"))
-  bread = data(ask(a, "GET", "/admin/data/note?Where=%7B%22Text%22%3A%22bread%22%7D", as = "super"))
+  found = bodyOf(ask(a, "GET", "/admin/data/note?Search=milk", as = "super"))
+  bread = bodyOf(ask(a, "GET", "/admin/data/note?Where=%7B%22Text%22%3A%22bread%22%7D", as = "super"))
   wrong = ask(a, "GET", "/admin/data/note?Where=%7B%22Nope%22%3A1%7D", as = "super")
-  facets = data(ask(a, "GET", "/admin/data/note/facets", as = "super"))
+  facets = bodyOf(ask(a, "GET", "/admin/data/note/facets", as = "super"))
   made = ask(a, "POST", "/admin/data/note", body = {Fields: json.Text({Text: "jam"})}, as = "super")
-  id = data(made).Id
+  id = bodyOf(made).Id
   ask(a, "PATCH", "/admin/data/note/$id", body = {Fields: json.Text({Text: "jam!"})}, as = "super")
-  history = data(ask(a, "GET", "/admin/data/note/$id/history", as = "super"))
+  history = bodyOf(ask(a, "GET", "/admin/data/note/$id/history", as = "super"))
   member = ask(a, "DELETE", "/admin/data/note/$id")
   gone = ask(a, "DELETE", "/admin/data/note/$id", as = "super")
   again = ask(a, "DELETE", "/admin/data/note/$id", as = "super")
@@ -319,12 +319,12 @@ end
 defn isAdminOfTheApp()
   a = app(given = {Secret: text.Repeat(32, "k")})?
   ask(a, "POST", "/notes", body = {Text: "milk"})
-  settings = data(ask(a, "GET", "/admin/settings", as = "super"))
+  settings = bodyOf(ask(a, "GET", "/admin/settings", as = "super"))
   secret = [s for s in settings if s.Name == "Secret"][1]
-  kinds = data(ask(a, "GET", "/admin/kinds", as = "super"))
-  things = data(ask(a, "GET", "/admin/data/note", as = "super"))
-  logs = data(ask(a, "GET", "/admin/logs?Search=POST", as = "super"))
-  ends = data(ask(a, "GET", "/admin/endpoints", as = "super"))
+  kinds = bodyOf(ask(a, "GET", "/admin/kinds", as = "super"))
+  things = bodyOf(ask(a, "GET", "/admin/data/note", as = "super"))
+  logs = bodyOf(ask(a, "GET", "/admin/logs?Search=POST", as = "super"))
+  ends = bodyOf(ask(a, "GET", "/admin/endpoints", as = "super"))
   bug.Assert(secret.Value == "(secret)" and secret.Env == "APP_SECRET", "masked: $secret")
   bug.Assert(value.Equal([k.Name for k in kinds], ["centauri_event", "centauri_counter", "centauri_part", "centauri_bytes", "centauri_migration", "centauri_idempotency", "centauri_upload", "centauri_client_view", "centauri_client_action", "centauri_client_error", "centauri_issue", "centauri_issue_event", "centauri_route_hour", "note"]), "kinds")
   value.Len(things.Rows) == 1 and text.Contains("milk", things.Rows[1].Fields) and value.Len(logs) >= 1 and list.Any([e.Name == "POST /notes" for e in ends])

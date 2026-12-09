@@ -9,7 +9,7 @@
       Export = Flag("new-export", about = "The CSV export of 2027.")
       Export.Default --> false
       Module([Export, Flag("dark", default = true)]).Name --> "flags" *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use std/bug
@@ -34,8 +34,8 @@ isName(s) = value.IsText(s) and text.ByteLength(s) >= 1 and text.ByteLength(s) <
 
 (** What was set over a flag: its name, Key (unique: the name alone for everyone, "name t:ID" for a tenant, "name
     u:ID" for a user), the tenant or the user it is for, On, and Percent, the share of the users it is on for. *)
-Set = app.Kind("centauri_flag", {Name: cepheus.Text(), Key: cepheus.Text(unique = true), Tenant: cepheus.Link(), User: cepheus.Link(),
-  On: cepheus.Bool(), Percent: cepheus.Int()})
+Set = app.Kind("centauri_flag", {Name: data.Text(), Key: data.Text(unique = true), Tenant: data.Link(), User: data.Link(),
+  On: data.Bool(), Percent: data.Int()})
 
 (** The settings of the flags: how often a process reads them again, in seconds. *)
 Settings = {FlagsRefresh: check.Float(0, 3600, optional = true, default = 1)}
@@ -69,8 +69,8 @@ defn table(env)
     return result.Ok(kept)
   end
   rows = {}
-  for x in cepheus.Find(2, (f, k) -> {Where: [[f, Set.Key, k]], Give: {Id: f, Key: k}}, env.Db)?
-    s = cepheus.Get(Set, x.Id, env.Db)?
+  for x in data.Find(2, (f, k) -> {Where: [[f, Set.Key, k]], Give: {Id: f, Key: k}}, env.Db)?
+    s = data.Get(Set, x.Id, env.Db)?
     rows[x.Key] = {On: dict.Get("On", s), Percent: dict.Get("Percent", s), Id: x.Id}
   end
   t = {Flags: declared(env), Rows: rows}
@@ -177,7 +177,7 @@ defn adminFlag(r, x)
     return app.Fail(422, "Check the fields.", fields = {On: "On, Percent or Clear."})
   end
   key = if not value.IsMissing(user) "$(f.Name) u:$user" else if not value.IsMissing(tenant) "$(f.Name) t:$tenant" else f.Name end
-  found = cepheus.Find(1, s -> {Where: [[s, Set.Key, key]], Give: {Id: s}}, r.Db)?
+  found = data.Find(1, s -> {Where: [[s, Set.Key, key]], Give: {Id: s}}, r.Db)?
   ops = []
   for s in found
     ops = list.Concat(ops, app.Gone(Set, s.Id, r.Db)?)
@@ -195,10 +195,10 @@ defn adminFlag(r, x)
     else
       fields.Percent = percent
     end
-    ops = list.Concat(ops, app.Facts(Set, cepheus.New(1), fields))
+    ops = list.Concat(ops, app.Facts(Set, data.New(1), fields))
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+    data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
   end
   app.Forget(memo, env.State)
   _ = app.Note(env, "flag", "$(f.Name) $(if clear "cleared" else if value.IsMissing(percent) "set $(x.On)" else "on for $percent%" end) for $(if not value.IsMissing(user) "user $user" else if not value.IsMissing(tenant) "tenant $tenant" else "everyone" end).",

@@ -1,0 +1,125 @@
+(* Rules on SQL, Cepheus's Rule and Never, kept simple: after each group, inside its transaction, every rule is asked
+   again over the whole database, as a deductive database without incremental maintenance does it (the naive
+   evaluation of Datalog, Abiteboul, Hull and Vianu, Foundations of Databases, chapter 13): the facts a rule derives
+   are added, those it no longer derives retracted, until nothing changes; then a group that gives a Never rule an
+   answer is refused, Code "invalid", and the transaction rolls back. A field that rules derive is theirs alone: the
+   app doesn't write it. Cepheus derives incrementally, and its OWL rules (Same) are its own. *)
+use std/dict
+use std/fiber
+use std/list
+use std/result
+use std/sys
+use std/value
+
+never = "cepheus.Never"   (* Cepheus's Never: the Then of a constraint *)
+
+isNever(t) = value.IsText(t) and t == never   (* Is the Then of a rule Never? *)
+
+defn rulesOf(db)
+  (** The rules a database of SQL was given by Define. *)
+  if not dict.Has("Rules", db)
+    return []
+  end
+  got = fiber.Recall("rules", sys.Now(), db.Rules)
+  if value.IsMissing(got) [] else got end
+end
+
+defn sqlDefine(rules, db)
+  (** Define on SQL: the rules checked and kept for every group of this database (and of its forks), then what they
+      derive over the whole database written in one group. *)
+  for r in rules
+    if not value.IsDict(r) or not dict.Has("Rule", r) or not value.IsDict(dict.Get("SqlBody", r))
+      return fault("invalid", "a rule is made by data.Rule(name, n, (x, y) -> {Where, Then})")
+    end
+    b = r.SqlBody
+    if not value.IsArray(dict.Get("Where", b))
+      return fault("invalid", "the rule $(r.Rule) has a Where")
+    end
+    if not isNever(b.Then)
+      if not value.IsArray(b.Then) or value.Len(b.Then) != 3
+        return fault("invalid", "the Then of the rule $(r.Rule) is a pattern [thing, property, value] or data.Never")
+      end
+      propOf(b.Then[2], db)?
+      bound = varsIn(b.Where)
+      for x in [b.Then[1], b.Then[3]]
+        if isVar(x) and not (x.Var in bound)
+          return fault("invalid", "a variable of the Then of the rule $(r.Rule) is in no pattern of its Where")
+        end
+      end
+    end
+  end
+  fiber.Remember("rules", rules, 1e12, db.Rules)
+  if value.Len(rules) == 0
+    return result.Ok(missing)
+  end
+  tx(t -> group([], t, 0, "rules defined"), db)?
+  wake(db)
+  result.Ok(missing)
+end
+
+defn pairsOf(rows)
+  (** The rows {S, O} of a question as keys of a map, to compare two of them. *)
+  out = dict.Dict()
+  for r in rows
+    out = dict.Put(value.Text([r.S, r.O]), r, out)
+  end
+  out
+end
+
+defn derived(st, db)
+  (** The facts the rules derive, brought to what the database now gives them, until nothing changes (at most 16
+      rounds: rules that feed each other beyond that are refused). *)
+  rules = [r for r in rulesOf(db) if not isNever(r.SqlBody.Then)]
+  if value.Len(rules) == 0
+    return result.Ok(st)
+  end
+  props = []
+  for r in rules
+    k = value.Text(r.SqlBody.Then[2])
+    if not (k in [value.Text(p) for p in props])
+      props = list.Append(r.SqlBody.Then[2], props)
+    end
+  end
+  out = st
+  for round in 1..16
+    changed = false
+    for p in props
+      want = dict.Dict()
+      for r in [x for x in rules if value.Equal(x.SqlBody.Then[2], p)]
+        t = r.SqlBody.Then
+        give = if isVar(t[3]) {S: t[1], O: t[3]} else {S: t[1]} end
+        rows = findIn({Where: r.SqlBody.Where, Give: give}, db)?
+        want = dict.Merge(want, pairsOf([{S: x.S, O: if isVar(t[3]) x.O else t[3] end} for x in rows]))
+      end
+      have = pairsOf(findIn({Where: [[{Var: 1}, p, {Var: 2}]], Give: {S: {Var: 1}, O: {Var: 2}}}, db)?)
+      for k in [k for k in dict.Keys(have) if not dict.Has(k, want)]
+        h = have[k]
+        op = checkOp({Op: "retract", Thing: h.S, Property: p, Value: h.O}, db)?
+        out = applied(op, h.S, op.Value, out, db)?
+        changed = true
+      end
+      for k in [k for k in dict.Keys(want) if not dict.Has(k, have)]
+        w = want[k]
+        op = checkOp({Op: "add", Thing: w.S, Property: p, Value: w.O}, db)?
+        out = applied(op, w.S, op.Value, out, db)?
+        changed = true
+      end
+    end
+    if not changed
+      return result.Ok(out)
+    end
+  end
+  fault("invalid", "the rules still derive new facts after 16 rounds: on SQL, rules that feed each other without end are refused")
+end
+
+defn nevers(db)
+  (** An Err of the first Never rule that the database now gives an answer: the group is refused. *)
+  for r in [x for x in rulesOf(db) if isNever(x.SqlBody.Then)]
+    vs = varsIn(r.SqlBody.Where)
+    rows = findIn({Where: r.SqlBody.Where, Give: {X: {Var: vs[1]}}, Limit: 1}, db)?
+    if value.Len(rows) > 0
+      return fault("invalid", "the rule $(r.Rule) refuses this group")
+    end
+  end
+  result.Ok(missing)
+end

@@ -433,6 +433,9 @@ defn group(checked, db, by, why)
   end
   linksChecked(st, last, db)?
   st = pruned(st, db)?
+  st = derived(st, db)?
+  st = pruned(st, db)?
+  nevers(db)?
   at = toInt(sys.Now() * 1000)
   historyRows(st, g, at, by, if value.IsText(why) why else value.Text(why) end, db)?
   if value.IsMissing(db.Fork)

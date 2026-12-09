@@ -6,7 +6,7 @@
    message to the recorder of its process, started at the first error: nothing at all while nothing fails) and
    answers; the recorder writes each issue at most once a second, its counts exact, its events sampled
    (APP_ISSUES_RATE a minute), each issue and what changed with it in one group of Cepheus. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/crypto
 use std/dict
 use std/encode
@@ -741,7 +741,7 @@ end
 
 defn Deploys(db)
   (** Each version's first start, from the events "deploy": an Ok of a dict of the version to its time. *)
-  rows = cepheus.Find(3, (e, at, v) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, v]], Give: {At: at, Version: v}, Limit: 10000}, db)?
+  rows = data.Find(3, (e, at, v) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, v]], Give: {At: at, Version: v}, Limit: 10000}, db)?
   out = dict.Dict()
   for r in rows
     if not dict.Has(r.Version, out) or r.At < out[r.Version]
@@ -755,8 +755,8 @@ defn Deployed(env)
   (** The start of a version, an event "deploy" (its Detail the version), when the last one written names another: the
       marks of the charts of the issues, and the point after which a version resolved is proven. Run writes it. *)
   v = VersionOf(env)
-  last = cepheus.Find(3, (e, at, d) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, d]], Give: {At: at, Version: d},
-    Sort: [cepheus.Desc(at)], Limit: 1}, env.Db)?
+  last = data.Find(3, (e, at, d) -> {Where: [[e, Event.Kind, "deploy"], [e, Event.At, at], [e, Event.Detail, d]], Give: {At: at, Version: d},
+    Sort: [data.Desc(at)], Limit: 1}, env.Db)?
   if value.Len(last) > 0 and last[1].Version == v
     return result.Ok(false)
   end
@@ -788,11 +788,11 @@ defn issueWritten(env, g, sample, st0)
   db = env.Db
   st = st0
   now = env.Now()
-  found = cepheus.Find(1, i -> {Where: [[i, Issue.Fingerprint, g.Fp]], Give: {Id: i}}, db)?
+  found = data.Find(1, i -> {Where: [[i, Issue.Fingerprint, g.Fp]], Give: {Id: i}}, db)?
   sides = text.Join(",", list.Sort(dict.Keys(g.Sides)))
   if value.Len(found) == 0
     if value.IsMissing(st.Count)
-      c = cepheus.Find(2, (i, f) -> {Where: [[i, Issue.Fingerprint, f]], Give: {N: cepheus.Count()}}, db)
+      c = data.Find(2, (i, f) -> {Where: [[i, Issue.Fingerprint, f]], Give: {N: data.Count()}}, db)
       st.Count = if result.IsOk(c) and value.Len(c.Value) > 0 c.Value[1].N else 0 end
     end
     if st.Count >= s.IssuesMost and g.Fp != "overflow"
@@ -806,11 +806,11 @@ defn issueWritten(env, g, sample, st0)
       FirstVersion: firstVersion(g), Regressions: 0, Notes: []}
     fields = {Fingerprint: g.Fp, State: "open", Title: g.Title, Kind: g.Kind, Place: g.Place, Side: sides, First: g.First, Last: g.Last, Events: g.Count,
       Users: u.Count, Tenants: t.Count, Version: newestVersion(g), Alert: "new", Hours: hoursText(g.Hours, now, s.IssuesKeep), Detail: json.Text(d)}
-    ops = Facts(Issue, cepheus.New(1), fields)
-    ops = list.Concat(ops, sampleOps(cepheus.New(1), samplesOf(g, {}, true, true), 2))
+    ops = Facts(Issue, data.New(1), fields)
+    ops = list.Concat(ops, sampleOps(data.New(1), samplesOf(g, {}, true, true), 2))
     route = list.First(dict.Keys(g.Routes))
-    ops = list.Concat(ops, Facts(Event, cepheus.New(9), {At: now, Kind: "issue-new", Ip: "", Route: if value.IsText(route) route else "" end, Detail: "$(g.Title) [$(g.Fp)]"}))
-    made = cepheus.Write(ops, db, why = "issue $(g.Fp)")
+    ops = list.Concat(ops, Facts(Event, data.New(9), {At: now, Kind: "issue-new", Ip: "", Route: if value.IsText(route) route else "" end, Detail: "$(g.Title) [$(g.Fp)]"}))
+    made = data.Write(ops, db, why = "issue $(g.Fp)")
     if result.IsErr(made)
       return result.Err(dict.Put("St", st, made.Error))
     end
@@ -819,7 +819,7 @@ defn issueWritten(env, g, sample, st0)
     return result.Ok(st)
   end
   id = found[1].Id
-  old = cepheus.Get(Issue, id, db)?
+  old = data.Get(Issue, id, db)?
   parsed = json.Parse(dict.GetOr("Detail", "{}", old))
   d = if result.IsOk(parsed) and value.IsDict(parsed.Value) parsed.Value else {} end
   state = old.State
@@ -877,8 +877,8 @@ defn issueWritten(env, g, sample, st0)
   fields = {State: state, Last: list.Max(old.Last, g.Last), Events: old.Events + g.Count, Users: u.Count, Tenants: t.Count, Side: text.Join(",", allSides),
     Version: newestOf(dict.GetOr("Version", "", old), newestVersion(g), st), Alert: alert, Hours: hoursText(hours, now, s.IssuesKeep), Detail: json.Text(d)}
   (* an alert changed is expected as it was read: one claimed meanwhile by the alerts makes the write read it again *)
-  ops = list.Concat(if alert != dict.Get("Alert", old) [cepheus.Expect(id, Issue.Events, old.Events), cepheus.Expect(id, Issue.Alert, dict.Get("Alert", old))]
-    else [cepheus.Expect(id, Issue.Events, old.Events)] end, changes(Issue, id, old, fields))
+  ops = list.Concat(if alert != dict.Get("Alert", old) [data.Expect(id, Issue.Events, old.Events), data.Expect(id, Issue.Alert, dict.Get("Alert", old))]
+    else [data.Expect(id, Issue.Events, old.Events)] end, changes(Issue, id, old, fields))
   samples = samplesOf(g, dict.Dict([{Key: v, Value: true} for v in newVersions]), sample, false)
   ops = list.Concat(ops, sampleOps(id, samples, 2))
   if value.Len(samples) > 0
@@ -886,10 +886,10 @@ defn issueWritten(env, g, sample, st0)
   end
   k = 9
   for e in events
-    ops = list.Concat(ops, Facts(Event, cepheus.New(k), {At: now, Kind: e.Kind, Ip: "", Route: "", Detail: e.Detail}))
+    ops = list.Concat(ops, Facts(Event, data.New(k), {At: now, Kind: e.Kind, Ip: "", Route: "", Detail: e.Detail}))
     k += 1
   end
-  made = cepheus.Write(ops, db, why = "issue $(g.Fp)")
+  made = data.Write(ops, db, why = "issue $(g.Fp)")
   if result.IsErr(made)
     return result.Err(dict.Put("St", st, made.Error))
   end
@@ -932,10 +932,10 @@ defn changes(kind, id, old, fields)
     was = dict.Get(p.Key, old)
     if not value.Equal(was, p.Value)
       if value.IsSome(was)
-        ops = list.Append(cepheus.Retract(id, kind[p.Key], was), ops)
+        ops = list.Append(data.Retract(id, kind[p.Key], was), ops)
       end
       if value.IsSome(p.Value)
-        ops = list.Append(cepheus.Add(id, kind[p.Key], p.Value), ops)
+        ops = list.Append(data.Add(id, kind[p.Key], p.Value), ops)
       end
     end
   end
@@ -962,7 +962,7 @@ defn sampleOps(issue, samples, from)
   ops = []
   k = from
   for e in samples
-    ops = list.Concat(ops, Facts(IssueEvent, cepheus.New(k), {Issue: issue, At: e.At, Version: e.Version,
+    ops = list.Concat(ops, Facts(IssueEvent, data.New(k), {Issue: issue, At: e.At, Version: e.Version,
       Detail: json.Text(dict.Dict([p for p in dict.Pairs(e) if value.IsSome(p.Value) and not (p.Key in ["At", "Version"])]))}))
     k += 1
   end
@@ -972,8 +972,8 @@ end
 defn prunedSamples(id, most, coming, db)
   (** The operations that let go of the samples of an issue past those it keeps: the first of each version, and the
       most newest, the coming ones counted among them; an Ok of them. *)
-  rows = cepheus.Find(3, (x, at, v) -> {Where: [[x, IssueEvent.Issue, id], [x, IssueEvent.At, at], [x, IssueEvent.Version, v]], Give: {Id: x, At: at, Version: v},
-    Sort: [cepheus.Desc(at)], Limit: 200}, db)?
+  rows = data.Find(3, (x, at, v) -> {Where: [[x, IssueEvent.Issue, id], [x, IssueEvent.At, at], [x, IssueEvent.Version, v]], Give: {Id: x, At: at, Version: v},
+    Sort: [data.Desc(at)], Limit: 200}, db)?
   if value.Len(rows) + coming <= most + 20
     return result.Ok([])
   end

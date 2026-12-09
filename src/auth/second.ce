@@ -7,7 +7,7 @@
    it: TwoFactor, TwoFactorRoles) ends its first step with a 401 that holds a ticket, id.secret as a session's
    cookie, good for StepTime seconds and StepTries codes; the second step gives the ticket and a code, and opens the
    session. Wrong codes count as failed sign-ins of the user, with the same delay that doubles. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use std/crypto
 use std/dict
@@ -20,16 +20,16 @@ use std/value
 
 (** The TOTP of a user: Key, unique, "totp:" and his id; the secret, sealed, in base64; On once a code confirmed it;
     Last, the counter of the last code taken; when it began. *)
-Totp = app.Kind("centauri_totp", {User: cepheus.Link(), Key: cepheus.Text(unique = true), Secret: cepheus.Text(), On: cepheus.Bool(),
-  Last: cepheus.Int(), Created: cepheus.Date()}, secret = ["Secret"])
+Totp = app.Kind("centauri_totp", {User: data.Link(), Key: data.Text(unique = true), Secret: data.Text(), On: data.Bool(),
+  Last: data.Int(), Created: data.Date()}, secret = ["Secret"])
 
 (** A recovery code of a user: its keyed hash only. *)
-Recovery = app.Kind("centauri_recovery", {User: cepheus.Link(), Hash: cepheus.Text(), Created: cepheus.Date()}, secret = ["Hash"])
+Recovery = app.Kind("centauri_recovery", {User: data.Link(), Hash: data.Text(), Created: data.Date()}, secret = ["Hash"])
 
 (** A sign-in waiting for its second step: its user, membership and tenant, the hash of its ticket's secret, when it
     ends, the codes tried, and Setup when the settings ask a second factor of a user who has none yet. *)
-Step = app.Kind("centauri_step", {User: cepheus.Link(), Member: cepheus.Link(), Tenant: cepheus.Link(), Hash: cepheus.Text(), Ends: cepheus.Date(),
-  Tries: cepheus.Int(), Setup: cepheus.Bool()}, secret = ["Hash"])
+Step = app.Kind("centauri_step", {User: data.Link(), Member: data.Link(), Tenant: data.Link(), Hash: data.Text(), Ends: data.Date(),
+  Tries: data.Int(), Setup: data.Bool()}, secret = ["Hash"])
 
 alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"   (* The letters of base32, RFC 4648. *)
 
@@ -174,11 +174,11 @@ end
 
 defn totpOf(user, env)
   (** The TOTP of a user: an Ok of {Id, On, Last, Secret (the raw bytes)}, or of missing. *)
-  found = cepheus.Find(1, t -> {Where: [[t, Totp.Key, "totp:$user"]], Give: {Id: t}}, env.Db)?
+  found = data.Find(1, t -> {Where: [[t, Totp.Key, "totp:$user"]], Give: {Id: t}}, env.Db)?
   if value.Len(found) == 0
     return result.Ok(missing)
   end
-  t = cepheus.Get(Totp, found[1].Id, env.Db)?
+  t = data.Get(Totp, found[1].Id, env.Db)?
   raw = encode.Unbase64(dict.GetOr("Secret", "", t))
   secret = if result.IsOk(raw) crypto.Unseal(raw.Value, sealKey(env), env.Keys) else raw end
   result.Ok({Id: found[1].Id, On: t.On == true, Last: dict.GetOr("Last", 0, t), Secret: if result.IsOk(secret) secret.Value else missing end})
@@ -186,7 +186,7 @@ end
 
 defn recoveryOf(user, db)
   (** The ids of the recovery codes of a user. *)
-  result.Ok([x.Id for x in cepheus.Find(1, c -> {Where: [[c, Recovery.User, user]], Give: {Id: c}}, db)?])
+  result.Ok([x.Id for x in data.Find(1, c -> {Where: [[c, Recovery.User, user]], Give: {Id: c}}, db)?])
 end
 
 defn uriOf(secret, email, env)
@@ -209,13 +209,13 @@ defn setupFor(user, email, env, by, why)
     ops = list.Concat(ops, app.Gone(Recovery, id, env.Db)?)
   end
   now = env.Now()
-  ops = list.Concat(ops, app.Facts(Totp, cepheus.New(1), {User: user, Key: "totp:$user", Secret: encode.Base64(crypto.Seal(secret, sealKey(env), env.Keys)),
+  ops = list.Concat(ops, app.Facts(Totp, data.New(1), {User: user, Key: "totp:$user", Secret: encode.Base64(crypto.Seal(secret, sealKey(env), env.Keys)),
     On: false, Last: 0, Created: now}))
   codes = newCodes(env)
   for k in 1..value.Len(codes)
-    ops = list.Concat(ops, app.Facts(Recovery, cepheus.New(k + 1), {User: user, Hash: recoveryHash(codes[k], env), Created: now}))
+    ops = list.Concat(ops, app.Facts(Recovery, data.New(k + 1), {User: user, Hash: recoveryHash(codes[k], env), Created: now}))
   end
-  cepheus.Write(ops, env.Db, by = by, why = why)?
+  data.Write(ops, env.Db, by = by, why = why)?
   result.Ok({Secret: Base32(secret), Uri: uriOf(secret, email, env), Codes: codes})
 end
 
@@ -231,11 +231,11 @@ defn taken(user, code, env, by, why, recovery = true, confirm = false)
   if confirm or t.On
     c = matched(t.Secret, text.Trim(code), t.Last, env)?
     if not value.IsMissing(c)
-      ops = [cepheus.Expect(t.Id, Totp.Last, t.Last), cepheus.Add(t.Id, Totp.Last, c)]
+      ops = [data.Expect(t.Id, Totp.Last, t.Last), data.Add(t.Id, Totp.Last, c)]
       if confirm
-        ops = list.Append(cepheus.Add(t.Id, Totp.On, true), ops)
+        ops = list.Append(data.Add(t.Id, Totp.On, true), ops)
       end
-      done = cepheus.Write(ops, env.Db, by = by, why = why)
+      done = data.Write(ops, env.Db, by = by, why = why)
       return result.Ok(if result.IsOk(done) "totp" else missing end)
     end
   end
@@ -243,11 +243,11 @@ defn taken(user, code, env, by, why, recovery = true, confirm = false)
     return result.Ok(missing)
   end
   h = recoveryHash(code, env)
-  found = cepheus.Find(1, x -> {Where: [[x, Recovery.User, user], [x, Recovery.Hash, h]], Give: {Id: x}}, env.Db)?
+  found = data.Find(1, x -> {Where: [[x, Recovery.User, user], [x, Recovery.Hash, h]], Give: {Id: x}}, env.Db)?
   if value.Len(found) == 0
     return result.Ok(missing)
   end
-  done = cepheus.Write(list.Concat([cepheus.Expect(found[1].Id, Recovery.Hash, h)], app.Gone(Recovery, found[1].Id, env.Db)?), env.Db, by = by, why = why)
+  done = data.Write(list.Concat([data.Expect(found[1].Id, Recovery.Hash, h)], app.Gone(Recovery, found[1].Id, env.Db)?), env.Db, by = by, why = why)
   result.Ok(if result.IsOk(done) "recovery" else missing end)
 end
 
@@ -276,7 +276,7 @@ defn admitted(user, m, r, kind)
   (** A session of a user in a membership, or the step of his second factor first when he has one or the settings ask
       one of him: what every way in ends with but the second step itself (a check of an address, a new password, a
       tenant entered, an invitation taken). *)
-  u = cepheus.Get(User, user, r.Env.Db)?
+  u = data.Get(User, user, r.Env.Db)?
   need = secondNeeded(user, if value.IsMissing(m) [] else app.Expand(m.Roles, r.Env.Roles) end, dict.Get("Super", u) == true, r)?
   if not value.IsMissing(need)
     return stepped(user, m, r, need)
@@ -294,7 +294,7 @@ defn stepped(user, m, r, need)
     fields.Member = m.Member
     fields.Tenant = m.Tenant
   end
-  id = cepheus.Insert(Step, fields, env.Db, by = user, why = r.Why)?
+  id = data.Insert(Step, fields, env.Db, by = user, why = r.Why)?
   note(r, "second", "A second factor was asked.", user = user, every = 0)
   result.Err({Kind: "api", Status: 401, Message: if need.Setup "Set up a second factor first: your app's code is asked from now on." else "A second factor is needed: send the code of your app." end,
     Second: {Ticket: "$id.$secret", Methods: if need.Setup ["totp"] else ["totp", "recovery"] end, Setup: need.Setup}})
@@ -307,7 +307,7 @@ defn stepOf(ticket, env)
   if value.IsMissing(p)
     return bad
   end
-  s = cepheus.Get(Step, p.Id, env.Db)?
+  s = data.Get(Step, p.Id, env.Db)?
   if value.IsMissing(s) or not value.IsText(dict.Get("Hash", s)) or not crypto.IsSame(hashOf(p.Secret, env.Keys), s.Hash, env.Keys) or s.Ends <= env.Now()
     return bad
   end
@@ -330,23 +330,23 @@ defn second(r, x)
       return result.Err({Kind: "api", Status: 429, Message: "Too many failed sign-ins: wait $(math.Ceil(wait)) seconds.", Retry: math.Ceil(wait)})
     end
   end
-  u = cepheus.Get(User, st.User, env.Db)?
+  u = data.Get(User, st.User, env.Db)?
   if value.IsMissing(u) or u.Disabled == true or st.Tries >= s.StepTries
-    _ = cepheus.Write(app.Gone(Step, st.Id, env.Db)?, env.Db, why = r.Why)
+    _ = data.Write(app.Gone(Step, st.Id, env.Db)?, env.Db, why = r.Why)
     return app.Fail(403, "This sign-in has ended: sign in again.")
   end
   got = taken(st.User, x.Code, env, st.User, r.Why, recovery = st.Setup != true, confirm = st.Setup == true)?
   if value.IsMissing(got)
-    _ = cepheus.Write([cepheus.Expect(st.Id, Step.Tries, st.Tries), cepheus.Add(st.Id, Step.Tries, st.Tries + 1)], env.Db, why = r.Why)
+    _ = data.Write([data.Expect(st.Id, Step.Tries, st.Tries), data.Add(st.Id, Step.Tries, st.Tries + 1)], env.Db, why = r.Why)
     failing(key, f, r)
     return app.Fail(401, "This code is not the right one.")
   end
-  done = cepheus.Write(list.Concat([cepheus.Expect(st.Id, Step.Tries, st.Tries)], app.Gone(Step, st.Id, env.Db)?), env.Db, by = st.User, why = r.Why)
+  done = data.Write(list.Concat([data.Expect(st.Id, Step.Tries, st.Tries)], app.Gone(Step, st.Id, env.Db)?), env.Db, by = st.User, why = r.Why)
   if result.IsErr(done)
     return app.Fail(403, "This sign-in has ended: sign in again.")
   end
   if not value.IsMissing(f) and f.Count > 0
-    _ = cepheus.Write([cepheus.Add(f.Id, Failure.Count, 0)], env.Db, why = "signed in")
+    _ = data.Write([data.Add(f.Id, Failure.Count, 0)], env.Db, why = "signed in")
   end
   if got == "recovery"
     note(r, "recovery", "A recovery code was used.", user = st.User, every = 0)
@@ -362,7 +362,7 @@ defn secondSetup(r, x)
   if st.Setup != true
     return app.Fail(409, "Two-factor is on already: turn it off first, with a code.")
   end
-  u = cepheus.Get(User, st.User, r.Env.Db)?
+  u = data.Get(User, st.User, r.Env.Db)?
   setupFor(st.User, u.Email, r.Env, st.User, r.Why)
 end
 
@@ -370,7 +370,7 @@ defn factorsOf(user, env)
   (** The second factors of a user, as api.Factors shows them. *)
   t = totpOf(user, env)?
   on = not value.IsMissing(t) and t.On
-  u = cepheus.Get(User, user, env.Db)?
+  u = data.Get(User, user, env.Db)?
   result.Ok({Totp: on, Recovery: if on value.Len(recoveryOf(user, env.Db)?) else 0 end, Password: dict.GetOr("Hash", "", u) != "",
     Passkeys: passkeysOf(user, env.Db)?, Identities: identitiesOf(user, env.Db)?})
 end
@@ -426,7 +426,7 @@ defn gone(user, by, why, env)
     ops = list.Concat(ops, app.Gone(Recovery, id, env.Db)?)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, by = by, why = why)?
+    data.Write(ops, env.Db, by = by, why = why)?
   end
   result.Ok(missing)
 end
@@ -446,9 +446,9 @@ defn newRecovery(r, x)
   end
   codes = newCodes(r.Env)
   for k in 1..value.Len(codes)
-    ops = list.Concat(ops, app.Facts(Recovery, cepheus.New(k), {User: r.User.Id, Hash: recoveryHash(codes[k], r.Env), Created: r.Now}))
+    ops = list.Concat(ops, app.Facts(Recovery, data.New(k), {User: r.User.Id, Hash: recoveryHash(codes[k], r.Env), Created: r.Now}))
   end
-  cepheus.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
   note(r, "recovery", "New recovery codes.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   {Codes: codes}
 end

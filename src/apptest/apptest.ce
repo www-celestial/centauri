@@ -5,11 +5,12 @@
     A test starts its own app, t = apptest.Start(main.App)?, signs up, ana = t.SignUp({Email: "ana@example.com",
     Password: "correct horse 12", Name: "Ana"})?, and calls, ana.Call(api.Me)?.Email: tests never share a database,
     and run in any order. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use src/auth
 use src/jobs
+use std/crypto
 use std/dict
 use std/encode
 use std/fiber
@@ -19,8 +20,13 @@ use std/list
 use std/math
 use std/result
 use std/sys
+use std/test
 use std/text
 use std/value
+
+(* The database of each Start that names none (its settings' DatabaseUrl): missing, a fork of Cepheus's Empty in
+   memory. tools/suite-on writes this line to run the whole suite on SQLite, PostgreSQL or MySQL, then writes it back. *)
+testDatabase = missing
 
 (** The time a test starts at: 2026-11-13 00:00 UTC, the same at every run. *)
 Epoch = 1794528000
@@ -33,13 +39,21 @@ defn Start(a, settings = {}, now = Epoch)
       Subject, Text, Html, Id, Raw}), t.Code(email) (the code of the last link mailed to an address), t.SetUp(err) (a
       second factor set up, when the settings stopped a sign-in at one: SetUp). settings are given as the environment would give them, over the profile test, proof of work
       off and generous limits, which a test of them sets back. *)
-  db = cepheus.Fork(cepheus.Empty, a.Kinds)?
-  if value.Len(a.Rules) > 0
-    cepheus.Define(a.Rules, db)?
-  end
+  url = dict.GetOr("DatabaseUrl", testDatabase, settings)
   base = {Profile: "test", Origin: "http://app.test", Pow: "off", LimitIp: 1000000, LimitUser: 1000000, LimitTenant: 1000000,
     SignInPerIp: 100000, SignUpPerIp: 100000, TenantsPerHour: 1000000}
-  s = app.Read(a.Fields, dict.Merge(base, settings), defaults = a.Defaults)
+  db = missing
+  if value.IsMissing(url)
+    db = data.Fork(data.Empty, a.Kinds)?
+  else
+    fresh = freshDb(url, a)?
+    db = fresh.Db
+    base = dict.Merge(base, {DatabaseUrl: fresh.Url, FilesUrl: fresh.Files})
+  end
+  if value.Len(a.Rules) > 0
+    data.Define(a.Rules, db)?
+  end
+  s = app.Read(a.Fields, dict.Merge(base, dict.Drop("DatabaseUrl", settings)), defaults = a.Defaults)
   if result.IsErr(s)
     return result.Err({Kind: "apptest", Message: text.Join("; ", s.Error)})
   end
@@ -59,6 +73,19 @@ defn Start(a, settings = {}, now = Epoch)
   app.Migrate(a, env)?
   t = {App: a, Db: db, Env: env, Handle: app.Handler(env)}
   made(t)
+end
+
+defn freshDb(url, a)
+  (** A database of a test's own on SQL: sqlite (a file in the test's folder), or postgres:// and mysql:// URLs, a
+      schema of its own in them; the bytes of its files in the test's folder. An Ok of {Db, Url, Files}. *)
+  tag = encode.Hex(crypto.Random(6, crypto.Open()?))
+  folder = test.Temp()
+  files = "file:$folder/files-$tag"
+  if url == "sqlite" or text.StartsWith("sqlite:", url)
+    u = "sqlite:$folder/db-$tag.db"
+    return result.Ok({Db: data.Open(u, a.Kinds, files = files)?, Url: u, Files: files})
+  end
+  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = "t$tag")?, Url: url, Files: files})
 end
 
 defn made(t)
@@ -176,11 +203,11 @@ end
 defn Answer(response)
   (** What a test reads of a response: an Ok of its JSON (missing for no body), or an Err of {Status, Message, Fields,
       Problem}, the Problem Details of the error. *)
-  data = if response.Body == "" result.Ok(missing) else json.Parse(response.Body) end
+  parsed = if response.Body == "" result.Ok(missing) else json.Parse(response.Body) end
   if response.Status < 400
-    return if result.IsOk(data) data else result.Ok(response.Body) end
+    return if result.IsOk(parsed) parsed else result.Ok(response.Body) end
   end
-  p = if result.IsOk(data) and value.IsDict(data.Value) data.Value else {} end
+  p = if result.IsOk(parsed) and value.IsDict(parsed.Value) parsed.Value else {} end
   result.Err({Status: response.Status, Message: dict.GetOr("detail", "", p), Fields: dict.GetOr("errors", {}, p), Problem: p})
 end
 
@@ -306,7 +333,7 @@ defn make(t, u, kind, fields)
   if value.IsMissing(k)
     return result.Err({Kind: "apptest", Message: "No kind $kind declared with app.Kind."})
   end
-  cepheus.Insert(k, if dict.Has("Tenant", k) dict.Put("Tenant", u.Tenant, fields) else fields end, t.Db, by = u.User, why = "apptest")
+  data.Insert(k, if dict.Has("Tenant", k) dict.Put("Tenant", u.Tenant, fields) else fields end, t.Db, by = u.User, why = "apptest")
 end
 
 (* The endpoints that the generated tests leave alone: those that end or move the session that calls them, and those
@@ -339,7 +366,7 @@ defn seed(t, u, mark, cases)
         fields[p.Key] = sampleOf(p.Value, n, ids, mark, now)
       end
       fields.Tenant = u.Tenant
-      made = cepheus.Insert(k, fields, t.Db, why = "apptest seed")
+      made = data.Insert(k, fields, t.Db, why = "apptest seed")
       if result.IsOk(made)
         ids = list.Append(made.Value, ids)
       end
@@ -364,7 +391,7 @@ end
 
 defn snapshot(t, ids)
   (** The facts of every kind of the tenant of each id, as text, to compare after. *)
-  [json.Text([cepheus.Get(k, id, t.Db) for k in ownKinds(t)]) for id in ids]
+  [json.Text([data.Get(k, id, t.Db) for k in ownKinds(t)]) for id in ids]
 end
 
 defn everyRole(t)

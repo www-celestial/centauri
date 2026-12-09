@@ -2,7 +2,7 @@
    a second's point, a minute's made of its seconds (sums, the last values, the quantiles of all its requests within
    1 %), the rings bounded whatever the uptime, and what a screen gets as they move: the rows that came, and the very
    rows that left its window. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/app
 use src/apptest
 use src/auth
@@ -61,7 +61,7 @@ defn isEachRouteCountedThenWritten()
   bug.Assert(a.Requests == 3 and a.Errors == 1 and list.Sum(dict.Values(a.Sketch)) == 3 and rs.Of["POST /b"].Requests == 1, "the minute: $rs")
   rs = routed(t.Env, rs, 60061, false, now, now, {Ms: [], Routes: []})
   sys.Sleep(0.05)
-  rows = cepheus.Find(3, (h, k, d) -> {Where: [[h, app.RouteHour.Key, k], [h, app.RouteHour.Detail, d]], Give: {Key: k, Detail: d}, Sort: [k]}, t.Db)!
+  rows = data.Find(3, (h, k, d) -> {Where: [[h, app.RouteHour.Key, k], [h, app.RouteHour.Detail, d]], Give: {Key: k, Detail: d}, Sort: [k]}, t.Db)!
   bug.Assert(value.Len(rs.Of) == 0 and rs.At == 60060, "the next minute begun: $rs")
   bug.Assert(value.Len(rows) == 2 and text.StartsWith("GET /a|16|", rows[1].Key), "a thing a route: $rows")
   d = json.Parse(rows[1].Detail)!

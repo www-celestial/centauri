@@ -9,7 +9,7 @@
     auth's. The pages are built by the app, from its own entry, so that it adds its pages, columns and actions
     (package src/admin/pages): cesia build --target wasm admin/page.ce writes admin/page.wasm and its loader beside
     it, which Module(folder = "admin") serves. The book's chapter The admin shows both. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use src/api
 use src/app
 use std/check
@@ -167,7 +167,7 @@ defn jobCounts(env)
     return out
   end
   for state in ["ready", "running", "dead"]
-    got = cepheus.Find(1, j -> {Where: [[j, job.State, state]], Give: {N: cepheus.Count()}}, env.Db)
+    got = data.Find(1, j -> {Where: [[j, job.State, state]], Give: {N: data.Count()}}, env.Db)
     if result.IsOk(got) and value.Len(got.Value) > 0
       out[{ready: "Ready", running: "Running", dead: "Dead"}[state]] = got.Value[1].N
     end
@@ -548,7 +548,7 @@ end
 defn tail(s, args)
   (** The show admin.events: a watch of the events of the last hour. *)
   since = s.Now - 3600
-  w = cepheus.Watch(6, (e, at, k, ip, route, d) -> {Where: [[e, app.Event.At, at], cepheus.Above(at, since), [e, app.Event.Kind, k], [e, app.Event.Ip, ip],
+  w = data.Watch(6, (e, at, k, ip, route, d) -> {Where: [[e, app.Event.At, at], data.Above(at, since), [e, app.Event.Kind, k], [e, app.Event.Ip, ip],
     [e, app.Event.Route, route], [e, app.Event.Detail, d]], Give: {Id: e, At: at, Kind: k, Ip: ip, Route: route, Detail: d}}, s.Db, until = s.Ended)?
   result.Ok(w.Changes)
 end

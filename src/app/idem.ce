@@ -7,7 +7,7 @@
    holds a key too: its hash is its length and type, the body comes in pieces, and a cut lets the key go, its parts
    kept for the rest (files.ce). A key a stopped server left running is refused (409) until IdempotencyTime, or let go
    after IdempotencyLease seconds when the setting gives some. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use src/app/data
 use std/crypto
 use std/dict
 use std/encode
@@ -44,12 +44,12 @@ defn claimed(b, req, env, rid)
   end
   key = encode.Hex(crypto.Blake2b("centauri once\n$(keyScope(req, env))\n$(e.Name)\n$given", env.Keys))
   hash = encode.Hex(crypto.Blake2b(if b.Upload uploadHash(req) else "$(req.Method)\n$(req.Path)\n$(req.Query)\n$(req.Body)" end, env.Keys))
-  rows = cepheus.Find(1, o -> {Where: [[o, Once.Key, key]], Give: {Id: o}}, env.Db)
+  rows = data.Find(1, o -> {Where: [[o, Once.Key, key]], Give: {Id: o}}, env.Db)
   if result.IsErr(rows)
     return {Out: Answer(Problem(rows.Error, rid))}
   end
   if value.Len(rows.Value) > 0
-    o = cepheus.Get(Once, rows.Value[1].Id, env.Db)
+    o = data.Get(Once, rows.Value[1].Id, env.Db)
     if result.IsErr(o) or value.IsMissing(o.Value)
       return {Out: refusal(409, "A request with this Idempotency-Key is being answered: send it again in a moment.", rid, env)}
     end
@@ -60,7 +60,7 @@ defn claimed(b, req, env, rid)
     lease = env.Settings.IdempotencyLease
     if kept.State != "done" and lease > 0 and env.Now() - kept.At > lease
       held = rows.Value[1].Id
-      took = cepheus.Write([cepheus.Expect(held, Once.At, kept.At), cepheus.Add(held, Once.At, env.Now())], env.Db, why = "idempotency key taken over")
+      took = data.Write([data.Expect(held, Once.At, kept.At), data.Add(held, Once.At, env.Now())], env.Db, why = "idempotency key taken over")
       if result.IsOk(took)
         return {Id: held}
       end
@@ -72,7 +72,7 @@ defn claimed(b, req, env, rid)
       {Name: "idempotent-replayed", Value: "true"}], Route: e.Name, Done: true}
     return {Out: out}
   end
-  made = cepheus.Write(Facts(Once, cepheus.New(1), {Key: key, Hash: hash, State: "running", At: env.Now()}), env.Db, why = "idempotency key")
+  made = data.Write(Facts(Once, data.New(1), {Key: key, Hash: hash, State: "running", At: env.Now()}), env.Db, why = "idempotency key")
   if result.IsErr(made)
     return {Out: refusal(409, "A request with this Idempotency-Key is being answered: send it again in a moment.", rid, env)}
   end
@@ -106,31 +106,31 @@ defn settled(claim, out, env)
   if cut or out.Status >= 500 or out.Status in [401, 403, 409, 429] or dict.Has("Stream", out) or not value.IsText(out.Body) or text.ByteLength(out.Body) > 1048576
     ops = Gone(Once, id, env.Db)
     if result.IsOk(ops) and value.Len(ops.Value) > 0
-      _ = cepheus.Write(ops.Value, env.Db, why = "idempotency key let go")
+      _ = data.Write(ops.Value, env.Db, why = "idempotency key let go")
     end
     return missing
   end
   kind = http.HeaderValue("content-type", dict.GetOr("Headers", [], out))
-  _ = cepheus.Write([cepheus.Add(id, Once.State, "done"), cepheus.Add(id, Once.Status, out.Status), cepheus.Add(id, Once.Body, out.Body),
-    cepheus.Add(id, Once.Type, if value.IsText(kind) kind else "application/json" end)], env.Db, why = "idempotency key kept")
+  _ = data.Write([data.Add(id, Once.State, "done"), data.Add(id, Once.Status, out.Status), data.Add(id, Once.Body, out.Body),
+    data.Add(id, Once.Type, if value.IsText(kind) kind else "application/json" end)], env.Db, why = "idempotency key kept")
 end
 
 defn ForgetKeys(env)
   (** The keys older than IdempotencyTime forgotten, 500 a round, and the uploads cut short that no client went on
       with in that time, 100 a round, their parts deleted: an Ok of how many keys. *)
   old = env.Now() - env.Settings.IdempotencyTime
-  rows = cepheus.Find(2, (o, a) -> {Where: [[o, Once.At, a], cepheus.Below(a, old)], Give: {Id: o}, Limit: 500}, env.Db)?
+  rows = data.Find(2, (o, a) -> {Where: [[o, Once.At, a], data.Below(a, old)], Give: {Id: o}, Limit: 500}, env.Db)?
   ops = []
   for row in rows
     ops = list.Concat(ops, Gone(Once, row.Id, env.Db)?)
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, why = "idempotency keys forgotten")?
+    data.Write(ops, env.Db, why = "idempotency keys forgotten")?
   end
-  ups = cepheus.Find(2, (u, a) -> {Where: [[u, Uploading.At, a], cepheus.Below(a, old)], Give: {Id: u}, Limit: 100}, env.Db)?
+  ups = data.Find(2, (u, a) -> {Where: [[u, Uploading.At, a], data.Below(a, old)], Give: {Id: u}, Limit: 100}, env.Db)?
   r = {Env: env, Db: env.Db, Why: "uploads cut short forgotten"}
   for row in ups
-    u = cepheus.Get(Uploading, row.Id, env.Db)?
+    u = data.Get(Uploading, row.Id, env.Db)?
     if value.IsSome(u)
       dropParts([text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", u)) if x != ""], r)
       forgetUpload({Id: row.Id}, r)

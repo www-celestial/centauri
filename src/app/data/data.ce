@@ -5,16 +5,17 @@
     every module of Centauri run on each backend unchanged; on Cepheus each call is Cepheus's own (the package
     cepheus/cesia/cepheus), on SQL it is SQL that this package writes. The database comes last: db then data.Get(Client, id).
 
-      Client = data.Kind("client", {Name: data.Text(), City: data.Text()})
-      db = data.Open("sqlite:shop.db", [Client])!
-      ada = data.Insert(Client, {Name: "Ada", City: "Lyon"}, db)!
-      data.Find(2, (c, n) -> {Where: [[c, Client.City, "Lyon"], [c, Client.Name, n]], Give: {Name: n}}, db) --> result.Ok([{Name: "Ada"}])
+      Client = Kind("client", {Name: Text(), City: Text()})
+      Order = Kind("order", {Client: Link(to = "client"), Total: Money(2)})
+      db = Open("sqlite::memory:", [Client, Order])!
+      ada = Insert(Client, {Name: "Ada", City: "Lyon"}, db)!
+      Find(2, (c, n) -> {Where: [[c, Client.City, "Lyon"], [c, Client.Name, n]], Give: {Name: n}}, db) --> result.Ok([{Name: "Ada"}])
 
     What only Cepheus gives has its SQL counterpart, or is said unavailable, an Err of Code "unavailable": its history
     is an audit table a kind (kind__history, as django-simple-history keeps it: History reads it); its vault, the
     files, goes to a folder or to S3 (Files, Put, Read: the setting FilesUrl); full-text search (Text(search = "fr"),
-    Match) is PostgreSQL's tsvector, MySQL's FULLTEXT or SQLite's FTS5; rules (Define), the classes of OWL (Same) and
-    SPARQL are Cepheus's alone. SQL's own, a transaction of many statements (Transaction) and SQL itself (Sql), are
+    Match) is PostgreSQL's tsvector, MySQL's FULLTEXT or SQLite's FTS5; rules (Rule, Define) are asked again after
+    each group; the classes of OWL (Same) and SPARQL are Cepheus's alone. SQL's own, a transaction of many statements (Transaction) and SQL itself (Sql), are
     unavailable on Cepheus, whose transaction is a group of Write, made safe by Expect.
 
     The SQL side follows Django's backends (django/db/backends/{postgresql,mysql,sqlite3}, BSD) for the types and the
@@ -274,13 +275,18 @@ defn Close(x)
   cepheus.Close(x)
 end
 
+(** A rule of n variables, as Cepheus's: rule(x, y...) gives {Where, Then}, Then a pattern [thing, property, value] the
+    rule derives for each answer of Where, or Never, a constraint: a group that gives Where an answer is refused. *)
+Rule(name, n, rule) = cepheus.Rule(name, n, rule) then dict.Put("SqlBody", askSql(n, rule))
+
+(** The Then of a constraint. *)
+Never = cepheus.Never
+
 defn Define(rules, db)
-  (** Defines rules (Cepheus's Rule): an Ok of missing. Rules are Cepheus's alone: on SQL any rule is an Err of Code
-      "unavailable". *)
-  if not isSql(db)
-    return cepheus.Define(rules, db)
-  end
-  if value.Len(rules) == 0 result.Ok(missing) else unavailable("rules (Define) are Cepheus's alone: on $(db.Dialect), derive the facts in the app") end
+  (** Defines rules (Rule): an Ok of missing. On SQL, every rule is asked again over the whole database after each
+      group, in its transaction, the facts it derives added or retracted and a Never that answers refusing the group
+      (Code "invalid"): right, and slower than Cepheus, which derives incrementally, as the database grows. *)
+  if isSql(db) sqlDefine(rules, db) else cepheus.Define(rules, db) end
 end
 
 defn Same(thing, db)

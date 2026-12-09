@@ -1,7 +1,7 @@
 (* The first month of the invoices: the scan of an invoice kept in the vault and read by ranges, the unpaid invoices
    live on every page, the partner told when an invoice is paid and his answers received, the report of each night
    sent by mail, and the clients that get a country. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/auth
 use deps/www-celestial/centauri/src/hooks
@@ -18,7 +18,7 @@ defn scan(r, file)
       and the invoice linked to it. *)
   inv = app.Own(Invoice, r.Params.id, r)?
   f = app.Store(Scans, file, r)?
-  cepheus.Write([cepheus.Expect(inv.Id, Invoice.Scan, dict.Get("Scan", inv)), cepheus.Add(inv.Id, Invoice.Scan, f)], r.Db, by = r.User.Id, why = r.Why)?
+  data.Write([data.Expect(inv.Id, Invoice.Scan, dict.Get("Scan", inv)), data.Add(inv.Id, Invoice.Scan, f)], r.Db, by = r.User.Id, why = r.Why)?
   {File: f, Size: file.Size}
 end
 
@@ -32,8 +32,8 @@ defn scanFile(r)
 end
 
 (** The invoices not paid of the office of the screen, as their rows of the list: a live question. *)
-unpaid(s, args) = cepheus.Watch(7, (i, no, b, d, u, st, t) -> {Where: [[i, Invoice.Tenant, s.User.Tenant], [i, Invoice.Number, no],
-  [i, Invoice.BillTo, b], [i, Invoice.Date, d], [i, Invoice.Due, u], [i, Invoice.Status, st], cepheus.Not([i, Invoice.Status, "paid"]), [i, Invoice.Total, t]],
+unpaid(s, args) = data.Watch(7, (i, no, b, d, u, st, t) -> {Where: [[i, Invoice.Tenant, s.User.Tenant], [i, Invoice.Number, no],
+  [i, Invoice.BillTo, b], [i, Invoice.Date, d], [i, Invoice.Due, u], [i, Invoice.Status, st], data.Not([i, Invoice.Status, "paid"]), [i, Invoice.Total, t]],
   Give: {Id: i, Number: no, BillTo: b, Date: d, Due: u, Status: st, Total: t}}, s.Db, until = s.Ended)
 
 addPartner(r, x) = hooks.Add(x.Url, ["invoice.paid"], r)   (* POST /partners: an endpoint told of each payment. *)
@@ -49,7 +49,7 @@ defn partnerAnswer(r)
   if value.IsMissing(inv)
     return app.Fail(422, "This answer names no invoice.")
   end
-  done = cepheus.Write(list.Concat([cepheus.Expect(inv, Invoice.Acknowledged), cepheus.Add(inv, Invoice.Acknowledged, r.Now)], m.Seen), r.Db, why = r.Why)
+  done = data.Write(list.Concat([data.Expect(inv, Invoice.Acknowledged), data.Add(inv, Invoice.Acknowledged, r.Now)], m.Seen), r.Db, why = r.Why)
   if result.IsErr(done) and done.Error.Code in ["unique", "conflict"]
     return {Done: true}
   end
@@ -59,7 +59,7 @@ end
 
 defn owners(tenant, db)
   (** The addresses of the owners of an office. *)
-  rows = cepheus.Find(3, (m, u, e) -> {Where: [[m, auth.Member.Tenant, tenant], [m, auth.Member.Roles, "owner"], [m, auth.Member.User, u],
+  rows = data.Find(3, (m, u, e) -> {Where: [[m, auth.Member.Tenant, tenant], [m, auth.Member.Roles, "owner"], [m, auth.Member.User, u],
     [u, auth.User.Email, e]], Give: {Email: e}}, db)?
   result.Ok(list.Unique([x.Email for x in rows]))
 end
@@ -67,8 +67,8 @@ end
 defn report(job, env)
   (** The report of each night: to the owners of each office with invoices not paid, their count and their sum, one
       mail an office, each by a job of its own (so that one office's mail that fails is tried again alone). *)
-  offices = cepheus.Find(3, (i, o, t) -> {Where: [[i, Invoice.Tenant, o], [i, Invoice.Total, t], cepheus.Not([i, Invoice.Status, "paid"])],
-    Give: {Office: o, Total: cepheus.Sum(t), Count: cepheus.Count()}}, env.Db)?
+  offices = data.Find(3, (i, o, t) -> {Where: [[i, Invoice.Tenant, o], [i, Invoice.Total, t], data.Not([i, Invoice.Status, "paid"])],
+    Give: {Office: o, Total: data.Sum(t), Count: data.Count()}}, env.Db)?
   ops = []
   k = 0
   for o in offices
@@ -80,7 +80,7 @@ defn report(job, env)
     end
   end
   if value.Len(ops) > 0
-    cepheus.Write(ops, env.Db, why = env.Why)?
+    data.Write(ops, env.Db, why = env.Why)?
   end
   result.Ok(missing)
 end
