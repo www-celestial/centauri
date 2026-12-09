@@ -106,6 +106,8 @@ has none: `app.Rename`, `app.Retype` and `app.Drop` stopped the start, and now m
   client/Town (a change of the schema): ...`, `... was dropped`, `... is an int since a change of the schema (it was a
   text)`); one that still runs gets the same words when it calls a column that is gone. A field whose type changed
   without its `Retype` names the change to give (`app.Retyped`).
+- On SQL, `Get` and `History` name the columns they read: a column that a newer version adds (a field, a change of
+  type under way) leaves the statements of an older process as they were, where PostgreSQL refused its cached plan.
 
 ## 0.5.0 (2026-12-03)
 

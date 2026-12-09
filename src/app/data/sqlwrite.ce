@@ -372,7 +372,10 @@ defn rowOf(kind, thing, db)
   (** A thing's fields of a kind as Get gives them, or missing. *)
   k = db.Kinds[kind]
   d = db.Dialect
-  r = one("select * from $(tbl(kind, db)) where $(q("id", d)) = ?", [thing], db)?
+  (* its columns named, never *: a column that a newer version adds (a field, a change of type under way) leaves this
+     program's statements as they were, where PostgreSQL refuses a cached plan whose result changed *)
+  cols = list.Concat([q("id", d)], [q(f.Column, d) for f in k.Fields if not f.Many])
+  r = one("select $(text.Join(", ", cols)) from $(tbl(kind, db)) where $(q("id", d)) = ?", [thing], db)?
   if value.IsMissing(r)
     return result.Ok(missing)
   end
@@ -581,7 +584,8 @@ defn sqlHistory(kind, id, db, limit)
     return fault("unavailable", "$(k.Name) keeps no audit table (audit = false)")
   end
   d = db.Dialect
-  got = rows("select * from $(tbl("$(k.Name)__history", db)) where $(q("id", d)) = ? order by $(q("history_id", d)) desc limit $(toInt(limit))", [id], db)?
+  cols = list.Concat([q(f.Column, d) for f in k.Fields], [q(c, d) for c in ["history_group", "history_at", "history_by", "history_why", "history_type"]])
+  got = rows("select $(text.Join(", ", cols)) from $(tbl("$(k.Name)__history", db)) where $(q("id", d)) = ? order by $(q("history_id", d)) desc limit $(toInt(limit))", [id], db)?
   out = []
   for r in got
     fields = dict.Dict()
