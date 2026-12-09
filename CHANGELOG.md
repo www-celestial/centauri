@@ -57,6 +57,8 @@ same app in each front. Nothing breaks: `pages = "dist"` is `app.Spa("dist")`, a
   `APP_SITE_DESCRIPTION`, `APP_SITE_IMAGE`, `APP_SITE_TWITTER`); `noindex` for a page that isn't public. Lighthouse:
   100 in SEO and accessibility on the example's page.
 - The files of a front, and the admin's, take more media types (images, fonts, `xml`, `map`, `mjs`, `webmanifest`...).
+- `examples/fronts` ships htmx 2.0.11 (Zero-Clause BSD, its notice in `THIRD-PARTY-NOTICES.md`) in `public/`, loaded
+  by its `_head.html` with the indicators' inline style turned off, which the Content-Security-Policy refuses.
 - Needs Cesia's `check.Read` that reads a list of texts (a form's name sent twice), and Ceres's routes at real paths
   (`data-base`).
 

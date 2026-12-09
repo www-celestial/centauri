@@ -40,6 +40,8 @@ defn isTemplatesAPageAndJson()
   gone = t.Raw("GET", "/notes/$(id + 1000)", headers = browser)
   bug.Assert(one.Status == 200 and text.Contains("<h1>Note $id</h1>", one.Body) and gone.Status == 404 and text.Contains("<title>404", gone.Body), "a note's page, and error.html: $(one.Status) $(gone.Status)")
   map = t.Raw("GET", "/sitemap.xml").Body
+  htmx = t.Raw("GET", "/htmx.min.js")
+  bug.Assert(htmx.Status == 200 and text.StartsWith("var htmx=", htmx.Body) and text.Contains("<script src=\"/htmx.min.js\" defer>", page.Body), "htmx shipped in public/, loaded by the head: $(htmx.Status)")
   text.Contains("<loc>http://app.test/notes</loc>", map) and t.Raw("GET", "/site.css").Status == 200
 end
 

@@ -105,9 +105,11 @@ app.Render(t, {Rows: [{Url: "/notes/1", Text: "milk & eggs"}, {Url: "javascript:
 
 A request of htmx (`HX-Request: true`) whose `HX-Target` names an element of the page written with its id in full
 (`id="rows"`) gets that element's content alone, rendered for the query it sent; a boosted link (`HX-Boosted`) or a
-restore of the history gets the whole page. Put `htmx.min.js` in `public/` and a `<script src="/htmx.min.js" defer>`
-in the head (htmx is the app's choice: Centauri doesn't ship it); without it, the same page works with plain links and
-forms.
+restore of the history gets the whole page. The example ships htmx 2.0.11 (Zero-Clause BSD) in
+`public/htmx.min.js`, which `app.Templates`' files serve at `/htmx.min.js`, and its `_head.html` loads it with
+`<script src="/htmx.min.js" defer>` beside `<meta name="htmx-config" content='{"includeIndicatorStyles": false}'>`
+(the app's Content-Security-Policy allows no inline style, which htmx's indicators would add). An app copies both, or
+the htmx it prefers; without it, the same page works with plain links and forms.
 
 ```text
 $ curl -H 'hx-request: true' -H 'hx-target: rows' 'http://localhost:8080/notes?Starts=milk'
