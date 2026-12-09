@@ -13,11 +13,80 @@ use std/sql
 use std/text
 use std/value
 
-defn pgConfig(lang)
-  (** PostgreSQL's text search configuration of a language. *)
+defn pgBase(lang)
+  (** PostgreSQL's own text search configuration of a language. *)
   configs = {fr: "french", en: "english", de: "german", es: "spanish", it: "italian", pt: "portuguese", nl: "dutch", sv: "swedish",
     da: "danish", fi: "finnish", no: "norwegian", ru: "russian", hu: "hungarian", ro: "romanian", tr: "turkish"}
   dict.GetOr(lang, "simple", configs)
+end
+
+defn pgConfig(lang, db)
+  (** The text search configuration of a language that a search uses on PostgreSQL: Centauri's copy of the language's
+      own, its accents folded (pgFolding), in the database's schema when it has one. *)
+  name = "centauri_$(pgBase(lang))"
+  if value.IsMissing(db.Ns) name else "$(q(db.Ns, "postgres")).$name" end
+end
+
+defn pgFoldings(db)
+  (** PostgreSQL, at each start: the configuration of each language of a searchable field (pgFolding). *)
+  langs = []
+  for k in dict.Values(db.Kinds)
+    for f in k.Fields
+      if value.IsText(f.Search) and not (f.Search in langs)
+        langs = list.Append(f.Search, langs)
+      end
+    end
+  end
+  for lang in langs
+    pgFolding(lang, db)?
+  end
+  result.Ok(missing)
+end
+
+defn pgFolding(lang, db)
+  (** PostgreSQL: the text search configuration of a language whose words lose their accents before its stemmer, as
+      Cepheus's analyzer and SQLite's remove_diacritics fold them (elodie finds Élodie): a copy of the language's own
+      whose words go through the dictionary of the extension unaccent first, as PostgreSQL's documentation of unaccent
+      makes it, in the database's schema; the extension made in public when missing (a trusted extension: the
+      database's owner may), in a savepoint, so that a refusal says what to do. Made already, nothing changes. *)
+  base = pgBase(lang)
+  name = "centauri_$base"
+  ext = "select n.nspname as s from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'unaccent'"
+  there = sql.One(ext, [], db.Sql)?
+  if value.IsMissing(there)
+    made = sql.Transaction(t -> sql.Script("create extension if not exists unaccent schema public", t), db.Sql)
+    there = sql.One(ext, [], db.Sql)?
+    if value.IsMissing(there)
+      e = if result.IsErr(made) made.Error else "" end
+      why = if value.IsDict(e) value.Text(dict.GetOr("Message", "", e)) else value.Text(e) end
+      return fault("unavailable", "PostgreSQL's extension unaccent, which folds the accents of a searchable field, could not be made ($why): run CREATE EXTENSION unaccent in this database once, as its owner or a superuser")
+    end
+  end
+  schema = if value.IsMissing(db.Ns) "current_schema()" else "?" end
+  params = if value.IsMissing(db.Ns) [name] else [name, db.Ns] end
+  have = sql.One("select c.cfgname as n from pg_ts_config c join pg_namespace s on s.oid = c.cfgnamespace where c.cfgname = ? and s.nspname = $schema", params, db.Sql)?
+  if not value.IsMissing(have)
+    return result.Ok(missing)
+  end
+  stem = if base == "simple" "simple" else "$(base)_stem" end
+  cfg = pgConfig(lang, db)
+  sql.Script("create text search configuration $cfg (copy = pg_catalog.$base)", db.Sql)?
+  sql.Script("alter text search configuration $cfg alter mapping for hword, hword_part, word with $(q(there.S, "postgres")).unaccent, $stem", db.Sql)?
+  result.Ok(missing)
+end
+
+defn pgRefold(k, f, db)
+  (** PostgreSQL: the index of a searchable field made before its configuration folded the accents (on the language's
+      own), or gone, made again on the one its queries name, once. *)
+  name = shortName("$(k.Name)__$(f.Column)__search")
+  schema = if value.IsMissing(db.Ns) "current_schema()" else "?" end
+  params = if value.IsMissing(db.Ns) [name] else [name, db.Ns] end
+  r = sql.One("select indexdef as d from pg_indexes where indexname = ? and schemaname = $schema", params, db.Sql)?
+  if not value.IsMissing(r) and text.Contains("centauri_", r.D)
+    return result.Ok(missing)
+  end
+  dropIndex("$(k.Name)__$(f.Column)__search", k.Name, db)?
+  searchIndex(k, f, db)
 end
 
 defn searchIndex(k, f, db)
@@ -25,7 +94,7 @@ defn searchIndex(k, f, db)
   d = db.Dialect
   col = q(f.Column, d)
   if d == "postgres"
-    return sql.Script("create index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) using gin (to_tsvector('$(pgConfig(f.Search))', coalesce($col, '')))", db.Sql)
+    return sql.Script("create index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) using gin (to_tsvector('$(pgConfig(f.Search, db))', coalesce($col, '')))", db.Sql)
   end
   if d == "mysql"
     (* FULLTEXT compares as its column does, and the columns of this package compare their bytes: the index is on a
@@ -165,9 +234,9 @@ defn termSql(t, fs, a, db)
     col = "$a.$(q(i.Column, d))"
     phrase = text.Join(" ", t.Words)
     p = if d == "postgres"
-      (if t.Prefix piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ to_tsquery('$(pgConfig(i.Search))', ?)", ["$(t.Words[value.Len(t.Words)]):*"])
-       else if value.Len(t.Words) > 1 piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ phraseto_tsquery('$(pgConfig(i.Search))', ?)", [phrase])
-       else piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ plainto_tsquery('$(pgConfig(i.Search))', ?)", [phrase]) end)
+      (if t.Prefix piece("to_tsvector('$(pgConfig(i.Search, db))', coalesce($col, '')) @@ to_tsquery('$(pgConfig(i.Search, db))', ?)", ["$(t.Words[value.Len(t.Words)]):*"])
+       else if value.Len(t.Words) > 1 piece("to_tsvector('$(pgConfig(i.Search, db))', coalesce($col, '')) @@ phraseto_tsquery('$(pgConfig(i.Search, db))', ?)", [phrase])
+       else piece("to_tsvector('$(pgConfig(i.Search, db))', coalesce($col, '')) @@ plainto_tsquery('$(pgConfig(i.Search, db))', ?)", [phrase]) end)
     else if d == "mysql"
       piece("match($a.$(q("$(i.Column)__ft", d))) against (? in boolean mode)", [if t.Prefix "$(t.Words[1])*" else "\"$phrase\"" end])
     else
@@ -190,7 +259,7 @@ defn scoreSql(ts, fs, a, db)
     return "0.0"
   end
   if d == "postgres"
-    return text.Join(" + ", ["$(f.Weight) * ts_rank_cd(to_tsvector('$(pgConfig(f.Info.Search))', coalesce($a.$(q(f.Info.Column, d)), '')), to_tsquery('$(pgConfig(f.Info.Search))', '$(text.Join(" | ", words))'))" for f in fs])
+    return text.Join(" + ", ["$(f.Weight) * ts_rank_cd(to_tsvector('$(pgConfig(f.Info.Search, db))', coalesce($a.$(q(f.Info.Column, d)), '')), to_tsquery('$(pgConfig(f.Info.Search, db))', '$(text.Join(" | ", words))'))" for f in fs])
   end
   if d == "mysql"
     return text.Join(" + ", ["$(f.Weight) * match($a.$(q("$(f.Info.Column)__ft", d))) against ('$(text.Join(" ", words))' in natural language mode)" for f in fs])

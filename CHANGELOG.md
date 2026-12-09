@@ -26,6 +26,9 @@ Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps
 - `data.Highlight` marks a text by Cepheus's analyzer of its language; `data.Snippet` cuts between words, never inside
   a character.
 - A hit's title that is a number (an invoice's `Number`) is shown as its digits.
+- On PostgreSQL a searchable field folds its accents too (*elodie* finds *Élodie*), as on the other backends: its
+  language's configuration goes through the extension `unaccent`, which Centauri makes when it is missing (the
+  database's owner may), and an index made before is made again once.
 - `examples/invoices` finds a client by his name and an invoice by the name it is billed to (`search = "en"`, no
   migration: the database indexes what a field holds when it becomes searchable), the clients for an admin of the
   office only; its admin page Unpaid has a search box of the invoices of every office.

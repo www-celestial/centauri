@@ -15,8 +15,10 @@ Ce qu'elle utilise : un champ de texte qui dit sa langue, `data.Text(search = "f
 Un champ de texte est cherché quand il dit sa langue : `data.Text(search = "fr")`, ou `"en"`, `"de"`... Ses mots sont
 découpés, leurs accents et leur casse effacés (*elodie* trouve *Élodie*), ramenés à leur racine par l'analyseur de
 cette langue (*factures* trouve *facture*), et gardés dans l'index de chaque base : celui de Cepheus (BM25F, avec son
-plugin `cepheus_search`), le `tsvector` de PostgreSQL avec un index GIN, le `FULLTEXT` de MySQL, le FTS5 de SQLite. Les
-factures trouvent un client par son nom, et une facture par le nom à qui elle est facturée :
+plugin `cepheus_search`), le `tsvector` de PostgreSQL avec un index GIN, le `FULLTEXT` de MySQL, le FTS5 de SQLite. Sur
+PostgreSQL les accents passent par l'extension `unaccent`, que Centauri crée dans la base quand elle manque (le
+propriétaire de la base le peut ; sinon lancez une fois `CREATE EXTENSION unaccent` dans celle-ci). Les factures
+trouvent un client par son nom, et une facture par le nom à qui elle est facturée :
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of

@@ -315,6 +315,9 @@ defn syncBody(db)
   for r in rows
     known = dict.Put(r.Name, json.Parse(r.Fields)?, known)
   end
+  if d == "postgres"
+    pgFoldings(db)?   (* before the changes of the schema, which may index a field *)
+  end
   changed = changesIn(db, known)?
   pending = [p.Field for p in changed.Pending]
   for k in dict.Values(db.Kinds)
@@ -376,6 +379,8 @@ defn syncKind(k, was, db, pending = [])
         end
         if old.Unique != f.Unique or dict.Get("Search", old) != f.Search or dict.Get("Within", old) != f.Within
           addField(k, f, db, true, was = old)?
+        else if d == "postgres" and value.IsText(f.Search)
+          pgRefold(k, f, db)?
         end
       end
     end

@@ -16,8 +16,10 @@ What it uses: a field of text that says its language, `data.Text(search = "en")`
 A field of text is searched when it says its language: `data.Text(search = "en")`, or `"fr"`, `"de"`... Its words are
 cut, their accents and case folded (*elodie* finds *Élodie*), brought to their stem by the analyzer of that language
 (*invoices* finds *invoice*), and kept in the index of each database: Cepheus's own (BM25F, with its plugin
-`cepheus_search`), PostgreSQL's `tsvector` with a GIN index, MySQL's `FULLTEXT`, SQLite's FTS5. The invoices find a
-client by his name, and an invoice by the name it is billed to:
+`cepheus_search`), PostgreSQL's `tsvector` with a GIN index, MySQL's `FULLTEXT`, SQLite's FTS5. On PostgreSQL the
+accents go through the extension `unaccent`, which Centauri makes in the database when it is missing (the database's
+owner may; else run `CREATE EXTENSION unaccent` there once). The invoices find a client by his name, and an invoice by
+the name it is billed to:
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of
