@@ -1,0 +1,151 @@
+(* Rights per kind on a database, as Cepheus's token per kind (G16, docs/book/server.md of Cepheus): a database that
+   reads only some kinds and adds to some, for the requests of a role that must never see the others (an outside
+   accountant who reads the invoices, never the salaries). On Cepheus the server checks them, when the role has a token
+   of its own (APP_ROLE_TOKENS); this check, the same on every backend, comes first: on SQL, which has no token per
+   kind, it is the check (its counterpart there is a user of the database per role, with GRANTs on the role's tables,
+   which a PostgreSQL or a MySQL has, and SQLite not).
+
+   The rules are G16's: Get gives the facts of the kinds read only (missing for another); a Find or a Watch with a
+   pattern on a kind not read, inside Not, Or, And, Optional or Match too, is refused with "denied"; a Write adds,
+   retracts and expects facts of the kinds added to only, an Incr needs its counter's kind and its into's, and a link
+   that names a kind (Link(to = ...)) needs to read it; a Delete needs to add to its kind and to each kind that a link's
+   cascade or clear reaches, and to read each that a link's refuse (the default) names. Rules, transactions of SQL and
+   the SQL under the database are refused: they read every kind. *)
+use std/dict
+use std/list
+use std/result
+use std/text
+use std/value
+
+defn Rights(kinds, read = [], add = [])
+  (** Rights per kind among the kinds of a database: read and add, kinds or their names. What Restrict takes, made once:
+      {Read, Add, Props, Kinds}.
+
+        Rights([Kind("salary", {Amount: Int()})], read = ["salary"]).Read --> {salary: true} *)
+  names = x -> if value.IsText(x) x else x.name end
+  props = {}
+  for k in kinds
+    for f in dict.Keys(k.fields)
+      props = dict.Put(value.Text(k[f]), {Kind: k.name, Field: f, Info: k.fields[f]}, props)
+    end
+  end
+  {Read: dict.Dict([{Key: names(x), Value: true} for x in list.Concat(read, add)]), Add: dict.Dict([{Key: names(x), Value: true} for x in add]),
+    Props: props, Kinds: kinds}
+end
+
+(** A database that does only what rights (Rights) allow, on every backend: what every call of this package takes as
+    a database. owns: Close closes the database under it too (a fork made for it). *)
+Restrict(db, rights, owns = false) = {Restricted: true, Inner: db, Rights: rights, Owns: owns}
+
+isRestricted(db) = value.IsDict(db) and dict.Has("Restricted", db)   (* A database of Restrict. *)
+
+(* The refusal of G16. *)
+denied(what) = result.Err({Kind: "cepheus", Code: "denied", Message: "denied: $what"})
+
+(* Is a value a property of a kind, Cepheus's own value (<cepheus.property N>). *)
+isProp(x) = not (value.IsDict(x) or value.IsArray(x) or value.IsText(x) or value.IsNumber(x) or value.IsBool(x) or value.IsMissing(x) or value.IsFunction(x)) and text.StartsWith("<cepheus.property", value.Text(x))
+
+defn readsAll(x, rights)
+  (** Are the kinds of every property in a question (its patterns, Not, Or, And, Optional and Match included) read: an
+      Ok, or a denied naming the first that isn't. *)
+  if value.IsArray(x)
+    for y in x
+      readsAll(y, rights)?
+    end
+    return result.Ok(true)
+  end
+  if value.IsDict(x)
+    for y in dict.Values(x)
+      readsAll(y, rights)?
+    end
+    return result.Ok(true)
+  end
+  if isProp(x)
+    p = dict.Get(value.Text(x), rights.Props)
+    if value.IsMissing(p) or not dict.Has(p.Kind, rights.Read)
+      return denied("a question of a kind this role does not read$(if value.IsMissing(p) "" else " ($(p.Kind))" end)")
+    end
+  end
+  result.Ok(true)
+end
+
+defn reads(name, rights)
+  (** May a kind be read: an Ok, or a denied. *)
+  if dict.Has(name, rights.Read) result.Ok(true) else denied("$name is a kind this role does not read") end
+end
+
+defn adds(name, rights)
+  (** May a kind be added to: an Ok, or a denied. *)
+  if dict.Has(name, rights.Add) result.Ok(true) else denied("$name is a kind this role does not add to") end
+end
+
+defn linkReads(info, rights)
+  (** A link that names a kind reads it. *)
+  to = if value.IsDict(info) and dict.Get("Type", info) == "link" dict.Get("To", info) else missing end
+  if value.IsText(to) reads(to, rights) else result.Ok(true) end
+end
+
+defn reach(name, rights, seen)
+  (** What a Delete of a thing of a kind may reach, through the links that name it: add to each kind that a cascade or
+      a clear reaches, read each that a refuse names. *)
+  for k in rights.Kinds
+    for f in dict.Keys(k.fields)
+      info = k.fields[f]
+      if dict.Get("Type", info) == "link" and dict.Get("To", info) == name
+        how = dict.Get("OnDelete", info)
+        if how == "cascade" or how == "clear"
+          adds(k.name, rights)?
+          if how == "cascade" and not (k.name in seen)
+            reach(k.name, rights, list.Append(k.name, seen))?
+          end
+        else
+          reads(k.name, rights)?
+        end
+      end
+    end
+  end
+  result.Ok(true)
+end
+
+defn writes(ops, rights)
+  (** May a group of Write be written: every fact of a kind added to, an Incr's into too, a link's kind read, the
+      kinds a retraction reaches. *)
+  for op in ops
+    p = dict.Get(value.Text(op.Property), rights.Props)
+    if value.IsMissing(p)
+      return denied("a fact of a kind this role does not add to")
+    end
+    adds(p.Kind, rights)?
+    if op.Op == "add"
+      linkReads(p.Info, rights)?
+    end
+    if op.Op == "retract"
+      reach(p.Kind, rights, [p.Kind])?
+    end
+    if op.Op == "incr" and value.IsArray(dict.Get("Into", op))
+      q = dict.Get(value.Text(op.Into[2]), rights.Props)
+      if value.IsMissing(q)
+        return denied("an Incr into a kind this role does not add to")
+      end
+      adds(q.Kind, rights)?
+    end
+  end
+  result.Ok(true)
+end
+
+defn fieldsWritten(kind, fields, rights)
+  (** May these fields of a kind be written (Insert, Update): the kind added to, its links' kinds read. *)
+  adds(kind.name, rights)?
+  for f in dict.Keys(fields)
+    if dict.Has(f, kind.fields)
+      linkReads(kind.fields[f], rights)?
+    end
+  end
+  result.Ok(true)
+end
+
+defn restrictedFork(db)
+  (** A fork of a restricted database, restricted alike. *)
+  inner = Fork(db.Inner)?
+  result.Ok(Restrict(inner, db.Rights, owns = true))
+end

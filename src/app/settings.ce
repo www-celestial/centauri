@@ -29,7 +29,8 @@ Core = {
   CepheusReadToken: check.Secret(optional = true),
   CepheusCa: check.Text(1, 1000, optional = true),
   Secret: check.Secret(32, 512, optional = true),
-  SecretOld: check.Secret(32, 8000, optional = true),   (* the secrets before Secret, separated by commas: what they sealed still opens (secrets.ce) *)
+  SecretOld: check.Secret(32, 8000, optional = true),
+  RoleTokens: check.Secret(3, 8000, optional = true),   (* role=token,...: the tokens of Cepheus of the roles of rights (rights.ce) *)   (* the secrets before Secret, separated by commas: what they sealed still opens (secrets.ce) *)
   Cert: check.Text(1, 1000, optional = true),
   Key: check.Text(1, 1000, optional = true),
   Http3: check.OneOf(["off", "on"], optional = true, default = "off"),

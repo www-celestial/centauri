@@ -122,7 +122,7 @@ defn RolesOf(roles, env)
 end
 
 defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name = "app", version = "0.1.0", pages = missing, messages = missing,
-  commands = [], provide = {}, from = missing, sitemap = missing, sealed = [])
+  commands = [], provide = {}, from = missing, sitemap = missing, sealed = [], rights = {})
   (** An app: its modules, in order, then its own settings (a check.Record, or a map of names to shapes), its roles,
       the defaults of its settings (values of their types, which the environment overrides: an app that is single-
       tenant says defaults = {Tenancy: "single"}), its name and version (for OpenAPI and the admin), and pages, its
@@ -134,7 +134,9 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
       commands of its program beside its modules' (Command); provide, services by name that win over its modules' and
       its packages' (@Service, @Maker of std/inject); from, the packages whose @Service and @Maker it takes, as
       program.Packages names them, or missing for every package loaded; sealed, the fields of its kinds sealed under
-      the app's key (SealedField, HashedField), beside its modules'. An endpoint whose role is no role of the
+      the app's key (SealedField, HashedField), beside its modules'; rights, the roles whose requests read and add only
+      some kinds, each its Rights (rights.ce): {accountant: app.Rights(read = [Client], add = [Invoice])}. An endpoint
+      whose role is no role of the
       table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route; so do two
       commands of one name. *)
   modules = withRunner(modules)
@@ -180,7 +182,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
     Commands: commands, Provide: provide, From: from, Changes: changes, Sitemap: sitemap,
-    Sealed: list.Concat(list.Flatten([dict.GetOr("Sealed", [], m) for m in modules]), sealed)}
+    Sealed: list.Concat(list.Flatten([dict.GetOr("Sealed", [], m) for m in modules]), sealed), Rights: checkedRights(rights, roles, kinds)}
 end
 
 defn withRunner(modules)
@@ -199,7 +201,7 @@ defn withRunner(modules)
   modules
 end
 
-defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
+defn Start(a, s, db, readDb = missing, clock = missing, provide = {}, roleDbs = {})
   (** What every request of an app shares, env: its settings s (as Read gives them), its database, the database of a
       token that reads only (for GetDb = "read"), the state of the process (with its telemetry: Otel, the tracer of
       std/otel or missing, Browser, the tracer of the pages' telemetry, Geo, the database of addresses, SpanBase, the
@@ -207,7 +209,8 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
       of a test, when given), and Own, a fiber.Table of what a module keeps for as long as the process runs, one key of
       its name each (the admin's sampler of the dashboard: "admin.series"). The services are made here, once, and
       each route, live screen, job and command gets those it asks bound beside it (wire); provide wins over the app's
-      and the modules' (a test's fakes, as apptest.Start gives them). An Ok of env, which Handler(env) serves, or an
+      and the modules' (a test's fakes, as apptest.Start gives them); roleDbs, the connections of the roles of rights
+      (RoleDbs). An Ok of env, which Handler(env) serves, or an
       Err whose Lines say every problem of the services, one each. *)
   keys = crypto.Open()?
   hashSlots = dict.GetOr("HashSlots", 2, s)
@@ -249,6 +252,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   state.Geo = geo
   state.OldKeys = [KeyOfSecret(old, keys) for old in OldSecrets(s)]   (* the keys of APP_SECRET_OLD (secrets.ce) *)
   state.Shared = SharedLimits(s, db, keys)   (* the limits counted in the database too, APP_LIMITS=database (hits.ce) *)
+  state.Rights = RoleRights(a, roleDbs)   (* the roles that read and add only some kinds (rights.ce) *)
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
   env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
     Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: front,
@@ -493,10 +497,11 @@ defn Run(a)
   end
   db = ready("connect", dbs).Db
   readDb = dbs.Value.ReadDb
+  roleDbs = ready("the tokens of the roles", RoleDbs(a, s, dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)))
   if value.Len(a.Rules) > 0
     ready("rules", data.Define(a.Rules, db))
   end
-  begun = Start(a, s, db, readDb = readDb)
+  begun = Start(a, s, db, readDb = readDb, roleDbs = roleDbs)
   if result.IsErr(begun) and value.IsDict(begun.Error) and dict.Has("Lines", begun.Error)
     stop(begun.Error.Lines)
   end

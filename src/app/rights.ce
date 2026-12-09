@@ -1,0 +1,140 @@
+(* The third wall: a role whose requests read and add only some kinds (Of's rights), as a token of Cepheus per kind
+   (G16). An outside accountant reads the invoices and the clients, adds invoices, and never sees the salaries: not by a
+   check of each handler, which one forgets, but by the database the handlers get, r.Db, which refuses the rest
+   (data.Restrict, the same rules as Cepheus's on every backend). On Cepheus, APP_ROLE_TOKENS gives the role a token of
+   its own, whose rights the server holds: its requests go through that connection, so that a bug of the app can't
+   reach past them either (in prod, a role of rights without its token stops the start, naming the command that makes
+   it). On SQL the check is Centauri's; the counterpart of the server's there is a user of the database per role with
+   GRANTs on its tables (PostgreSQL, MySQL), which Centauri does not make; SQLite has no users. The routes of
+   Centauri's own modules (the accounts, the admin, the jobs...) keep the app's database: a session, a sign-out, a
+   second factor read the kinds of the accounts. A super-admin is never restricted, nor a user who holds a role
+   without rights besides (rights narrow a role, never a person's other roles). *)
+use src/app/data
+use std/bug
+use std/dict
+use std/list
+use std/result
+use std/text
+use std/value
+
+(** The rights of a role (Of's rights): the kinds it reads and those it adds to (each read too), kinds or their names.
+
+      Rights(read = ["client", "invoice"], add = ["invoice"]).Add --> ["invoice"] *)
+Rights(read = [], add = []) = {Read: [nameOf(k) for k in read], Add: [nameOf(k) for k in add]}
+
+nameOf(k) = if value.IsText(k) k else k.name end   (* The name of a kind, or a name. *)
+
+(* The modules of Centauri, whose routes keep the app's database. *)
+FrameworkModules = ["centauri", "auth", "admin", "hooks", "flags", "jobs", "mail", "images", "files"]
+
+defn checkedRights(rights, roles, kinds)
+  (** The rights of Of, each role one of the app's and each kind one of its kinds: else a bug of the program. *)
+  names = [k.name for k in kinds]
+  for role in dict.Keys(rights)
+    bug.Assert(role in dict.Keys(roles), "rights: $role is no role of the app ($(text.Join(", ", dict.Keys(roles)))).")
+    for k in list.Concat(rights[role].Read, rights[role].Add)
+      bug.Assert(k in names, "rights of $role: $k is no kind of the app.")
+    end
+  end
+  rights
+end
+
+defn RoleTokensOf(s)
+  (** The tokens of APP_ROLE_TOKENS, "role=token" separated by commas: a map of the role to its token.
+
+        RoleTokensOf({RoleTokens: "accountant=abc, auditor=def"}) --> {accountant: "abc", auditor: "def"}
+        RoleTokensOf({}) --> {} *)
+  given = dict.Get("RoleTokens", s)
+  if not value.IsText(given)
+    return {}
+  end
+  out = {}
+  for part in text.Split(",", given)
+    cut = text.Split("=", text.Trim(part))
+    if value.Len(cut) >= 2 and text.Trim(cut[1]) != ""
+      out = dict.Put(text.Trim(cut[1]), text.Trim(text.Join("=", list.Skip(1, cut))), out)
+    end
+  end
+  out
+end
+
+(* The name of a database in the URL of Cepheus: cepheus://host:port/NAME. *)
+dbName(url) = list.Last(text.Split("/", url))
+
+defn tokenLine(name, role, r, url)
+  (** The line that makes the token of a role on Cepheus. *)
+  reads = list.Unique(list.Concat(r.Read, r.Add))
+  adds = if value.Len(r.Add) > 0 ";add:$(text.Join(",", r.Add))" else "" end
+  "cepheus token add $name-$role --database \"$(dbName(url))=read:$(text.Join(",", reads))$adds\""
+end
+
+defn RoleDbs(a, s, url)
+  (** The connections of the roles of rights on Cepheus, each with its token (APP_ROLE_TOKENS): an Ok of a map of the
+      role to its database, or an Err whose Message says, in prod, what token each role lacks and the command that
+      makes it. On SQL, and without a URL, none: the rights are Centauri's check. *)
+  rights = dict.GetOr("Rights", {}, a)
+  if value.Len(dict.Keys(rights)) == 0 or not value.IsText(url) or not text.StartsWith("cepheus://", url)
+    return result.Ok({})
+  end
+  tokens = RoleTokensOf(s)
+  lacking = [role for role in dict.Keys(rights) if not dict.Has(role, tokens)]
+  if value.Len(lacking) > 0 and dict.Get("Profile", s) == "prod"
+    lines = ["APP_ROLE_TOKENS: the role $role reads only some kinds; make its token, then give it as $role=TOKEN: $(tokenLine(a.Name, role, rights[role], url))" for role in lacking]
+    return result.Err({Kind: "settings", Message: text.Join("\n", lines)})
+  end
+  out = {}
+  for role in dict.Keys(rights)
+    if dict.Has(role, tokens)
+      out = dict.Put(role, data.Open(url, a.Kinds, token = tokens[role], ca = dict.Get("CepheusCa", s))?, out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn RoleRights(a, roleDbs)
+  (** What the state of a process keeps of the roles of rights: a map of the role to {Rights, Db, Covers}, Rights made
+      once (data.Rights), Db the role's connection or missing, Covers the role and those it includes. *)
+  out = {}
+  rights = dict.GetOr("Rights", {}, a)
+  for role in dict.Keys(rights)
+    out = dict.Put(role, {Rights: data.Rights(a.Kinds, read = rights[role].Read, add = rights[role].Add), Db: dict.Get(role, roleDbs),
+      Covers: Expand([role], a.Roles)}, out)
+  end
+  out
+end
+
+defn restrictionOf(user, env)
+  (** The rights a user's requests have: {Rights, Db} of his role of rights, or missing when he is unrestricted (no
+      role of rights, a role without rights besides, a super-admin). Several roles of rights: the union of their kinds,
+      on the app's connection. *)
+  roles = dict.GetOr("Rights", {}, env.State)
+  if value.Len(dict.Keys(roles)) == 0 or not value.IsDict(user) or dict.GetOr("Super", false, user) == true
+    return missing
+  end
+  mine = [r for r in dict.GetOr("Roles", [], user) if dict.Has(r, roles)]
+  if value.Len(mine) == 0
+    return missing
+  end
+  covered = list.Flatten([roles[r].Covers for r in mine])
+  if list.Any([not (r in covered) for r in dict.GetOr("Roles", [], user)])
+    return missing
+  end
+  if value.Len(mine) == 1
+    return roles[mine[1]]
+  end
+  given = dict.GetOr("Rights", {}, env.App)
+  {Rights: data.Rights(env.App.Kinds, read = list.Flatten([given[r].Read for r in mine]), add = list.Flatten([given[r].Add for r in mine])), Db: missing}
+end
+
+defn RoleDb(user, module, db, env, fork = false)
+  (** The database of a request of a user at a route of a module: db, the app's (or the fork of a GET), restricted to
+      the rights of his role; on Cepheus with the role's token, its connection (but for the fork of a GET). *)
+  if module in FrameworkModules
+    return db
+  end
+  r = restrictionOf(user, env)
+  if value.IsMissing(r)
+    return db
+  end
+  data.Restrict(if value.IsSome(r.Db) and not fork r.Db else db end, r.Rights)
+end

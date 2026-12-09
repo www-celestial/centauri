@@ -463,7 +463,7 @@ defn served(b, e, req, env, rid)
     before = if s.GetDb == "fork" probe(db) else missing end
   end
   r = {Method: req.Method, Path: req.Path, Params: req.Params, Query: req.Query, Headers: req.Headers, Cookies: req.Cookies, Body: req.Body, Ip: req.Ip,
-    Id: rid, Route: e.Name, User: user, Db: db, Why: if value.IsDict(user) and dict.Has("Key", user) "$(b.WhyHead)$rid key $(user.Key)" else "$(b.WhyHead)$rid" end, Settings: s, Now: d.Now, Keys: env.Keys,
+    Id: rid, Route: e.Name, User: user, Db: RoleDb(user, b.Module, db, env, fork = not value.IsMissing(before)), Why: if value.IsDict(user) and dict.Has("Key", user) "$(b.WhyHead)$rid key $(user.Key)" else "$(b.WhyHead)$rid" end, Settings: s, Now: d.Now, Keys: env.Keys,
     Limit: if value.IsMissing(pageSize) missing else pageSize + 1 end, After: after, Env: env}
   got = missing
   if b.Upload and req.Method == "HEAD"

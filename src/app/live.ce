@@ -126,7 +126,7 @@ defn screen(s, env, lives)
       fiber.Close(stop)
       return result.Err({Kind: "api", Status: 422, Message: "Check the arguments of the show $(one.Show).", Fields: args.Error})
     end
-    got = b.Handler(sv, args.Value)
+    got = b.Handler(dict.Put("Db", RoleDb(user, b.Module, env.Db, env), sv), args.Value)
     if result.IsErr(got)
       fiber.Close(stop)
       return got

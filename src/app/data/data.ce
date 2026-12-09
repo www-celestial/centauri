@@ -246,35 +246,57 @@ defn Backend(db)
   (** The backend of a database: "cepheus", "postgres", "mysql" or "sqlite".
 
         Backend(Fork(Empty)!) --> "cepheus" *)
+  if isRestricted(db)
+    return Backend(db.Inner)
+  end
   if isSql(db) db.Dialect else "cepheus" end
 end
 
 defn Get(kind, id, db)
   (** The map of a thing's fields of a kind: an Ok of it, missing for a field without a value, a list for a field of
-      many values; an Ok of missing when the thing has nothing of the kind. *)
+      many values; an Ok of missing when the thing has nothing of the kind (or of a kind its rights don't read). *)
+  if isRestricted(db)
+    return if dict.Has(kind.name, db.Rights.Read) Get(kind, id, db.Inner) else result.Ok(missing) end
+  end
   if isSql(db) traced("get", db, () -> sqlGet(kind, id, db)) else cepheus.Get(kind, id, db) end
 end
 
 defn Insert(kind, fields, db, by = 0, why = "")
   (** A new thing with these fields, in one group: an Ok of its id. by, who writes; why, why: both kept with the
       group, in Cepheus's history or in the audit table. *)
+  if isRestricted(db)
+    fieldsWritten(kind, fields, db.Rights)?
+    return Insert(kind, fields, db.Inner, by = by, why = why)
+  end
   if isSql(db) traced("insert", db, () -> sqlInsert(kind, fields, db, by, why)) else cepheus.Insert(kind, fields, db, by = by, why = why) end
 end
 
 defn Update(kind, id, fields, db, by = 0, why = "")
   (** New values for these fields of a thing, in one group: an Ok of the group's number. *)
+  if isRestricted(db)
+    fieldsWritten(kind, fields, db.Rights)?
+    return Update(kind, id, fields, db.Inner, by = by, why = why)
+  end
   if isSql(db) traced("update", db, () -> sqlUpdate(kind, id, fields, db, by, why)) else cepheus.Update(kind, id, fields, db, by = by, why = why) end
 end
 
 defn Write(ops, db, by = 0, why = "")
   (** A group of operations (Add, Retract, Expect, Incr), all or nothing: an Ok of {Group, Things}, its number and the
       ids of its new things, New(1) first. On SQL it is one transaction. *)
+  if isRestricted(db)
+    writes(ops, db.Rights)?
+    return Write(ops, db.Inner, by = by, why = why)
+  end
   if isSql(db) traced("write", db, () -> sqlWrite(ops, db, by, why)) else cepheus.Write(ops, db, by = by, why = why) end
 end
 
 defn Find(n, question, db, timeout = missing)
   (** The answers of a question of n variables, {Where, Give} and optionally Sort, Limit, After, Each: an Ok of a list
       of maps, as cepheus.Find gives them. On SQL the question is compiled to one SELECT. *)
+  if isRestricted(db)
+    readsAll(askSql(n, question), db.Rights)?
+    return Find(n, question, db.Inner, timeout = timeout)
+  end
   if isSql(db)
     return traced("find", db, () -> sqlFind(n, question, db, timeout))
   end
@@ -306,22 +328,39 @@ defn Watch(n, question, db, size = 64, until = missing, timeout = missing)
   (** A live question: an Ok of {Changes, Watch}, Changes a channel whose first message is {Group, Rows}, then each
       change {Group, Added, Removed}. On SQL the writes of this process are seen at once, those of other processes
       within a second. *)
+  if isRestricted(db)
+    readsAll(askSql(n, question), db.Rights)?
+    return Watch(n, question, db.Inner, size = size, until = until, timeout = timeout)
+  end
   if isSql(db) sqlWatch(n, question, db, size, until, timeout) else cepheus.Watch(n, question, db, size = size, until = until, timeout = timeout) end
 end
 
 defn Delete(kind, id, db, by = 0, why = "")
   (** A thing's facts of a kind retracted in one group (for a file, its bytes too on SQL): an Ok of the group's number. *)
+  if isRestricted(db)
+    adds(kind.name, db.Rights)?
+    reach(kind.name, db.Rights, [kind.name])?
+    return Delete(kind, id, db.Inner, by = by, why = why)
+  end
   if isSql(db) traced("delete", db, () -> sqlDelete(kind, id, db, by, why)) else cepheus.Delete(kind, id, db, by = by, why = why) end
 end
 
 defn Put(kind, name, content, db, type = "application/octet-stream", owner = 0, cold = false, by = 0, why = "")
   (** Stores a file of a kind of Files: an Ok of its id. On SQL its bytes are sealed with the key of owner and kept in
       the folder or the bucket of FilesUrl. *)
+  if isRestricted(db)
+    adds(kind.name, db.Rights)?
+    return Put(kind, name, content, db.Inner, type = type, owner = owner, cold = cold, by = by, why = why)
+  end
   if isSql(db) traced("put", db, () -> sqlPut(kind, name, content, db, type, owner, by, why)) else cepheus.Put(kind, name, content, db, type = type, owner = owner, cold = cold, by = by, why = why) end
 end
 
 defn Read(kind, id, db, from = 0, len = missing)
   (** The bytes of a file: an Ok of a Text of them, all of them, or len of them from the byte from. *)
+  if isRestricted(db)
+    reads(kind.name, db.Rights)?
+    return Read(kind, id, db.Inner, from = from, len = len)
+  end
   if isSql(db) traced("read", db, () -> sqlRead(kind, id, db, from, len)) else cepheus.Read(kind, id, db, from = from, len = len) end
 end
 
@@ -339,6 +378,14 @@ defn Erase(owner, db, kind = missing, by = 0, why = "")
       audit tables before this group (the row of this group stays, its fields empty: who erased, when and why), and the
       key of each that owns files destroyed. An Ok of the group's number; an Err of Code "missing" on SQL for a thing
       with no fact of the kind. A backup taken before still holds them. *)
+  if isRestricted(db)
+    if value.IsMissing(kind)
+      return denied("the key of an owner is destroyed by the app's own database")
+    end
+    adds(kind.name, db.Rights)?
+    reach(kind.name, db.Rights, [kind.name])?
+    return Erase(owner, db.Inner, kind = kind, by = by, why = why)
+  end
   if value.IsMissing(kind)
     return if isSql(db) traced("erase", db, () -> sqlErase(owner, db)) else cepheus.Erase(owner, db) end
   end
@@ -348,12 +395,20 @@ end
 defn Fork(from, kinds = [], migrations = [])
   (** A database that starts as another, whose writes go nowhere: of Empty or a database of Cepheus, Cepheus's fork in
       memory, its migrations made before its kinds are declared, as Open's; of a database on SQL, a transaction rolled
-      back at Close (the database of a GET in dev), with the schema of its database. *)
+      back at Close (the database of a GET in dev), with the schema of its database; of a database of Restrict, a fork
+      restricted alike. *)
+  if isRestricted(from)
+    return restrictedFork(from)
+  end
   if isSql(from) sqlFork(from) else cepheus.Fork(from, kinds, migrations = migrations) end
 end
 
 defn Close(x)
-  (** Ends a database, a watch, or a fork (on SQL, rolled back). *)
+  (** Ends a database, a watch, or a fork (on SQL, rolled back); of a database of Restrict, the database under it only
+      when it made it (a fork). *)
+  if isRestricted(x)
+    return if x.Owns Close(x.Inner) else missing end
+  end
   if isSql(x)
     return sqlClose(x)
   end
@@ -374,23 +429,35 @@ defn Define(rules, db)
   (** Defines rules (Rule): an Ok of missing. On SQL, every rule is asked again over the whole database after each
       group, in its transaction, the facts it derives added or retracted and a Never that answers refusing the group
       (Code "invalid"): right, and slower than Cepheus, which derives incrementally, as the database grows. *)
+  if isRestricted(db)
+    return denied("rules read every kind: they are defined by the app's own database")
+  end
   if isSql(db) sqlDefine(rules, db) else cepheus.Define(rules, db) end
 end
 
 defn Same(thing, db)
   (** The class of a thing that OWL's rules made the same as others: [thing] alone on SQL, which has no rules. *)
+  if isRestricted(db)
+    return Same(thing, db.Inner)
+  end
   if isSql(db) result.Ok([thing]) else cepheus.Same(thing, db) end
 end
 
 defn Transaction(f, db)
   (** f(tx) inside one transaction of SQL, tx a database for every call: an Ok of f commits, an Err rolls back. On
       Cepheus a transaction is one group of Write, made safe by Expect: an Err of Code "unavailable". *)
+  if isRestricted(db)
+    return denied("a transaction of SQL gives the database itself, every kind")
+  end
   if isSql(db) sqlTransaction(f, db) else unavailable("a transaction of many writes is SQL's: on Cepheus, write one group with Write and Expect") end
 end
 
 defn Sql(db)
   (** The std/sql database under a database of SQL, for SQL of the app's own (a report, a migration): an Ok of it, or
       an Err of Code "unavailable" on Cepheus. *)
+  if isRestricted(db)
+    return denied("SQL of the app's own reads every kind")
+  end
   if isSql(db) result.Ok(db.Sql) else unavailable("SQL needs a database of SQL, not Cepheus") end
 end
 
@@ -398,6 +465,10 @@ defn History(kind, id, db, limit = 50)
   (** The changes of a thing of a kind, the newest first, from its audit table: an Ok of a list of {Group, At, By, Why,
       Type, Fields}, Type "made", "changed" or "deleted" and Fields the thing after the change. On Cepheus, whose
       history is read with its own tools, an Err of Code "unavailable". *)
+  if isRestricted(db)
+    reads(kind.name, db.Rights)?
+    return History(kind, id, db.Inner, limit = limit)
+  end
   if isSql(db) sqlHistory(kind, id, db, limit) else unavailable("Cepheus keeps the history itself: read it with cepheus's tools") end
 end
 

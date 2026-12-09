@@ -1,0 +1,118 @@
+(** A role that reads and adds only some kinds (app.Of's rights, the third wall), on a fork of Cepheus and on SQLite: an
+    outside accountant reads the invoices and adds some, and the salaries are refused to him (403), even by an endpoint
+    open to every signed-in user by mistake; the owner, whose role has no rights, reads them; the accounts' own routes
+    keep working for the accountant. The rules of data.Restrict, as Cepheus's G16; and, in prod on Cepheus, a role
+    without its token stops the start, naming the command that makes it. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/check
+use std/fiber
+use std/list
+use std/result
+use std/text
+use std/value
+
+Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text()})
+Invoice = app.Kind("invoice", {Tenant: data.Link(), Client: data.Link(to = "client"), Total: data.Int()})
+Salary = app.Kind("salary", {Tenant: data.Link(), Amount: data.Int()})
+
+Row = check.Record({Id: check.Id(), N: check.Int()})
+AddClient = api.Post("/clients", body = check.Record({Name: check.Text(1, 40)}), out = check.Record({Id: check.Id()}), role = "admin")
+AddInvoice = api.Post("/invoices", body = check.Record({Client: check.Id(), Total: check.Int()}), out = check.Record({Id: check.Id()}), role = "accountant")
+Invoices = api.Get("/invoices", out = check.List(Row), role = "accountant")
+(* open to every signed-in user by mistake: the wall holds *)
+AddSalary = api.Post("/salaries", body = check.Record({Amount: check.Int()}), out = check.Record({Id: check.Id()}), role = api.Signed)
+Salaries = api.Get("/salaries", out = check.List(Row), role = api.Signed)
+OneSalary = api.Get("/salaries/:id", out = Row, role = api.Signed)
+
+made(r, kind, fields) = data.Insert(kind, fields, r.Db, by = r.User.Id, why = r.Why) then result.MapOk(id -> {Id: id})
+
+defn oneSalary(r)
+  got = data.Get(Salary, app.IdOf(r.Params.id), r.Db)?
+  if value.IsMissing(got) app.Fail(404, "There is no such thing.") else result.Ok({Id: app.IdOf(r.Params.id), N: got.Amount}) end
+end
+
+Serve = [app.Serve(AddClient, (r, x) -> made(r, Client, {Tenant: r.User.Tenant, Name: x.Name})),
+  app.Serve(AddInvoice, (r, x) -> made(r, Invoice, {Tenant: r.User.Tenant, Client: x.Client, Total: x.Total})),
+  app.Serve(Invoices, r -> data.Find(2, (i, n) -> {Where: [[i, Invoice.Tenant, r.User.Tenant], [i, Invoice.Total, n]], Give: {Id: i, N: n}}, r.Db)),
+  app.Serve(AddSalary, (r, x) -> made(r, Salary, {Tenant: r.User.Tenant, Amount: x.Amount})),
+  app.Serve(Salaries, r -> data.Find(2, (i, n) -> {Where: [[i, Salary.Tenant, r.User.Tenant], [i, Salary.Amount, n]], Give: {Id: i, N: n}}, r.Db)),
+  app.Serve(OneSalary, oneSalary)]
+
+Roles = {owner: ["admin"], admin: ["accountant"], accountant: []}
+
+App = app.Of([auth.Module(), app.Module("books", kinds = [Client, Invoice, Salary], serve = Serve)], name = "books", roles = Roles,
+  rights = {accountant: app.Rights(read = [Client, Invoice], add = [Invoice])})
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"}
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+defn isWalled(s)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  bo = t.SignUp({Email: "bo@example.com", Password: "another long secret", Name: "Bo", Invite: a.Call(api.Invite, {Email: "bo@example.com", Roles: ["accountant"]})?.Code})?
+  c = a.Call(AddClient, {Name: "Acme"})?.Id
+  pay = a.Call(AddSalary, {Amount: 3000})?.Id
+  bug.Assert(value.Len(a.Call(Salaries)?) == 1, "the owner reads the salaries")
+  bug.Assert(status(bo.Call(AddInvoice, {Client: c, Total: 120})) == 200, "the accountant adds an invoice, its client read")
+  bug.Assert(value.Len(bo.Call(Invoices)?) == 1, "and reads the invoices")
+  refused = bo.Call(Salaries)
+  bug.Assert(status(refused) == 403, "the salaries refused: $refused")
+  bug.Assert(status(bo.Call(AddSalary, {Amount: 1})) == 403, "no salary added")
+  bug.Assert(status(bo.Call(OneSalary, {id: pay})) == 404, "a salary by its id: as if there were none")
+  bug.Assert(status(bo.Call(api.Me)) == 200, "the accounts' routes keep the app's database")
+  value.Len(a.Call(Salaries)?) == 1
+end
+
+defn isWalledOnBoth()
+  list.All([isWalled(s) for s in backends])
+end
+
+defn isRestrictedAsCepheusTokens()
+  (* the rules of a token per kind (G16), on the database itself *)
+  t = apptest.Start(App)?
+  db = data.Restrict(t.Db, data.Rights(App.Kinds, read = ["client", "invoice"], add = ["invoice"]))
+  denied = got -> result.IsErr(got) and got.Error.Code == "denied"
+  c = data.Insert(Client, {Name: "Acme"}, t.Db)?
+  bug.Assert(denied(data.Find(1, s -> {Where: [[s, Salary.Amount, 1]], Give: {S: s}}, db)), "a pattern on a kind not read")
+  bug.Assert(denied(data.Find(1, i -> {Where: [[i, Invoice.Total, 1], data.Not([i, Salary.Amount, 1])], Give: {I: i}}, db)), "inside Not too")
+  bug.Assert(denied(data.Find(1, i -> {Where: [data.Or([[i, Invoice.Total, 1]], [[i, Salary.Amount, 1]])], Give: {I: i}}, db)), "inside Or too")
+  bug.Assert(denied(data.Find(1, i -> {Where: [[i, Invoice.Total, 1], data.Optional([i, Salary.Amount, 2])], Give: {I: i}}, db)), "inside Optional too")
+  bug.Assert(result.IsOk(data.Find(1, i -> {Where: [[i, Invoice.Total, 1]], Give: {I: i}}, db)), "a kind read")
+  bug.Assert(denied(data.Insert(Client, {Name: "Other"}, db)), "read, not added to")
+  bug.Assert(denied(data.Write([data.Add(data.New(1), Salary.Amount, 5)], db)), "a fact of a kind not added to, refused whole")
+  i = data.Insert(Invoice, {Client: c, Total: 9}, db)?
+  bug.Assert(denied(data.Write([data.Incr(i, Invoice.Total, into = [data.New(1), Salary.Amount])], db)), "an Incr into a kind not added to")
+  bug.Assert(value.IsMissing(data.Get(Salary, c, db)?) and value.Equal(data.Get(Client, c, db)?.Name, "Acme"), "Get: the kinds read only")
+  bug.Assert(denied(data.Delete(Client, c, db)), "a Delete of a kind not added to")
+  bug.Assert(denied(data.Sql(db)) and denied(data.Transaction(tx -> result.Ok(1), db)), "SQL and transactions read every kind")
+  fork = data.Fork(db)?
+  bug.Assert(denied(data.Find(1, s -> {Where: [[s, Salary.Amount, 1]], Give: {S: s}}, fork)), "a fork restricted alike")
+  data.Close(fork)
+  only = data.Restrict(t.Db, data.Rights(App.Kinds, add = ["invoice"]))
+  denied(data.Insert(Invoice, {Client: c, Total: 1}, only))   (* a link to a client reads the clients *)
+end
+
+defn isTokenOfTheRoleAskedInProd()
+  got = app.RoleDbs(App, {Profile: "prod"}, "cepheus://db.example:7000/books")
+  none = app.RoleDbs(App, {Profile: "prod"}, "sqlite:books.db")
+  bug.Assert(value.Equal(none, result.Ok({})), "on SQL: Centauri's check, no token")
+  bug.Assert(value.Equal(app.RoleTokensOf({RoleTokens: "accountant=abc, auditor=d=f"}), {accountant: "abc", auditor: "d=f"}), "the tokens of the roles")
+  bug.Assert(value.Equal(data.Rights(App.Kinds, read = ["salary"]).Read, {salary: true}), "rights made once")
+  result.IsErr(got) and text.Contains("cepheus token add books-accountant --database \"books=read:client,invoice;add:invoice\"", got.Error.Message)
+end
+
+defn isRightsCheckedAtTheStart()
+  wrongRole = fiber.Wait(fiber.Spawn(() -> app.Of([app.Module("books", kinds = [Client])], roles = Roles, rights = {auditor: app.Rights(read = [Client])})))
+  wrongKind = fiber.Wait(fiber.Spawn(() -> app.Of([app.Module("books", kinds = [Client])], roles = Roles, rights = {accountant: app.Rights(read = ["salary"])})))
+  bug.Assert(result.IsErr(wrongRole) and text.Contains("auditor", value.Text(wrongRole.Error)), "a role of no app: $wrongRole")
+  result.IsErr(wrongKind) and text.Contains("salary", value.Text(wrongKind.Error))
+end
