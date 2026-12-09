@@ -1,7 +1,7 @@
 (** The profile photo from end to end: sent, its variants made by the job, its placeholder, its srcset served with the
     headers of a file that never changes, replaced, deleted with its variants; another tenant sees none of it; and the
     three tests Centauri makes of every app. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/apptest
 use deps/www-celestial/centauri/src/auth
@@ -31,7 +31,7 @@ idOf(c) = if value.IsDict(c.User) c.User.Id else c.User end   (* The id of the m
 
 got(t, url) = t.Anyone().Raw("GET", url)   (* A variant as a browser asks it. *)
 
-variants(t, id) = value.Len(cepheus.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!)   (* How many variants of a photo. *)
+variants(t, id) = value.Len(data.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)!)   (* How many variants of a photo. *)
 
 defn urls(p)
   (** The addresses of every variant of a picture, from its srcset of each format. *)

@@ -2,7 +2,7 @@
     mail and a forgotten password, the report of each night by mail and tried again, the scan of an invoice read by
     ranges, the unpaid invoices live, the partner told of a payment and his answer received, the clients that get a
     country. An app in memory, and a server on a free port where a page or a partner talks to it. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/api
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/apptest
@@ -175,10 +175,10 @@ defn isPartnerToldAndHisAnswerTaken()
   sig = hooks.Sign("msg_ack_1", at, answer, "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")
   headers = [{Name: "webhook-id", Value: "msg_ack_1"}, {Name: "webhook-timestamp", Value: "$at"}, {Name: "webhook-signature", Value: sig}, {Name: "content-type", Value: "application/json"}]
   bug.Assert(s.T.Raw("POST", "/partner/answers", body = answer, headers = headers).Status == 200, "the answer taken")
-  marked = cepheus.Get(invoices.Invoice, s.Invoice.Id, s.T.Db)?.Acknowledged
+  marked = data.Get(invoices.Invoice, s.Invoice.Id, s.T.Db)?.Acknowledged
   bug.Assert(s.T.Raw("POST", "/partner/answers", body = answer, headers = headers).Status == 200, "a replay answered")
   forged = s.T.Raw("POST", "/partner/answers", body = answer, headers = list.Append({Name: "webhook-signature", Value: "v1,AAAA"}, list.Take(1, headers))).Status
-  marked == at and cepheus.Get(invoices.Invoice, s.Invoice.Id, s.T.Db)?.Acknowledged == at and forged >= 400
+  marked == at and data.Get(invoices.Invoice, s.Invoice.Id, s.T.Db)?.Acknowledged == at and forged >= 400
 end
 
 defn took(r, box)
@@ -189,13 +189,13 @@ end
 defn isSchemaChangedWithoutAStop()
   (** Tutorial 11: the clients made before Country existed get FR by the migration, once, before the new version
       serves; a client made by the new version gives its own; a rename is refused until Cepheus has A2. *)
-  db = cepheus.Fork(cepheus.Empty, invoices.App.Kinds)?
-  tenant = cepheus.Insert(auth.Tenant, {Name: "Martin & Co", Search: "martin & co", Created: now}, db)?
-  old = cepheus.Insert(invoices.Client, {Tenant: tenant, Name: "Old client", Search: "old client", Email: "old@example.com", Key: "$tenant/old@example.com", City: "Lyon"}, db)?
+  db = data.Fork(data.Empty, invoices.App.Kinds)?
+  tenant = data.Insert(auth.Tenant, {Name: "Martin & Co", Search: "martin & co", Created: now}, db)?
+  old = data.Insert(invoices.Client, {Tenant: tenant, Name: "Old client", Search: "old client", Email: "old@example.com", Key: "$tenant/old@example.com", City: "Lyon"}, db)?
   s = app.Read(invoices.App.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off"}, defaults = invoices.App.Defaults)?
   env = app.Start(invoices.App, s, db)?
   ran = app.Migrate(invoices.App, env)?
-  bug.Assert("2026-11-26 clients get a country" in ran and cepheus.Get(invoices.Client, old, db)?.Country == "FR", "filled: $ran")
+  bug.Assert("2026-11-26 clients get a country" in ran and data.Get(invoices.Client, old, db)?.Country == "FR", "filled: $ran")
   bug.Assert(value.Len(app.Migrate(invoices.App, env)?) == 0, "once")
   t = office()?
   be = t.Ada.Call(e.AddClient, {Name: "Bo", Email: "bo@example.com", City: "Liège", Country: "BE"})?

@@ -1,6 +1,6 @@
 (** The invoices on Centauri, through their contract, as a page or a program calls them: the tests of the app of
     Cepheus's book (its store and its web), on an app in memory, and the three tests that Centauri makes of any app. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/api
 use deps/www-celestial/centauri/src/apptest
 use src/invoices
@@ -114,7 +114,7 @@ defn isDeleteChecked()
   s.Ada.Call(e.DeleteClient, {id: s.Bo})?
   gone = s.Ada.Call(e.Client, {id: s.Bo})
   refused = s.Ada.Call(e.AddInvoice, {Client: s.Bo, Date: "2026-10-02", Due: "2026-12-02", Lines: [{Label: "A", Quantity: 1, Price: 1}]})
-  raced = cepheus.Write([cepheus.Retract(s.Am, invoices.Client.Name, "Ada Martin")], s.T.Db)
+  raced = data.Write([data.Retract(s.Am, invoices.Client.Name, "Ada Martin")], s.T.Db)
   s.Ada.Call(e.Pay, {id: s.One.Id})?
   s.Ada.Call(e.DeleteInvoice, {id: s.Two.Id})?
   bug.Assert(kept.Error.Status == 409 and gone.Error.Status == 404 and refused.Error.Status == 404, "a client with invoices stays; a deleted one is no more")

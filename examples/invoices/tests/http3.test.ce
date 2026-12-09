@@ -1,7 +1,6 @@
 (** The invoices served both ways at once, as APP_HTTP3=on serves them: HTTP/1.1 over TCP and HTTP/3 over QUIC on the
     same port, the same routes. Ada's list of invoices, its export in CSV and an invoice read the same over each; a
     payment over HTTP/3 sent twice with its Idempotency-Key, as a page sends it again after a break, is paid once. *)
-use deps/www-celestial/cepheus/cesia/cepheus
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/apptest
 use src/invoices

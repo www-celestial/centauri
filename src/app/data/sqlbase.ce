@@ -224,7 +224,9 @@ defn openSql(url, kinds, files, max, ns)
   if value.IsMissing(d)
     return fault("url", "A database URL starts with cepheus://, postgres://, mysql://, mariadb:// or sqlite:, not $(text.Slice(1, 12, url))...")
   end
-  pool = sql.Open(d.Url, max = max)?
+  (* a call that finds the max connections busy waits for one, as a call of Cepheus waits its turn: 30 seconds, not
+     std/sql's 5, which a burst of writes on a busy server passes *)
+  pool = sql.Open(d.Url, max = max, wait = 30)?
   props = dict.Dict()
   byName = dict.Dict()
   for k in kinds

@@ -2,7 +2,7 @@
     them (std/live's version 2): an invoice made while away appears once after, a payment cut in flight is paid once,
     the unpaid list live misses no change of the break and shows none twice, and a scan whose upload a proxy cuts at
     60 % goes on from the bytes the app holds. The book's chapter When the connection drops. *)
-use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/api
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/apptest
@@ -175,7 +175,7 @@ defn isScanUploadResumed()
   h = [{Name: "cookie", Value: o.Ada.Cookie}, {Name: "origin", Value: "http://127.0.0.1:$(o.Port)"}]
   got = client.Upload("http://$(cutting(o.Port, 300000))/invoices/$(o.One.Id)/scan?name=scan.pdf", body, "application/pdf", headers = h)!
   bug.Assert(got.Status < 300, "uploaded: $(got.Status) $(got.Body)")
-  inv = cepheus.Get(invoices.Invoice, o.One.Id, o.T.Db)!
+  inv = data.Get(invoices.Invoice, o.One.Id, o.T.Db)!
   back = client.Download("http://127.0.0.1:$(o.Port)/invoices/$(o.One.Id)/scan", headers = h, part = 200000)!
   value.IsSome(inv.Scan) and back.Body == body
 end
