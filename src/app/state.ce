@@ -66,9 +66,18 @@ end
       Limit("ip:203.0.113.7", 600, 60, 100).Per --> 600 *)
 Limit(key, per, period, burst) = {Key: key, Per: per, Period: period, Burst: burst}
 
-(** Do requests of these limits pass now, all of them: an answer {Ok, Retry, Key}, Retry the seconds to wait when one
-    doesn't, Key the one that refused. A refused request counts in none of them. *)
-Allow(limits, state) = fiber.Admit([l.Key for l in limits], limits, Now(state), state.Limits)
+defn Allow(limits, state)
+  (** Do requests of these limits pass now, all of them: an answer {Ok, Retry, Key}, Retry the seconds to wait when one
+      doesn't, Key the one that refused. A refused request counts in none of them, in the memory of the server; with
+      APP_LIMITS=database, the servers' counts in the database are asked too (SharedAdmit). *)
+  keys = [l.Key for l in limits]
+  now = Now(state)
+  a = fiber.Admit(keys, limits, now, state.Limits)
+  if a.Ok and value.IsSome(dict.Get("Shared", state))
+    return SharedAdmit(keys, limits, now, state)
+  end
+  a
+end
 
 (** Takes a slot of the password hashes: true once one is free, false when too many wait already. *)
 Slot(state) = ask(state, {Op: "slot"})
@@ -169,6 +178,9 @@ defn door(ip, state, session, store, user, endpoint, gen)
     rates = list.Append(endpoint, rates)
   end
   a = fiber.Admit(keys, rates, now, state.Limits)
+  if a.Ok and value.IsSome(dict.Get("Shared", state))
+    a = SharedAdmit(keys, rates, now, state)
+  end
   {Ok: a.Ok, Retry: a.Retry, Key: a.Key, User: c.User, Hit: true, Gen: gen, Now: now}
 end
 

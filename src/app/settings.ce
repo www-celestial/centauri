@@ -42,6 +42,8 @@ Core = {
   LimitIp: check.Int(1, 1000000, optional = true, default = 600),
   LimitUser: check.Int(1, 1000000, optional = true, default = 1200),
   LimitTenant: check.Int(1, 10000000, optional = true, default = 6000),
+  Limits: check.OneOf(["server", "database"], optional = true, default = "server"),   (* where the limits are counted (hits.ce) *)
+  LimitsSync: check.Int(0, 60, optional = true, default = 1),   (* with database: the seconds between syncs; 0, each request in the database *)
   MaxBody: check.Int(1024, 1073741824, optional = true, default = 1048576),
   Timeout: check.Int(1, 3600, optional = true, default = 60),
   LogRequests: check.Bool(optional = true, default = true),   (* false in the profile test, unless given *)

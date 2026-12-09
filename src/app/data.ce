@@ -89,7 +89,11 @@ RouteHour = Kind("centauri_route_hour", {Key: data.Text(unique = true), Hour: da
     app's key, as one thing named "retired". *)
 Keyring = Kind("centauri_keyring", {Name: data.Text(unique = true), Sealed: data.Text(), At: data.Date()}, secret = ["Sealed"])
 
-Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour, Keyring]
+(** The counters of the limits shared by the servers (hits.ce): the key of a limit and a window, its count, and when it
+    goes (at the end of the window after it, which still weighs it). Not audited: a request is no change of anyone. *)
+Hits = Kind("centauri_hits", {Key: data.Text(unique = true), Count: data.Int(), Ends: data.Date()}, audit = false)
+
+Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour, Keyring, Hits]
 
 defn IdOf(x)
   (** An id from outside, as a parameter of a path: an Int above 0 from a whole number or its digits, else missing.

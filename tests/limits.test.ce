@@ -1,0 +1,83 @@
+(** The limits shared by the servers of an app (APP_LIMITS=database), on a fork of Cepheus and on SQLite: two apps on one
+    database, as two servers, count the requests of an endpoint and the sign-ins of an address together; exactly with
+    LimitsSync 0, and at each sync with LimitsSync above 0. With the default, server, each counts alone. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/check
+use std/dict
+use std/list
+use std/result
+use std/value
+
+Hello = api.Post("/hello", body = check.Record({Name: check.Text(1, 20)}), out = check.Record({Text: check.Text()}), role = "member", limit = 3)
+
+App = app.Of([auth.Module(), app.Module("hello", serve = [app.Serve(Hello, (r, x) -> result.Ok({Text: "Hello $(x.Name)"}))])], name = "limits")
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+defn servers(s, more)
+  (** Two apps on one database, Ana signed in on each. *)
+  t1 = apptest.Start(App, settings = dict.Merge(s, more))?
+  t1.SignUp(ana)?
+  t2 = apptest.Start(App, settings = dict.Merge(s, more), on = t1)?
+  a1 = t1.SignIn(ana.Email, ana.Password)?
+  a2 = t2.SignIn(ana.Email, ana.Password)?
+  result.Ok({T1: t1, T2: t2, A1: a1, A2: a2})
+end
+
+defn isSharedExactly(s)
+  x = servers(s, {Limits: "database", LimitsSync: 0})?
+  got = [status(c.Call(Hello, {Name: "Ana"})) for c in [x.A1, x.A2, x.A1, x.A2]]
+  bug.Assert(value.Equal(got, [200, 200, 200, 429]), "3 a minute for both servers: $got")
+  counts = data.Find(2, (h, c) -> {Where: [[h, app.Hits.Count, c]], Give: {Count: c}}, x.T1.Db)?
+  bug.Assert(list.Any([c.Count == 4 for c in counts]), "counted in the database, the refused one too: $counts")
+  x.T1.Advance(120)
+  x.T2.Advance(120)
+  status(x.A2.Call(Hello, {Name: "Ana"})) == 200
+end
+
+defn isSharedExactlyOnBoth()
+  list.All([isSharedExactly(s) for s in backends])
+end
+
+defn isSharedAtEachSync(s)
+  x = servers(s, {Limits: "database", LimitsSync: 5})?
+  before = [status(c.Call(Hello, {Name: "Ana"})) for c in [x.A1, x.A1, x.A2]]
+  bug.Assert(value.Equal(before, [200, 200, 200]), "counted apart until a sync: $before")
+  bug.Assert(app.SyncLimits(x.T1.Env.State)? > 0, "the counters of Ana sent")
+  app.SyncLimits(x.T2.Env.State)?
+  app.SyncLimits(x.T1.Env.State)?   (* nothing to send: the totals read back *)
+  after = [status(c.Call(Hello, {Name: "Ana"})) for c in [x.A1, x.A2]]
+  bug.Assert(value.Equal(after, [429, 429]), "after the sync, each knows of the other's: $after")
+  value.Equal(app.SyncLimits(x.T1.Env.State), result.Ok(0))
+end
+
+defn isSharedAtEachSyncOnBoth()
+  list.All([isSharedAtEachSync(s) for s in backends])
+end
+
+defn isSignInLimitShared()
+  (* the sign-ins of an address, Allow's limit, 3 a minute for both servers *)
+  s = {Limits: "database", LimitsSync: 0, SignInPerIp: 3}
+  t1 = apptest.Start(App, settings = s)?
+  t1.SignUp(ana)?
+  t2 = apptest.Start(App, settings = s, on = t1)?
+  ask = t -> status(t.Anyone().Call(api.SignIn, {Email: ana.Email, Password: "wrong password 1"}))
+  got = [ask(t) for t in [t1, t2, t1, t2]]
+  value.Equal(got, [401, 401, 401, 429])
+end
+
+defn isServerAloneByDefault()
+  x = servers({}, {})?
+  got = [status(c.Call(Hello, {Name: "Ana"})) for c in [x.A1, x.A2, x.A1, x.A2, x.A1, x.A2, x.A1]]
+  value.Equal(got, [200, 200, 200, 200, 200, 200, 429]) and value.IsMissing(x.T1.Env.State.Shared)
+end

@@ -64,7 +64,7 @@ end
       Kind("note", {Text: data.Text()})["name"] --> "note"
       Kind("key", {Hash: data.Text()}, secret = ["Hash"])["secret"] --> ["Hash"]
       Kind("invoice", {Number: data.Int()}, title = "Number")["title"] --> "Number" *)
-Kind(name, fields, secret = [], title = missing) = data.Kind(name, fields) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
+Kind(name, fields, secret = [], title = missing, audit = true) = data.Kind(name, fields, audit = audit) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
   then dict.Put("title", title)
 
 (** A module: its name, its kinds and rules of Cepheus, its routes (Serve), and for a module of the framework, who
@@ -248,6 +248,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   state.Browser = browser
   state.Geo = geo
   state.OldKeys = [KeyOfSecret(old, keys) for old in OldSecrets(s)]   (* the keys of APP_SECRET_OLD (secrets.ce) *)
+  state.Shared = SharedLimits(s, db, keys)   (* the limits counted in the database too, APP_LIMITS=database (hits.ce) *)
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
   env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
     Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: front,
@@ -405,9 +406,24 @@ defn keeping(env)
   while not sys.StopAsked()
     sys.Sleep(60)
     _ = ForgetKeys(env)
+    if not value.IsMissing(env.State.Shared)
+      _ = PruneHits(env)
+    end
     minutes += 1
     if math.Mod(minutes, 60) == 1
       _ = PruneTelemetry(env)
+    end
+  end
+end
+
+defn syncing(env)
+  (** The limits shared by the servers, every LimitsSync seconds: what this process counted written to the database and
+      the counts of the others read back (SyncLimits). *)
+  while not sys.StopAsked()
+    sys.Sleep(env.State.Shared.Sync)
+    got = SyncLimits(env.State)
+    if result.IsErr(got) and Fresh("limits sync", 60, env.State)
+      log.Warn("the limits shared by the servers: the database failed, each server counts alone meanwhile", {Error: dict.GetOr("Message", "", got.Error)})
     end
   end
 end
@@ -514,6 +530,9 @@ defn Run(a)
     end
   end
   fiber.Spawn(() -> keeping(env))
+  if not value.IsMissing(env.State.Shared) and env.State.Shared.Sync > 0
+    fiber.Spawn(() -> syncing(env))
+  end
   if value.Len(env.State.OldKeys) > 0
     fiber.Spawn(() -> resealing(env))
   end

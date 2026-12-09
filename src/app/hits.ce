@@ -1,0 +1,252 @@
+(* The limits shared by the servers of an app. A limit (door's, of an address, a user, a tenant and an endpoint, and
+   those of Allow, as the accounts' sign-ins by address) is counted first in the memory of its server (GCRA, fiber.Admit,
+   shared by the workers of --workers): what one server refuses never costs the database a thing. With APP_LIMITS=database,
+   what passes there is counted too in the database, through the data API (Cepheus, SQLite, PostgreSQL, MySQL alike), so
+   that 20 sign-ins a minute is 20 for all the servers, not 20 each.
+
+   The counters are those of Rack::Attack (MIT) and django-ratelimit (Apache-2.0): one a key and a fixed window of the
+   limit's period, in a shared store, here a kind of the database (centauri_hits). The window's edge, where fixed windows
+   let twice the limit pass, is smoothed by the sliding window counter of Cloudflare (2017): the count of the window
+   before, weighed by the part of it that the sliding window still covers, plus the count of this one. The key is a
+   BLAKE2b of the limit's key keyed by APP_SECRET, so the database keeps no address nor id.
+
+   LimitsSync = 0: each request adds itself in the database and reads the total, exact, a write a limit and a request.
+   LimitsSync = n (1 by default): as the "cluster" policy of Kong's rate limiting and its sync_rate (Apache-2.0), each
+   process counts its requests in memory and, every n seconds, adds them in the database and reads the totals back: a
+   write a key every n seconds, the price being that the servers may let pass, together, what they count in those n
+   seconds before they know of each other. When the database fails, each server counts alone meanwhile: a limit never
+   stops an app whose database is down. *)
+use src/app/data
+use std/crypto
+use std/dict
+use std/encode
+use std/fiber
+use std/list
+use std/log
+use std/math
+use std/result
+use std/text
+use std/value
+
+defn SharedLimits(s, db, keys)
+  (** What the state of a process keeps of the limits shared through the database, from its settings: missing for
+      Limits "server" (the memory of the server alone, as before). The key that hashes the keys of the limits comes
+      from APP_SECRET, which every server of the app has (none in dev: the same for all). *)
+  if dict.GetOr("Limits", "server", s) != "database"
+    return missing
+  end
+  {Db: db, Sync: dict.GetOr("LimitsSync", 1, s), Keys: keys, Key: crypto.Blake2b("centauri hits\n$(dict.GetOr("Secret", "", s))", keys),
+    Counts: fiber.Table(100000)}
+end
+
+(* The start of the window of a rate at a time. *)
+windowOf(rate, now) = math.Floor(now / rate.Period) * rate.Period
+
+(* The key of a counter in the database: the limit's key, hashed under a key of the app, and the window. *)
+hitKey(key, start, sh) = "$(text.ByteSlice(1, 32, encode.Hex(crypto.Blake2b("$(sh.Key)\n$key", sh.Keys))))@$start"
+
+(* The part of the window before that the sliding window covers still at now, from 1 at the start of a window to 0. *)
+weightOf(rate, start, now) = list.Max([0, 1 - (now - start) / rate.Period])
+
+(* The seconds to wait after a refusal: the end of the window. *)
+retryOf(rate, start, now) = list.Max([1, math.Floor(start + rate.Period - now + 0.999)])
+
+defn hitsOf(k, db)
+  (** The count of a counter of the database: an Ok of it, 0 for none. *)
+  found = data.Find(2, (h, c) -> {Where: [[h, Hits.Key, k], [h, Hits.Count, c]], Give: {Count: c}}, db)?
+  result.Ok(if value.Len(found) == 0 0 else found[1].Count end)
+end
+
+defn bump(k, by, ends, db)
+  (** A counter of the database moved by by, made when it is not there: an Ok of its count after, with the others'. *)
+  for n in 1..3
+    found = data.Find(2, (h, c) -> {Where: [[h, Hits.Key, k], [h, Hits.Count, c]], Give: {Id: h, Count: c}}, db)?
+    if value.Len(found) == 0
+      made = data.Insert(Hits, {Key: k, Count: by, Ends: ends}, db, why = "a limit shared by the servers")
+      if result.IsOk(made)
+        return result.Ok(by)
+      end
+      if dict.Get("Code", made.Error) != "unique"
+        return made
+      end
+    else
+      data.Write([data.Incr(found[1].Id, Hits.Count, by = by)], db, why = "a limit shared by the servers")?
+      got = data.Get(Hits, found[1].Id, db)?
+      return result.Ok(if value.IsDict(got) got.Count else found[1].Count + by end)
+    end
+  end
+  result.Err({Kind: "cepheus", Code: "busy", Message: "The counter of a shared limit is being made."})
+end
+
+defn failedOpen(got, state)
+  (** A request that the database couldn't count passes; the log says so once a minute. *)
+  if Fresh("limits shared", 60, state)
+    log.Warn("the limits shared by the servers: the database failed, each server counts alone meanwhile", {Error: dict.GetOr("Message", "", got.Error)})
+  end
+  {Ok: true, Retry: 0, Key: missing}
+end
+
+defn exactly(keys, rates, now, state)
+  (** LimitsSync = 0: the request added in the database to each counter of its limits, then the totals asked. *)
+  sh = state.Shared
+  for i in 1..value.Len(keys)
+    r = rates[i]
+    start = windowOf(r, now)
+    cur = bump(hitKey(keys[i], start, sh), 1, start + 2 * r.Period, sh.Db)
+    if result.IsErr(cur)
+      return failedOpen(cur, state)
+    end
+    pk = hitKey(keys[i], start - r.Period, sh)
+    prev = fiber.Recall("p:$pk", now, sh.Counts)   (* a window ended changes no more: read once *)
+    if value.IsMissing(prev)
+      got = hitsOf(pk, sh.Db)
+      if result.IsErr(got)
+        return failedOpen(got, state)
+      end
+      prev = got.Value
+      fiber.Remember("p:$pk", prev, start + r.Period, sh.Counts)
+    end
+    if prev * weightOf(r, start, now) + cur.Value > r.Per
+      return {Ok: false, Retry: retryOf(r, start, now), Key: keys[i]}
+    end
+  end
+  {Ok: true, Retry: 0, Key: missing}
+end
+
+(* What a process knows of a counter between syncs: Known, the total of the database at the last sync, this process's
+   included; Pending, its requests since, not yet sent; Flying, those being sent. *)
+entryOf(k, now, sh) = orNew(fiber.Recall("n:$k", now, sh.Counts), {Known: 0, Pending: 0, Flying: 0, Ends: 0})
+
+orNew(x, fresh) = if value.IsMissing(x) fresh else x end
+
+
+totalOf(e) = e.Known + e.Pending + e.Flying
+
+defn batched(keys, rates, now, state)
+  (** LimitsSync > 0: the request counted in the memory of the process, against what the database said of the others at
+      the last sync; SyncLimits sends it. A refused request counts in none. *)
+  sh = state.Shared
+  hits = []
+  for i in 1..value.Len(keys)
+    r = rates[i]
+    start = windowOf(r, now)
+    k = hitKey(keys[i], start, sh)
+    e = entryOf(k, now, sh)
+    prev = entryOf(hitKey(keys[i], start - r.Period, sh), now, sh)
+    if totalOf(prev) * weightOf(r, start, now) + totalOf(e) + 1 > r.Per
+      return {Ok: false, Retry: retryOf(r, start, now), Key: keys[i]}
+    end
+    hits = list.Append({Key: k, Entry: e, Ends: start + 2 * r.Period, Prev: hitKey(keys[i], start - r.Period, sh)}, hits)
+  end
+  dirty = setOf("dirty", sh)
+  seen = missing
+  for h in hits
+    fiber.Remember("n:$(h.Key)", {Known: h.Entry.Known, Pending: h.Entry.Pending + 1, Flying: h.Entry.Flying}, h.Ends, sh.Counts)
+    dirty = dict.Put(h.Key, {Ends: h.Ends, Prev: h.Prev}, dirty)
+    if h.Entry.Known == 0 and h.Entry.Pending == 0 and h.Entry.Flying == 0
+      seen = dict.Put(h.Key, {Ends: h.Ends, Prev: h.Prev}, if value.IsMissing(seen) setOf("seen", sh) else seen end)
+    end
+  end
+  fiber.Remember("dirty", dirty, 1e300, sh.Counts)
+  if value.IsSome(seen)
+    fiber.Remember("seen", seen, 1e300, sh.Counts)
+  end
+  {Ok: true, Retry: 0, Key: missing}
+end
+
+(* A set of counters that the process keeps between syncs, key to {Ends, Prev}: "dirty", those with requests to send;
+   "seen", those of the windows not ended, read back at each sync. *)
+setOf(name, sh) = orNew(fiber.Recall(name, 0, sh.Counts), {})
+
+defn SharedAdmit(keys, rates, now, state)
+  (** Do requests of these limits pass now with the counts of every server, as the database keeps them (APP_LIMITS=
+      database): {Ok, Retry, Key}, as Allow. What the memory of the server let pass is asked here. *)
+  if state.Shared.Sync == 0 exactly(keys, rates, now, state) else batched(keys, rates, now, state) end
+end
+
+defn flushed(k, d, state)
+  (** The requests of a counter counted here since the last sync added in the database: an Ok, or an Err and they wait
+      for the next. *)
+  sh = state.Shared
+  e = entryOf(k, Now(state), sh)
+  f = e.Pending
+  fiber.Remember("n:$k", {Known: e.Known, Pending: 0, Flying: e.Flying + f}, d.Ends, sh.Counts)
+  got = bump(k, f, d.Ends, sh.Db)
+  e = entryOf(k, Now(state), sh)
+  if result.IsOk(got)
+    fiber.Remember("n:$k", {Known: got.Value, Pending: e.Pending, Flying: e.Flying - f}, d.Ends, sh.Counts)
+  else
+    fiber.Remember("n:$k", {Known: e.Known, Pending: e.Pending + f, Flying: e.Flying - f}, d.Ends, sh.Counts)
+    fiber.Remember("dirty", dict.Put(k, d, setOf("dirty", sh)), 1e300, sh.Counts)
+  end
+  got
+end
+
+defn readBack(state)
+  (** The totals of every server read back for the counters of the windows not ended and those of the windows before
+      them, 500 a question: an Ok. *)
+  sh = state.Shared
+  now = Now(state)
+  seen = {}
+  for e in dict.Pairs(setOf("seen", sh))
+    if e.Value.Ends > now
+      seen = dict.Put(e.Key, e.Value, seen)
+    end
+  end
+  fiber.Remember("seen", seen, 1e300, sh.Counts)
+  until = dict.Dict(list.Concat([{Key: e.Key, Value: e.Value.Ends} for e in dict.Pairs(seen)], [{Key: e.Value.Prev, Value: e.Value.Ends} for e in dict.Pairs(seen)]))
+  ks = dict.Keys(until)
+  while value.Len(ks) > 0
+    part = list.Take(500, ks)
+    ks = list.Skip(500, ks)
+    if value.Len(part) > 0
+      found = data.Find(3, (h, k, c) -> {Where: [[h, Hits.Key, k], [h, Hits.Count, c], data.In(k, part)], Give: {Key: k, Count: c}}, sh.Db)?
+      for f in found
+        e = entryOf(f.Key, now, sh)
+        fiber.Remember("n:$(f.Key)", {Known: f.Count, Pending: e.Pending, Flying: e.Flying}, until[f.Key], sh.Counts)
+      end
+    end
+  end
+  result.Ok(missing)
+end
+
+defn SyncLimits(state)
+  (** The requests of the shared limits counted by this process since the last sync added in the database, then the
+      totals of every server read back for the windows not ended and those before them: what a fiber of the app does
+      every LimitsSync seconds. An Ok of the counters written; on an Err, what was not sent is sent at the next. *)
+  sh = dict.Get("Shared", state)
+  if value.IsMissing(sh)
+    return result.Ok(0)
+  end
+  dirty = setOf("dirty", sh)
+  fiber.Remember("dirty", {}, 1e300, sh.Counts)
+  written = 0
+  for e in dict.Pairs(dirty)
+    got = flushed(e.Key, e.Value, state)
+    if result.IsErr(got)
+      for rest in dict.Pairs(dirty)
+        if rest.Key != e.Key
+          fiber.Remember("dirty", dict.Put(rest.Key, rest.Value, setOf("dirty", sh)), 1e300, sh.Counts)
+        end
+      end
+      return got
+    end
+    written += 1
+  end
+  readBack(state)?
+  result.Ok(written)
+end
+
+defn PruneHits(env)
+  (** The counters of the shared limits whose time passed forgotten: what the keeper of the app does every minute. An
+      Ok of how many. *)
+  old = data.Find(2, (h, e) -> {Where: [[h, Hits.Ends, e], data.Below(e, env.Now())], Give: {Id: h}, Limit: 1000}, env.Db)?
+  ops = []
+  for o in old
+    ops = list.Concat(ops, Gone(Hits, o.Id, env.Db)?)
+  end
+  if value.Len(ops) > 0
+    data.Write(ops, env.Db, why = "the counters of the shared limits past their time")?
+  end
+  result.Ok(value.Len(old))
+end
