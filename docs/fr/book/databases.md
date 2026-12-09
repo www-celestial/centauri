@@ -80,7 +80,7 @@ donnent les mêmes statuts (409 pour un conflit).
 | historique | celui de Cepheus | une table d'audit par kind, `data.History` | pareil | pareil |
 | règles, `Rule` et `Never` | dérivées à l'écriture | redemandées après chaque groupe | pareil | pareil |
 | fichiers, `Put` et `Read` | son coffre (vault) | un dossier ou S3, scellés avec la clé du propriétaire | pareil | pareil |
-| recherche plein texte, `Match` | pas encore dans sa version publiée | `tsvector`, index GIN | `FULLTEXT` | FTS5, BM25 |
+| recherche plein texte, `Match` ([Recherche](search.md)) | BM25F, son plugin `cepheus_search` | `tsvector`, index GIN | `FULLTEXT` | FTS5, BM25 |
 | OWL (`Same`), SPARQL | oui | non | non | non |
 | `data.Transaction`, `data.Sql` | non | oui | oui | oui |
 
@@ -169,5 +169,6 @@ dialectes de SQLAlchemy (MIT) pour la façon de citer les noms dans chaque base,
 une écriture en une seule transaction, et Mentat de Mozilla (Apache-2.0) pour le Datalog traduit en SQL ; les tables
 d'audit sont celles de django-simple-history (BSD) ; la page d'installation est celle de Gitea (MIT), et son code le
 token de Jupyter (BSD) ; le déplacement est `manage.py dumpdata` et `loaddata`. La recherche plein texte est celle de
-chaque base : le chapitre 12 de PostgreSQL, le `FULLTEXT` de MySQL, le FTS5 de SQLite ; les requêtes vers S3 sont
+chaque base : le chapitre 12 de PostgreSQL, le `FULLTEXT` de MySQL, le FTS5 de SQLite, et sur Cepheus la sienne (BM25F) ; les
+requêtes vers S3 sont
 signées par la Signature Version 4 d'AWS.

@@ -112,6 +112,10 @@ et finit sur des tests qui passent. L'app entière est dans
     page ou en page de Ceres à de vrais chemins (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`) ; des
     formulaires HTML simples à côté du JSON ; ce que lit un moteur de recherche, `robots.txt`, `sitemap.xml` et les
     balises des liens partagés, avec Django à côté.
+28. [Recherche](search.md) : un champ de recherche qui trouve les factures et les clients par leurs mots pendant qu'on
+    tape, les meilleurs d'abord, les mots en gras, dans le cabinet de l'utilisateur seulement et jamais au-delà des
+    droits de son rôle, une page à la fois par un curseur scellé, et la recherche de l'admin à travers les cabinets
+    (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`), avec Elasticsearch et Django à côté.
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

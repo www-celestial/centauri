@@ -118,7 +118,7 @@ how long the app has run); six graphs that share a crosshair, over 15 minutes, a
 | Webhooks | their deliveries (jobs `centauri.hook`) and their endpoints, their secrets never sent | a delivery run again |
 | Files | each kind of `app.Files` and its things | |
 | Settings | each setting, its variable, its value, where it came from (env, the app's code, Centauri's default); a secret is `(secret)`, masked by the server | |
-| Data | each kind of `app.Kind`; the things of one, 50 a page (All reads them all, 200,000 at most); the one chosen with all its fields | its fields changed in place (`PATCH /admin/data/:kind/:id`), the app's actions |
+| Data | each kind of `app.Kind`, and a search box that finds the things of every kind and tenant by their words (`GET /admin/search`, [Search](search.md)); the things of one, 50 a page (All reads them all, 200,000 at most); the one chosen with all its fields | its fields changed in place (`PATCH /admin/data/:kind/:id`), the app's actions |
 | Audit | what the super-admins changed: who, when, from where, by which route, what | |
 | Keys | the keys of programs, 50 a page, of a tenant by its id or of all: their tenant, name, roles, when made, when they end, when last used; never a secret | a key chosen revoked, asked first (`DELETE /admin/keys/:id`) |
 | Flags | each feature flag the code declares: its name, what it is for, its state in words, what is set for tenants and users | on or off for everyone, on for a share of the users, back to the default, on, off or cleared for a tenant or a user by its id (`PUT /admin/flags/:name`) |

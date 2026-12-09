@@ -79,7 +79,7 @@ statuses (409 for a conflict).
 | history | Cepheus's | an audit table a kind, `data.History` | the same | the same |
 | rules, `Rule` and `Never` | derived as it writes | asked again after each group | the same | the same |
 | files, `Put` and `Read` | its vault | a folder or S3, sealed with the owner's key | the same | the same |
-| full-text search, `Match` | not in its release yet | `tsvector`, GIN index | `FULLTEXT` | FTS5, BM25 |
+| full-text search, `Match` ([Search](search.md)) | BM25F, its plugin `cepheus_search` | `tsvector`, GIN index | `FULLTEXT` | FTS5, BM25 |
 | OWL (`Same`), SPARQL | yes | no | no | no |
 | `data.Transaction`, `data.Sql` | no | yes | yes | yes |
 
@@ -166,4 +166,4 @@ SQLAlchemy's dialects (MIT) for the quoting of each database, Ecto's adapters (A
 transaction, and Mozilla's Mentat (Apache-2.0) for Datalog compiled to SQL; the audit tables are those of
 django-simple-history (BSD); the setup page is Gitea's install page (MIT), and its code Jupyter's token (BSD); the move
 is `manage.py dumpdata` and `loaddata`. The full-text search is each database's own: PostgreSQL's chapter 12, MySQL's
-`FULLTEXT`, SQLite's FTS5; S3's requests are signed by AWS's Signature Version 4.
+`FULLTEXT`, SQLite's FTS5, and on Cepheus its own (BM25F); S3's requests are signed by AWS's Signature Version 4.

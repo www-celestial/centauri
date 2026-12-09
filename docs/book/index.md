@@ -79,5 +79,9 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 27. [Fronts](fronts.md): the same app served as pages of templates with htmx, plain files, a single-page app or a page
     of Ceres at real paths (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`); plain HTML forms beside JSON; what
     a search engine reads, `robots.txt`, `sitemap.xml` and the tags of shared links, with Django beside.
+28. [Search](search.md): a search box that finds the invoices and the clients by their words as one types, the best
+    first, the words in bold, in the user's office only and never past his role's rights, a page at a time by a sealed
+    cursor, and the admin's search across the offices (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`), with
+    Elasticsearch and Django beside.
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).

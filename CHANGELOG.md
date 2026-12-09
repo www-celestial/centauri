@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+Search: an app finds its things by their words, on every backend, through one endpoint; the chapter Search says it all.
+Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps its arguments and answers.
+
+- `data.Match` on Cepheus is Cepheus's own full-text search (BM25F, its plugin `cepheus_search`), with the same
+  answers as on SQL; a Cepheus without the plugin answers an `Err` of `Code` `"unavailable"` that says how to turn it
+  on.
+- `app.Search(kinds)` serves `GET /search` (`api.Search`, or another of `api.SearchOf(path, role, size, limit)`): the
+  hits of every kind ranked together by their score, each with its title and the snippet of its best field, its words
+  marked (`{Text, Marks}`), `Total` on the first page, the next page by `After`, a cursor sealed for its search, tenant
+  and endpoint. `app.Searchable(kind, fields, title, label, role, where, path)` says how a kind is found.
+- Its walls: the user's tenant's things only, the kinds his role may search and read (a kind a role of rights doesn't
+  read is neither shown nor counted), a kind's own `where`, the endpoint's limit (120 calls a minute).
+- `GET /admin/search` (`api.AdminSearch`): every searchable kind, across tenants; the admin's page Data has its search
+  box (Ceres's `web.SearchBox`), in English and in French.
+- `data.Highlight` marks a text by Cepheus's analyzer of its language; `data.Snippet` cuts between words, never inside
+  a character.
+- Needs Cepheus's plugin `cepheus_search` for `Match` on Cepheus, and Ceres's `web.SearchBox` for the admin's page.
+
 Every front ships: an app chooses one value of `pages`, and its endpoints serve the page to a browser and JSON to a
 program; what a search engine reads comes from the routes. The chapter Fronts says it all, with `examples/fronts`, the
 same app in each front. Nothing breaks: `pages = "dist"` is `app.Spa("dist")`, and an app without a front is as before.
@@ -86,9 +104,9 @@ so the `take` of an app's `cesia.toml` needs no change. The book's chapter Datab
 - What only Cepheus had: `data.History`, from an audit table a kind (`kind__history`); files in a folder or in S3
   (`APP_FILES_URL`, `file:DIR` or `s3://...`, signed by Signature Version 4), sealed with the key of their owner, which
   `Erase` destroys; full-text search with `Text(search = "fr")` and `data.Match`, on PostgreSQL's `tsvector`, MySQL's
-  `FULLTEXT` and SQLite's FTS5. What a backend can't do (OWL's `Same`, SPARQL; `Match` on Cepheus's release; SQL's
-  `data.Transaction` and `data.Sql` on Cepheus) is an `Err` of `Code` `"unavailable"`. An error of SQL has the
-  `Code` of Cepheus's (`unique`, `conflict`, `invalid`...) and `Kind` `"data"`, and the same status.
+  `FULLTEXT` and SQLite's FTS5. What a backend can't do (OWL's `Same`, SPARQL; `Match` on a Cepheus without its
+  plugin; SQL's `data.Transaction` and `data.Sql` on Cepheus) is an `Err` of `Code` `"unavailable"`. An error of SQL
+  has the `Code` of Cepheus's (`unique`, `conflict`, `invalid`...) and `Kind` `"data"`, and the same status.
 - The first launch: with `APP_SETTINGS_FILE` and no database in prod (or `APP_SETUP=on`), `app.Run` serves a setup
   page reached with a code it prints once: the database with a test of its connection, the first administrator (a
   module's `first`, auth's `MakeSuper`), the site's name (`APP_SITE_NAME`), its address, its language; it writes the
