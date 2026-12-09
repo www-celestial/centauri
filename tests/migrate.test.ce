@@ -1,7 +1,8 @@
 (** Migrations: each once, whatever the processes that start at the same moment; a fill that never overwrites a value
     written meanwhile, and runs again over what is left; one that fails stops the start and runs again at the next;
-    one whose process died is taken again once its lease passed; and what needs Cepheus's A2 (a rename, a type
-    changed, a field taken away) refused with the way to do without it. *)
+    one whose process died is taken again once its lease passed; and the changes of a field (a rename, a type
+    changed, a field taken away) made when the database opens, on Cepheus and on SQLite, once, a value written during
+    the fill converted again, and a program of the old schema told what became of its field. *)
 use src/app/data
 use src/app
 use src/apptest
@@ -11,6 +12,7 @@ use std/dict
 use std/fiber
 use std/list
 use std/result
+use std/test
 use std/text
 use std/value
 
@@ -83,15 +85,93 @@ defn isTakenAgainAfterItsLease()
   "2026-11-26 count" in ran
 end
 
-defn isWhatNeedsA2Refused()
-  renamed = app.Of([auth.Module(), app.Module("clients", kinds = [Client], migrations = [app.Rename(Client, "Name", "FullName")])], name = "clients")
-  got = apptest.Start(renamed)
-  bug.Assert(result.IsErr(got) and text.Contains("A2", got.Error.Message) and text.Contains("app.Fill", got.Error.Message), "a rename: $got")
-  db = data.Fork(data.Empty, [Client])?
-  retyped = data.Fork(db, [app.Kind("client", {Tenant: data.Link(), Name: data.Int()})])
-  bug.Assert(result.IsErr(retyped), "Cepheus refuses a type changed")
+(* The changes of a field: the first version of a kind, the second, and the app whose migrations change the first into
+   the second (Name renamed FullName, Runs a text become an int, Fax dropped). *)
+V1 = app.Kind("person", {Name: data.Text(), Runs: data.Text(), Fax: data.Text()})
+V2 = app.Kind("person", {FullName: data.Text(), Runs: data.Int()})
+Changed = app.Of([app.Module("people", kinds = [V2], migrations = [app.Rename(V2, "Name", "FullName"), app.Retype(V2, "Runs", "int"), app.Drop(V2, "Fax")])], name = "people")
+
+defn isChangedOnCepheus()
+  (** On Cepheus (a fork): the changes made before the kinds are declared, once; the old schema refused, told what
+      became of its field; a type changed without its change refused, with the words that say how. *)
+  old = data.Fork(data.Empty, [V1])?
+  ada = data.Insert(V1, {Name: "Ada", Runs: "12", Fax: "01"}, old)?
+  bo = data.Insert(V1, {Name: "Bo", Runs: "7"}, old)?
+  db = data.Fork(old, [V2], migrations = Changed.Changes)?
+  again = data.Fork(db, [V2], migrations = Changed.Changes)?
+  a = data.Get(V2, ada, again)?
+  b = data.Get(V2, bo, again)?
+  refused = data.Fork(db, [V1])
+  bug.Assert(result.IsErr(refused) and text.Contains("person/Name was renamed person/FullName", refused.Error.Message), "the old schema: $refused")
+  retyped = data.Fork(old, [app.Kind("person", {Name: data.Text(), Runs: data.Int(), Fax: data.Text()})])
   words = app.Retyped(retyped.Error.Message)
-  not value.IsMissing(words) and text.Contains("A2", words) and result.IsErr(apptest.Start(app.Of([auth.Module(), app.Module("c", migrations = [app.Drop(Client, "Name")])])))
+  a.FullName == "Ada" and a.Runs == 12 and b.Runs == 7 and not dict.Has("Fax", a) and text.Contains("app.Retype", words)
+end
+
+defn isChangedOnSqlite()
+  (** On SQLite, as the app opens it (app.OpenDb): a column renamed, one dropped, one of another type (filled, then
+      the table made again); a second start does nothing; the old schema refused, told what became of each field. *)
+  folder = test.Temp()
+  u = "sqlite:$folder/people.db"
+  files = "file:$folder/files"
+  old = data.Open(u, [V1], files = files)?
+  ada = data.Insert(V1, {Name: "Ada", Runs: "12", Fax: "01"}, old)?
+  bo = data.Insert(V1, {Name: "Bo", Runs: "7"}, old)?
+  data.Update(V1, ada, {Runs: "13"}, old)?
+  data.Close(old)
+  db = app.OpenDb(Changed, {DatabaseUrl: u, FilesUrl: files})?.Db
+  a = data.Get(V2, ada, db)?
+  data.Update(V2, bo, {Runs: 8}, db)?
+  b = data.Get(V2, bo, db)?
+  data.Close(db)
+  again = app.OpenDb(Changed, {DatabaseUrl: u, FilesUrl: files})?.Db
+  n = data.Find(1, p -> {Where: [[p, V2.Runs, 13]], Give: {P: p}}, again)?
+  data.Close(again)
+  renamed = data.Open(u, [V1], files = files)
+  retyped = data.Open(u, [app.Kind("person", {FullName: data.Text(), Runs: data.Text()})], files = files)
+  bug.Assert(result.IsErr(renamed) and text.Contains("person/Name was renamed person/FullName (a change of the schema)", renamed.Error.Message), "the old schema: $renamed")
+  bug.Assert(result.IsErr(retyped) and text.Contains("person/Runs is an int since a change of the schema (it was a text)", retyped.Error.Message), "the old type: $retyped")
+  a.FullName == "Ada" and a.Runs == 13 and not dict.Has("Fax", a) and b.Runs == 8 and value.Equal(n, [{P: ada}])
+end
+
+defn tallied(x, seen, fifth, old)
+  (** The conversion of a value of Runs, told on seen; the old program writes the fifth thing's when its "5" comes,
+      between the read and the write of the fill. *)
+  fiber.Send(x, seen)
+  if x == "5"
+    data.Update(V1, fifth, {Runs: "50"}, old)!
+  end
+  text.Number(x)
+end
+
+defn isFilledOnceWhileWritten()
+  (** On SQLite, two programs start at once with a change of type while a program of the old schema writes: one fills
+      and switches, the other waits for it; the value written during the fill is converted again; no other value is
+      converted twice. *)
+  folder = test.Temp()
+  u = "sqlite:$folder/people.db"
+  files = "file:$folder/files"
+  old = data.Open(u, [V1], files = files)?
+  ids = [data.Insert(V1, {Name: "n$k", Runs: "$k"}, old)? for k in 1..20]
+  seen = fiber.Channel(size = 100)
+  changes = [app.Retype(V2, "Runs", x -> tallied(x, seen, ids[5], old)).Change]
+  k1 = app.Kind("person", {Name: data.Text(), Runs: data.Int(), Fax: data.Text()})
+  tasks = [fiber.Spawn(() -> data.Open(u, [k1], files = files, migrations = changes)) for k in 1..2]
+  dbs = [fiber.Wait(t).Value for t in tasks]
+  bug.Assert(list.All([result.IsOk(d) for d in dbs]), "both start: $dbs")
+  runs = [data.Get(k1, id, dbs[1].Value)?.Runs for id in ids]
+  converted = []
+  got = fiber.Receive(seen, timeout = 0)
+  while result.IsOk(got)
+    converted = list.Append(got.Value, converted)
+    got = fiber.Receive(seen, timeout = 0)
+  end
+  for d in dbs
+    data.Close(d.Value)
+  end
+  data.Close(old)
+  bug.Assert(value.Len(converted) == 21, "each value once, the one written twice: $converted")
+  runs[5] == 50 and runs[20] == 20
 end
 
 defn isRunByApptest()

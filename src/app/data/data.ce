@@ -193,19 +193,54 @@ defn traced(op, db, f)
   got
 end
 
-defn Open(url, kinds, token = missing, ca = missing, files = missing, max = 8, ns = missing)
+defn Open(url, kinds, token = missing, ca = missing, files = missing, max = 8, ns = missing, migrations = [])
   (** A database by its URL, with these kinds: an Ok of it, to give to every other call, or an Err. cepheus://host:port/app
       connects to Cepheus (token and ca as cepheus.Connect takes them); postgres:// (postgresql://), mysql:// (or
       mariadb://, MariaDB speaking MySQL's protocol) and sqlite:PATH open an SQL database of at most max connections
       (std/sql's URLs), make the tables of the kinds it lacks, and add the columns of new fields: a new field needs no
       migration, a field that changed its type stops here (an Err of Code "invalid" naming it). files is where the bytes
       of Files go on SQL: "file:DIR" (by default "file:files", beside the program) or "s3://bucket/prefix?region=...".
-      ns puts every table in a schema of PostgreSQL or a database of MySQL, made when missing (a test's own). *)
+      ns puts every table in a schema of PostgreSQL or a database of MySQL, made when missing (a test's own).
+      migrations, the changes of fields that come before these kinds (Rename, Migrate, Drop, Alter), made first, each
+      once whatever the programs that start: give them at every start, and each one done does nothing. *)
   if text.StartsWith("cepheus://", url)
-    return cepheus.Connect(url, kinds, token = token, ca = ca)
+    return cepheus.Connect(url, kinds, token = token, ca = ca, migrations = migrations)
   end
-  openSql(url, kinds, files, max, ns)
+  openSql(url, kinds, files, max, ns, changes = migrations)
 end
+
+(** A change of the schema, given to Open or Fork (migrations): the field to (Client.FullName) is the one that was
+    named from ("Name"), its values kept, and a program that declares the old name is refused with what became of it.
+    On Cepheus, cepheus.Rename; on SQL, ALTER TABLE ... RENAME COLUMN (the field's table of values renamed, for many),
+    its audit column and its indexes too. Built on Django's RenameField (BSD).
+
+      Rename("Name", Kind("client", {FullName: Text()}).FullName) then dict.Get("Change") --> "rename" *)
+Rename(from, to) = cepheus.Rename(from, to)
+
+(** A change of the schema, given to Open or Fork (migrations): the field becomes what its kind declares now (another
+    type), each value made by fn (missing: no value; an Err stops the start, and the change goes on from there at the
+    next). The writes go on meanwhile, and one program fills while the others wait. On Cepheus, cepheus.Migrate; on
+    SQL, pgroll's expand and contract (Apache-2.0): a column of the new type filled in batches, each row written only
+    if its old value is still the one converted, then the switch in one transaction that stops the writes; on SQLite
+    the switch makes the table again (sqlite.org/lang_altertable.html, section 7). On SQL, a field of one value.
+
+      Migrate(Kind("client", {Age: Int()}).Age, x -> text.Number(x)) then dict.Get("Change") --> "migrate" *)
+Migrate(field, fn) = cepheus.Migrate(field, fn)
+
+(** A change of the schema, given to Open or Fork (migrations): the field named name, which the kind no longer
+    declares, taken away; its history stays (Cepheus's facts, the audit table's column). On SQL, ALTER TABLE ... DROP
+    COLUMN (its table of values dropped, for many). Built on Django's RemoveField (BSD).
+
+      Drop(Kind("client", {Name: Text()}), "Fax") then dict.Get("Change") --> "drop" *)
+Drop(kind, name) = cepheus.Drop(kind, name)
+
+(** A change of the schema, given to Open or Fork (migrations): the field becomes what its kind declares now of the
+    rest, unique or not, a Link's to and onDelete, within, search; what it holds is checked against it (a link's
+    value, a thing of its kind; a unique value, once). On SQL, its indexes are made as declared at every start; this
+    checks what is there.
+
+      Alter(Kind("client", {Email: Text(unique = true)}).Email) then dict.Get("Change") --> "alter" *)
+Alter(field) = cepheus.Alter(field)
 
 defn Backend(db)
   (** The backend of a database: "cepheus", "postgres", "mysql" or "sqlite".
@@ -310,10 +345,11 @@ defn Erase(owner, db, kind = missing, by = 0, why = "")
   if isSql(db) traced("erase", db, () -> sqlEraseThing(kind, owner, db, by, why)) else cepheus.Erase(owner, db, kind = kind, by = by, why = why) end
 end
 
-defn Fork(from, kinds = [])
+defn Fork(from, kinds = [], migrations = [])
   (** A database that starts as another, whose writes go nowhere: of Empty or a database of Cepheus, Cepheus's fork in
-      memory; of a database on SQL, a transaction rolled back at Close (the database of a GET in dev). *)
-  if isSql(from) sqlFork(from) else cepheus.Fork(from, kinds) end
+      memory, its migrations made before its kinds are declared, as Open's; of a database on SQL, a transaction rolled
+      back at Close (the database of a GET in dev), with the schema of its database. *)
+  if isSql(from) sqlFork(from) else cepheus.Fork(from, kinds, migrations = migrations) end
 end
 
 defn Close(x)

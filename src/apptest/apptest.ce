@@ -86,11 +86,11 @@ defn freshDb(url, a)
   files = "file:$folder/files-$tag"
   if url == "sqlite" or text.StartsWith("sqlite:", url)
     u = "sqlite:$folder/db-$tag.db"
-    return result.Ok({Db: data.Open(u, a.Kinds, files = files)?, Url: u, Files: files})
+    return result.Ok({Db: data.Open(u, a.Kinds, files = files, migrations = dict.GetOr("Changes", [], a))?, Url: u, Files: files})
   end
   (* t, the second it was made, and the tag: a tool drops those of the tests that ended, by their age *)
   ns = "t$(math.Div(math.Floor(sys.Now()), 1))_$tag"
-  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = ns)?, Url: url, Files: files})
+  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = ns, migrations = dict.GetOr("Changes", [], a))?, Url: url, Files: files})
 end
 
 defn made(t)

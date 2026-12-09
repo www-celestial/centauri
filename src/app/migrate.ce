@@ -1,14 +1,16 @@
 (* Migrations: the moves of data a change of the schema needs, named, in order, each run once whatever the processes
    and servers that start: the first writes its fact, unique by name, and runs it, the others wait for its fact
    "done"; one that dies leaves it to another once its lease passes. Adding a field or a kind needs none: Connect
-   declares what is missing. What Cepheus's proposal A2 would do (rename a field, change its type, drop it) is not
-   built: Rename, Retype and Drop say so and stop the start, with the way that works without it: add the new field,
-   fill it (Fill), move the readers to it, then stop writing the old one (expand, then contract). *)
+   declares what is missing. A change of a field (Rename, Retype, Drop, Alter) is made when the database opens, before
+   the kinds are declared (data.Open's migrations): on Cepheus by its own changes (cepheus.Change), on SQL by ALTER
+   TABLE and, for a type, expand and contract (pgroll's design); each once, the others wait. *)
 use src/app/data
+use std/bug
 use std/dict
 use std/fiber
 use std/list
 use std/log
+use std/math
 use std/result
 use std/sys
 use std/text
@@ -60,19 +62,88 @@ defn filled(kind, field, f, over, batch, env)
   end
 end
 
-defn a2(what, how)
-  (** The run of a migration that needs Cepheus's A2: an Err that says so, and the way without it. *)
-  env -> result.Err({Kind: "migration", Message: "$what needs Cepheus's proposal A2 ($how), which is not built. Without it: add the new field beside the old one, fill it (app.Fill), make the app read the new one, then stop writing the old one; the old facts stay in the history."})
+defn changed(name, change)
+  (** A migration of a change of a field: made when the database opens (data.Open's migrations, which app.Run and
+      apptest.Start give it), before the kinds are declared; its run, once the app started, only marks it done. *)
+  {Name: name, Run: env -> result.Ok(missing), Change: change}
 end
 
-(** A field renamed: not possible before Cepheus's A2; the start stops and says how to do without. *)
-Rename(kind, from, to) = Migration("rename $(dict.GetOr("name", "", kind))/$from to $to", a2("Renaming $(dict.GetOr("name", "", kind))/$from to $to", "Rename"))
+defn Rename(kind, from, to)
+  (** A field renamed: kind as the app declares it now, with the field to, which was named from; its values, its
+      history and its id stay, and a version of the app that declares from is refused, told what became of it. One group
+      on Cepheus (cepheus.Rename), ALTER TABLE ... RENAME COLUMN on SQL.
 
-(** The type of a field changed: not possible before Cepheus's A2; the start stops and says how to do without. *)
-Retype(kind, field, type) = Migration("retype $(dict.GetOr("name", "", kind))/$field", a2("Changing the type of $(dict.GetOr("name", "", kind))/$field", "Migrate"))
+        Rename(Kind("client", {Town: data.Text()}), "City", "Town").Name --> "rename client/City to Town" *)
+  name = dict.GetOr("name", "", kind)
+  bug.Assert(declares(kind, to), "app.Rename($name, $from, $to): the kind declares no $to; give the kind as the app declares it now.")
+  changed("rename $name/$from to $to", data.Rename("$name/$from", kind[to]))
+end
 
-(** A field taken away: not possible before Cepheus's A2; the start stops and says how to do without. *)
-Drop(kind, field) = Migration("drop $(dict.GetOr("name", "", kind))/$field", a2("Taking away $(dict.GetOr("name", "", kind))/$field", "Drop"))
+declares(kind, field) = dict.Has(field, dict.GetOr("fields", {}, kind))   (* Does the kind declare this field? *)
+
+defn Retype(kind, field, convert)
+  (** A field that changed its type: kind as the app declares it now, the field of the new type, and convert, a
+      function of an old value that gives the new one (missing: no value; an Err stops the start, and the change goes
+      on from where it stopped at the next), or the name of the new type for the obvious conversions ("text", "int",
+      "float", "bool": a text read as a number, a number written, 0 and 1 as Bools; what isn't one is an Err). The
+      field is filled while the writes go on, then switched: Cepheus's Migrate, or a column of the new type on SQL
+      (expand and contract, as pgroll). Keep one Retype of a field in the app: it converts to what the kind declares now.
+
+        Retype(Kind("client", {Age: data.Int()}), "Age", "int").Name --> "retype client/Age" *)
+  name = "$(dict.GetOr("name", "", kind))/$field"
+  bug.Assert(declares(kind, field), "app.Retype($name): the kind declares no $field; give the kind as the app declares it now.")
+  declared = dict.GetOr(field, {}, dict.GetOr("fields", {}, kind))
+  fn = if value.IsText(convert) (x -> asType(convert, x, name, declared)) else convert end
+  changed("retype $name", data.Migrate(kind[field], fn))
+end
+
+defn asType(to, x, name, declared)
+  (** A value converted to a type by its name: the value, or an Err. *)
+  wrong = () -> result.Err({Kind: "migration", Message: "retype $name: $(value.Text(x, most = 40)) is no $to; give app.Retype a function for it"})
+  if dict.GetOr("Type", to, declared) != to
+    return result.Err({Kind: "migration", Message: "retype $name: the kind declares it $(dict.Get("Type", declared)), not $to"})
+  end
+  n = if value.IsText(x) text.Number(text.Trim(x)) else if value.IsBool(x) (if x 1 else 0 end) else x end
+  if to == "text"
+    return if value.IsText(x) x else if value.IsBool(x) (if x "true" else "false" end) else value.Text(x) end
+  end
+  if to == "int"
+    return if value.IsInt(n) n else if value.IsNumber(n) and math.Floor(n) == n math.Div(n, 1) else wrong() end
+  end
+  if to == "float"
+    return if value.IsNumber(n) n + 0.0 else wrong() end
+  end
+  if to == "bool"
+    if value.IsBool(x)
+      return x
+    end
+    if value.IsText(x) and text.Lower(text.Trim(x)) in ["true", "false"]
+      return text.Lower(text.Trim(x)) == "true"
+    end
+    return if value.IsNumber(n) and (n == 0 or n == 1) n == 1 else wrong() end
+  end
+  wrong()
+end
+
+defn Drop(kind, field)
+  (** A field taken away: kind as the app declares it now, without it. Its values go (its history stays: Cepheus's
+      facts, the audit table's column), and a version that declares it is refused, told it was dropped.
+
+        Drop(Kind("client", {Name: data.Text()}), "Fax").Name --> "drop client/Fax" *)
+  name = dict.GetOr("name", "", kind)
+  bug.Assert(not declares(kind, field), "app.Drop($name, $field): the kind declares it still; a field is dropped once the kind no longer names it.")
+  changed("drop $name/$field", data.Drop(kind, field))
+end
+
+defn Alter(kind, field)
+  (** A field whose rest changed: unique or not, a link's to and onDelete, within, search, as the kind declares it now;
+      what it holds is checked against it (a link's values, things of its kind; a unique value, once).
+
+        Alter(Kind("client", {Email: data.Text(unique = true)}), "Email").Name --> "alter client/Email" *)
+  name = dict.GetOr("name", "", kind)
+  bug.Assert(declares(kind, field), "app.Alter($name, $field): the kind declares no $field; give the kind as the app declares it now.")
+  changed("alter $name/$field", data.Alter(kind[field]))
+end
 
 (* The seconds a migration's lease lasts, renewed every third of it while it runs. *)
 leaseOf = 60
@@ -178,5 +249,5 @@ defn Retyped(message)
   if not value.IsText(message) or not text.Contains("declared already as another kind of property", message)
     return missing
   end
-  "$message: a field changed its type (or became unique or many). That needs Cepheus's proposal A2, which is not built. Without it: keep the field as it was, add a new one of the new type, fill it with a migration (app.Fill), make the app read the new one, then stop writing the old one."
+  "$message: a field changed its type, or became unique or many. Give the app the change, among a module's migrations: app.Retype(Kind, \"Field\", convert) for its type (or many), app.Alter(Kind, \"Field\") for unique, a link's to or onDelete, within; it is made when the database opens."
 end

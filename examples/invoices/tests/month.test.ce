@@ -188,7 +188,7 @@ end
 
 defn isSchemaChangedWithoutAStop()
   (** Tutorial 11: the clients made before Country existed get FR by the migration, once, before the new version
-      serves; a client made by the new version gives its own; a rename is refused until Cepheus has A2. *)
+      serves; a client made by the new version gives its own. *)
   db = data.Fork(data.Empty, invoices.App.Kinds)?
   tenant = data.Insert(auth.Tenant, {Name: "Martin & Co", Search: "martin & co", Created: now}, db)?
   old = data.Insert(invoices.Client, {Tenant: tenant, Name: "Old client", Search: "old client", Email: "old@example.com", Key: "$tenant/old@example.com", City: "Lyon"}, db)?
@@ -200,7 +200,5 @@ defn isSchemaChangedWithoutAStop()
   t = office()?
   be = t.Ada.Call(e.AddClient, {Name: "Bo", Email: "bo@example.com", City: "Liège", Country: "BE"})?
   fr = t.Ada.Call(e.AddClient, {Name: "Cy", Email: "cy@example.com"})?
-  renamed = app.Of([invoices.Module, app.Module("later", migrations = [app.Rename(invoices.Client, "City", "Town")])], name = "x", roles = invoices.Roles)
-  refused = app.Migrate(renamed, env)
-  be.Country == "BE" and fr.Country == "FR" and result.IsErr(refused) and text.Contains("A2", refused.Error.Message)
+  be.Country == "BE" and fr.Country == "FR"
 end

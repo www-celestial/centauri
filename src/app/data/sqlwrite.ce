@@ -20,6 +20,11 @@ defn sqlError(e, db)
     return e
   end
   c = dict.GetOr("Code", "", e)
+  m = dict.GetOr("Message", "", e)
+  if c in ["42703", "42S22", "1054"] or text.Contains("no such column", m)
+    (* a column this program knows is gone: a newer version renamed, changed or dropped its field *)
+    return {Kind: "data", Code: "invalid", Message: "$m: a field of this program's is no longer in the database: $older", Sql: c}
+  end
   code = if c == "23505" "unique" else if c in ["40001", "40P01"] "conflict" else if c in ["57014", "timeout"] "timeout"
     else if c == "pool" "busy" else if text.StartsWith("08", c) or c in ["closed", "connect", "io"] "unreachable" else "invalid" end
   {Kind: "data", Code: code, Message: dict.GetOr("Message", "", e), Sql: c}

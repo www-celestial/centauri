@@ -1,0 +1,489 @@
+(* The changes of a field on SQL, Cepheus's (Rename, Migrate, Drop, Alter of the package cepheus/cesia/cepheus) made
+   with SQL at the start, before the kinds are brought up to date, as Cepheus makes them before its kinds are declared.
+   A rename is ALTER TABLE ... RENAME COLUMN and a drop DROP COLUMN, in the transaction of the schema, under its lock;
+   Django's RenameField and RemoveField (django/db/backends/base/schema.py, BSD) do the same. A change of type is
+   pgroll's expand and contract (xataio/pgroll, Apache-2.0): a column of the new type beside the old one, filled in
+   batches while the writes go on, a row written only if its old value is still the one converted, then passes again
+   over the rows written since, as gh-ost copies a table (github/gh-ost, MIT); then the switch, in one transaction
+   under a lock that stops the writes: the last rows, the old column dropped and the new one given its name. On SQLite,
+   whose ALTER TABLE changes no column's type, the switch makes the table again, as sqlite.org/lang_altertable.html
+   says (section 7, Making Other Kinds Of Table Schema Changes). One process fills, under a lease of centauri_changes
+   (30 seconds, renewed at each batch, as Cepheus's own changes take theirs); the others wait for the switch, or take
+   the lease once it passed. The names a field had stay in the record of its kind, centauri_kinds: a program that
+   declares one is told what became of it. *)
+use std/crypto
+use std/dict
+use std/encode
+use std/json
+use std/list
+use std/math
+use std/result
+use std/sql
+use std/sys
+use std/text
+use std/value
+
+leaseFor = 30   (* The seconds of a filler's lease, renewed at each batch. *)
+
+batchOf = 500   (* The rows a batch of a fill converts. *)
+
+older = "this program's schema is older than the database's: start it with the new one"   (* As Cepheus says it. *)
+
+nowMs() = toInt(sys.Now() * 1000)   (* The time, in milliseconds, as the leases keep it. *)
+
+isMark(s) = value.IsDict(s) and (dict.Has("Renamed", s) or dict.Has("Dropped", s))   (* A name a field no longer has. *)
+
+defn became(kind, name, was)
+  (** What became of a field's former name, following its renames: the words of a program that declares it. *)
+  cur = name
+  s = dict.Get(name, was)
+  n = 0
+  while value.IsDict(s) and dict.Has("Renamed", s) and n < 64
+    cur = s.Renamed
+    s = dict.Get(cur, was)
+    n += 1
+  end
+  what = if cur == name "was dropped" else if isMark(s) "was renamed $kind/$cur, and $kind/$cur was dropped" else "was renamed $kind/$cur" end
+  "$kind/$name $what (a change of the schema): $older"
+end
+
+defn changesIn(db, known)
+  (** The changes given to Open, in order, on the schema, in the transaction of sync: an Ok of {Known, Pending}, the
+      record of the kinds after them and the changes of type that wait for their fill. *)
+  st = {Known: known, Pending: []}
+  for c in db.Changes
+    what = dict.GetOr("Change", "", c)
+    if not (what in ["rename", "migrate", "drop", "alter"])
+      return fault("invalid", "a change of the schema is made by data.Rename, Migrate, Drop or Alter")
+    end
+    st = if what == "rename" renameIn(c, st, db)? else if what == "migrate" retypeIn(c, st, db)? else if what == "drop" dropIn(c, st, db)? else alterIn(c, st, db)? end
+  end
+  result.Ok(st)
+end
+
+defn saveKind(name, shapes, db)
+  (** The record of a kind's fields written again. *)
+  d = db.Dialect
+  sql.Exec("delete from $(tbl("centauri_kinds", db)) where $(q("name", d)) = ?", [name], db.Sql)?
+  sql.Exec("insert into $(tbl("centauri_kinds", db)) ($(q("name", d)), $(q("fields", d))) values (?, ?)", [name, json.Text(shapes)], db.Sql)
+end
+
+defn underWay(name, db)
+  (** Is the change of type of this name (kind/Field) under way? *)
+  r = sql.One("select $(q("name", db.Dialect)) from $(tbl("centauri_changes", db)) where $(q("name", db.Dialect)) = ?", ["retype $name"], db.Sql)?
+  result.Ok(not value.IsMissing(r))
+end
+
+defn columnThere(table, column, db)
+  (** Has this table a column of this name? *)
+  d = db.Dialect
+  if d == "sqlite"
+    return sql.One("select name from pragma_table_info(?) where name = ?", [table, column], db.Sql) then result.MapOk(r -> not value.IsMissing(r))
+  end
+  schema = if value.IsMissing(db.Ns) (if d == "postgres" "current_schema()" else "database()" end) else "?" end
+  params = if value.IsMissing(db.Ns) [table, column] else [db.Ns, table, column] end
+  sql.One("select column_name from information_schema.columns where table_schema = $schema and table_name = ? and column_name = ?", params, db.Sql)
+    then result.MapOk(r -> not value.IsMissing(r))
+end
+
+defn unindexed(kind, col, s, db)
+  (** The indexes of a field of one value taken away (its own, its link's, within, search), by the shape s it had. *)
+  for n in ["$(kind)__$(col)__u", "$(kind)__$col", "$(kind)__$(col)__w", "$(kind)__$(col)__search"]
+    dropIndex(n, kind, db)?
+  end
+  if value.IsText(dict.Get("Search", s))
+    if db.Dialect == "mysql" and columnThere(kind, "$(col)__ft", db)?
+      sql.Script("alter table $(tbl(kind, db)) drop column $(q("$(col)__ft", "mysql"))", db.Sql)?
+    end
+    if db.Dialect == "sqlite"
+      n = "$(kind)__search"
+      sql.Script(text.Join(";\n", ["drop trigger if exists $(q("$(n)_ai", "sqlite"))", "drop trigger if exists $(q("$(n)_ad", "sqlite"))",
+        "drop trigger if exists $(q("$(n)_au", "sqlite"))", "drop table if exists $(q(n, "sqlite"))"]), db.Sql)?
+    end
+  end
+  result.Ok(missing)
+end
+
+defn searchAgain(k, s, f, db)
+  (** SQLite: the kind's table of search made again when a field that had search lost it and others have it. *)
+  if db.Dialect == "sqlite" and value.IsText(dict.Get("Search", s)) and not value.IsText(dict.Get("Search", f)) and value.Len(k.Search) > 0
+    return fts(k, db)
+  end
+  result.Ok(missing)
+end
+
+defn renameIn(c, st, db)
+  (** A rename: the field's column (or table of values), its column of the audit table and its indexes, renamed. *)
+  f = propOf(c.To, db)?
+  from = c.From
+  if text.Contains("/", from)
+    parts = text.Split("/", from)
+    if parts[1] != f.Kind
+      return fault("invalid", "rename $from $(f.Kind)/$(f.Field): on SQL a field stays in its kind")
+    end
+    from = parts[2]
+  end
+  what = "rename $(f.Kind)/$from $(f.Kind)/$(f.Field)"
+  was = dict.Get(f.Kind, st.Known)
+  if value.IsMissing(was)
+    return result.Ok(st)   (* a kind new to the database: nothing had the name *)
+  end
+  a = dict.Get(from, was)
+  b = dict.Get(f.Field, was)
+  if value.IsMissing(a) or isMark(a)
+    return result.Ok(st)   (* done, or nothing of that name *)
+  end
+  if not value.IsMissing(b)
+    return fault("invalid", if isMark(b) "$what: $(f.Field) was the name of another field; a name is never given to another field (a program that has it would read the wrong one)"
+      else "$what: both are fields; a rename gives a name no field has" end)
+  end
+  if underWay("$(f.Kind)/$from", db)?
+    return fault("invalid", "$what: a change of its type is under way: it ends before another starts")
+  end
+  d = db.Dialect
+  k = db.Kinds[f.Kind]
+  old = snake(from)
+  if a.Many
+    side = "$(f.Kind)__$old"
+    dropIndex("$(side)__id", side, db)?
+    dropIndex("$(side)__value", side, db)?
+    sql.Script("alter table $(tbl(side, db)) rename to $(if d == "mysql" tbl(f.Side, db) else q(f.Side, d) end)", db.Sql)?
+    index("$(f.Side)__id", f.Side, ["id", "value"], true, db)?
+    index("$(f.Side)__value", f.Side, ["value"], false, db)?
+  else
+    unindexed(f.Kind, old, a, db)?
+    sql.Script("alter table $(tbl(f.Kind, db)) rename column $(q(old, d)) to $(q(f.Column, d))", db.Sql)?
+    within = if value.IsText(dict.Get("Within", a)) and dict.Has(a.Within, k.ByField) a.Within else missing end
+    addField(k, f then dict.Put("Unique", a.Unique) then dict.Put("Within", within) then dict.Put("Search", dict.Get("Search", a)), db, false)?
+  end
+  h = "$(f.Kind)__history"
+  if tableThere(h, db)? and columnThere(h, old, db)?
+    sql.Script("alter table $(tbl(h, db)) rename column $(q(old, d)) to $(q(f.Column, d))", db.Sql)?
+  end
+  shapes = was then dict.Put(from, {Renamed: f.Field}) then dict.Put(f.Field, a)
+  saveKind(f.Kind, shapes, db)?
+  result.Ok(dict.Put("Known", dict.Put(f.Kind, shapes, st.Known), st))
+end
+
+defn dropIn(c, st, db)
+  (** A drop: the field's column (or table of values) and its indexes gone; its column of the audit table stays, the
+      history of its values. *)
+  kind = dict.Get("name", c.Kind)
+  field = c.Field
+  what = "drop $kind/$field"
+  was = dict.Get(kind, st.Known)
+  a = if value.IsMissing(was) missing else dict.Get(field, was) end
+  if value.IsMissing(a) or isMark(a)
+    return result.Ok(st)
+  end
+  k = dict.Get(kind, db.Kinds)
+  if not value.IsMissing(k) and dict.Has(field, k.ByField)
+    return fault("invalid", "$what: the kind declares it still; a field is dropped once its kind no longer names it")
+  end
+  if underWay("$kind/$field", db)?
+    return fault("invalid", "$what: a change of its type is under way: it ends before another starts")
+  end
+  d = db.Dialect
+  col = snake(field)
+  shapes = was
+  if a.Many
+    sql.Script("drop table if exists $(tbl("$(kind)__$col", db))", db.Sql)?
+  else
+    unindexed(kind, col, a, db)?
+    for p in dict.Pairs(was)
+      if not isMark(p.Value) and dict.Get("Within", p.Value) == field
+        dropIndex("$(kind)__$(snake(p.Key))__w", kind, db)?   (* within the field dropped: made again as declared now *)
+        shapes = dict.Put(p.Key, dict.Put("Within", missing, p.Value), shapes)
+      end
+    end
+    sql.Script("alter table $(tbl(kind, db)) drop column $(q(col, d))", db.Sql)?
+    if not value.IsMissing(k)
+      searchAgain(k, a, {}, db)?
+    end
+  end
+  shapes = dict.Put(field, {Dropped: true}, shapes)
+  saveKind(kind, shapes, db)?
+  result.Ok(dict.Put("Known", dict.Put(kind, shapes, st.Known), st))
+end
+
+defn alterIn(c, st, db)
+  (** An alter: on SQL, unique, within and search are the indexes that the start makes as the kind declares them, and
+      a link's kind and onDelete are read at each write; what is there already is checked here: a value of a link to
+      a thing of its kind, a unique value once. *)
+  f = propOf(c.Field, db)?
+  d = db.Dialect
+  what = "alter $(f.Kind)/$(f.Field)"
+  was = dict.Get(f.Kind, st.Known)
+  a = if value.IsMissing(was) missing else dict.Get(f.Field, was) end
+  if value.IsMissing(a) or isMark(a)
+    return result.Ok(st)
+  end
+  table = if f.Many f.Side else f.Kind end
+  col = q(if f.Many "value" else f.Column end, d)
+  id = q("id", d)
+  if f.Type == "link" and value.IsText(f.To)
+    there = tableThere(f.To, db)?
+    others = if there " and not exists (select 1 from $(tbl(f.To, db)) y where y.$id = x.$col)" else "" end
+    bad = sql.One("select x.$id as i, x.$col as v from $(tbl(table, db)) x where x.$col is not null$others limit 1", [], db.Sql)?
+    if not value.IsMissing(bad)
+      return fault("invalid", "$what: #$(numberOf(bad.I)) links to #$(numberOf(bad.V)), which is no $(f.To)")
+    end
+  end
+  if f.Unique and not a.Unique
+    twice = sql.One("select $col as v from $(tbl(table, db)) where $col is not null group by $col having count(*) > 1 limit 1", [], db.Sql)?
+    if not value.IsMissing(twice)
+      return fault("unique", "$what: two things have $(json.Text(twice.V)); a unique field has each value once")
+    end
+  end
+  result.Ok(st)
+end
+
+defn retypeIn(c, st, db)
+  (** A change of type: its two columns added and its record of centauri_changes made (expand), or found under way;
+      the fill and the switch come once the transaction of the schema is over. *)
+  f = propOf(c.Field, db)?
+  name = "$(f.Kind)/$(f.Field)"
+  was = dict.Get(f.Kind, st.Known)
+  a = if value.IsMissing(was) missing else dict.Get(f.Field, was) end
+  if value.IsMissing(a) or isMark(a)
+    return result.Ok(st)
+  end
+  going = underWay(name, db)?
+  same = a.Type == f.Type and a.Many == f.Many and (f.Type != "money" or dict.Get("Scale", a) == f.Scale)
+  if same and not going
+    return result.Ok(st)
+  end
+  if a.Many or f.Many
+    return fault("unavailable", "migrate $name: on SQL a change of type is of a field of one value; one of many values (or that becomes so) is changed as expand and contract by hand: a new field, a migration that fills it (app.Fill), then the old one dropped")
+  end
+  if not going
+    d = db.Dialect
+    t = tbl(f.Kind, db)
+    for col in [{Name: "$(f.Column)__new", Type: colType(f, d)}, {Name: "$(f.Column)__from", Type: colType({Type: a.Type, Unique: false}, d)}]
+      if not columnThere(f.Kind, col.Name, db)?
+        sql.Script("alter table $t add column $(q(col.Name, d)) $(col.Type)", db.Sql)?
+      end
+    end
+    sql.Exec("insert into $(tbl("centauri_changes", db)) ($(q("name", d)), $(q("until", d)), $(q("cursor", d)), $(q("pass", d))) values (?, 0, 0, 1)",
+      ["retype $name"], db.Sql)?
+  end
+  result.Ok(dict.Put("Pending", list.Append({Name: "retype $name", Field: name, Info: f, Old: a, Fn: c.Fn}, st.Pending), st))
+end
+
+defn distinct(a, b, d)
+  (** SQL: are two columns' values different, NULL counting as a value? *)
+  match d
+    "postgres" -> "$a is distinct from $b"
+    "mysql" -> "not ($a <=> $b)"
+    else -> "$a is not $b"
+  end
+end
+
+sameAs(a, d) = match d "postgres" -> "$a is not distinct from ?" "mysql" -> "$a <=> ?" else -> "$a is ?" end   (* A column equal to a parameter, NULL too. *)
+
+defn convertedOf(p, raw, db)
+  (** The new column's value of an old one, by the change's function: an Ok of it (missing for no value), the Err the
+      function gave, or an Err when it gave a value of another type than the field's. *)
+  x = fromSql(p.Old.Type, dict.Get("Scale", p.Old), raw)
+  if value.IsMissing(x)
+    return result.Ok(missing)
+  end
+  y = p.Fn(x)
+  if result.IsErr(y) or value.IsMissing(y)
+    return if value.IsMissing(y) result.Ok(missing) else y end
+  end
+  v = toSql(p.Info, y, db.Dialect)
+  if result.IsErr(v)
+    return fault("invalid", "migrate $(p.Field): the function gave $(typeName(y)) for $(typeName(x)): $(v.Error.Message)")
+  end
+  v
+end
+
+defn holderId()
+  (** The name of this process's lease: random, so that two opens of one program don't share it. *)
+  encode.Hex(crypto.Random(8, crypto.Open()?))
+end
+
+defn carried(p, db)
+  (** A change of type waiting for its fill, to its end: filled and switched here when this process takes its lease,
+      else waited for until the process that has it switches it, or its lease passes and this one takes it. *)
+  me = holderId()
+  d = db.Dialect
+  cs = tbl("centauri_changes", db)
+  while true
+    now = nowMs()
+    took = sql.Exec("update $cs set $(q("holder", d)) = ?, $(q("until", d)) = ? where $(q("name", d)) = ? and ($(q("holder", d)) is null or $(q("until", d)) < ?)",
+      [me, now + leaseFor * 1000, p.Name, now], db.Sql)?
+    if took.Changed == 1
+      out = filledOf(p, me, db)
+      if result.IsErr(out)
+        _ = sql.Exec("update $cs set $(q("holder", d)) = null, $(q("until", d)) = 0 where $(q("name", d)) = ? and $(q("holder", d)) = ?", [p.Name, me], db.Sql)
+        return out
+      end
+      if out.Value == "done"
+        return result.Ok(missing)
+      end
+    else
+      there = sql.One("select $(q("name", d)) from $cs where $(q("name", d)) = ?", [p.Name], db.Sql)?
+      if value.IsMissing(there)
+        return result.Ok(missing)
+      end
+      sys.Sleep(0.2)
+    end
+  end
+end
+
+defn filledOf(p, me, db)
+  (** The fill, from where the record says it stopped, then the switch: an Ok of "done", or of "lost" when the lease
+      passed to another. A row is written only if its old value is still the one read (else a pass after takes it);
+      a pass that converts fewer than a batch of rows ends with the switch, which converts the last ones. *)
+  f = p.Info
+  d = db.Dialect
+  t = tbl(f.Kind, db)
+  id = q("id", d)
+  col = q(f.Column, d)
+  nw = q("$(f.Column)__new", d)
+  fr = q("$(f.Column)__from", d)
+  cs = tbl("centauri_changes", db)
+  at = sql.One("select $(q("cursor", d)) as c, $(q("pass", d)) as p from $cs where $(q("name", d)) = ?", [p.Name], db.Sql)?
+  if value.IsMissing(at)
+    return result.Ok("done")
+  end
+  cursor = numberOf(at.C)
+  pass = numberOf(at.P)
+  found = 0
+  while true
+    rows = sql.Query("select $id as i, $col as v from $t where $id > ? and $(distinct(col, fr, d)) order by $id limit $batchOf", [cursor], db.Sql)?
+    if value.Len(rows) == 0
+      if found < batchOf
+        return switched(p, me, db)
+      end
+      pass += 1
+      cursor = 0
+      found = 0
+    else
+      for r in rows
+        y = convertedOf(p, r.V, db)?
+        sql.Exec("update $t set $nw = ?, $fr = $col where $id = ? and $(sameAs(col, d))", [y, r.I, r.V], db.Sql)?
+      end
+      found += value.Len(rows)
+      cursor = numberOf(rows[value.Len(rows)].I)
+    end
+    kept = sql.Exec("update $cs set $(q("until", d)) = ?, $(q("cursor", d)) = ?, $(q("pass", d)) = ? where $(q("name", d)) = ? and $(q("holder", d)) = ?",
+      [nowMs() + leaseFor * 1000, cursor, pass, p.Name, me], db.Sql)?
+    if kept.Changed == 0
+      return result.Ok("lost")
+    end
+  end
+end
+
+defn switched(p, me, db)
+  (** The switch, in one transaction under the lock of the schema and one that stops the table's writes. *)
+  sql.Transaction(tx -> switchedIn(p, me, dict.Put("Sql", tx, db)), db.Sql)
+end
+
+defn switchedIn(p, me, db)
+  d = db.Dialect
+  f = p.Info
+  ns = if value.IsMissing(db.Ns) "" else db.Ns end
+  if d == "postgres"
+    sql.One("select pg_advisory_xact_lock(7400, hashtext(?)) as l", [ns], db.Sql)?
+    sql.Script("lock table $(tbl(f.Kind, db)) in exclusive mode", db.Sql)?
+  end
+  if d != "mysql"
+    return switchBody(p, me, db)
+  end
+  (* MySQL: its DDL commits by itself, so the writes are stopped by LOCK TABLES, which names every table used under it *)
+  tables = [f.Kind, "centauri_kinds", "centauri_changes"]
+  if tableThere("$(f.Kind)__history", db)?
+    tables = list.Append("$(f.Kind)__history", tables)
+  end
+  sql.One("select get_lock(md5(concat('centauri.', database(), '.', ?)), 60) as l", [ns], db.Sql)?
+  locked = sql.Script("lock tables $(text.Join(", ", ["$(tbl(x, db)) write" for x in tables]))", db.Sql)
+  out = if result.IsErr(locked) locked else switchBody(p, me, db) end
+  _ = sql.Script("unlock tables", db.Sql)
+  _ = sql.One("select release_lock(md5(concat('centauri.', database(), '.', ?))) as l", [ns], db.Sql)
+  out
+end
+
+defn switchBody(p, me, db)
+  (** The last rows converted, the old column dropped and the new one named as it, the field's indexes made again,
+      its audit column made anew (the old one keeps the history of the old values, under a name of its own), its
+      record changed, and the change's record gone. *)
+  d = db.Dialect
+  f = p.Info
+  a = p.Old
+  k = db.Kinds[f.Kind]
+  t = tbl(f.Kind, db)
+  id = q("id", d)
+  col = q(f.Column, d)
+  nw = q("$(f.Column)__new", d)
+  fr = q("$(f.Column)__from", d)
+  cs = tbl("centauri_changes", db)
+  mine = sql.One("select $(q("holder", d)) as h from $cs where $(q("name", d)) = ?", [p.Name], db.Sql)?
+  if value.IsMissing(mine) or mine.H != me
+    return result.Ok("lost")
+  end
+  rows = sql.Query("select $id as i, $col as v from $t where $(distinct(col, fr, d))", [], db.Sql)?
+  for r in rows
+    y = convertedOf(p, r.V, db)?
+    sql.Exec("update $t set $nw = ?, $fr = $col where $id = ?", [y, r.I], db.Sql)?
+  end
+  unindexed(f.Kind, f.Column, a, db)?
+  if d == "sqlite"
+    rebuilt(k, f, db)?
+  else
+    sql.Script("alter table $t drop column $col", db.Sql)?
+    sql.Script("alter table $t rename column $nw to $col", db.Sql)?
+    sql.Script("alter table $t drop column $fr", db.Sql)?
+  end
+  h = "$(f.Kind)__history"
+  if tableThere(h, db)?
+    if columnThere(h, f.Column, db)?
+      sql.Script("alter table $(tbl(h, db)) rename column $col to $(q("$(f.Column)__was$(math.Div(nowMs(), 1000))", d))", db.Sql)?
+    end
+    sql.Script("alter table $(tbl(h, db)) add column $col $(historyType(f, d))", db.Sql)?
+  end
+  addField(k, f, db, false)?
+  searchAgain(k, a, f, db)?
+  r = sql.One("select $(q("fields", d)) as f from $(tbl("centauri_kinds", db)) where $(q("name", d)) = ?", [f.Kind], db.Sql)?
+  shapes = if value.IsMissing(r) dict.Dict() else json.Parse(r.F)? end
+  saveKind(f.Kind, dict.Put(f.Field, dict.Put("Was", shapeText(a), shapeOf(f)), shapes), db)?
+  sql.Exec("delete from $cs where $(q("name", d)) = ?", [p.Name], db.Sql)?
+  result.Ok("done")
+end
+
+(* SQLite: the storage classes a column of a type keeps, which a CHECK holds it to: a program of the old schema that
+   still runs is refused a value of the old type, rather than given a text in a column of ints. *)
+storedAs(t) = match t "text" -> "'text', 'null'" "float" -> "'real', 'integer', 'null'" else -> "'integer', 'null'" end
+
+defn rebuilt(k, f, db)
+  (** SQLite: the kind's table made again with the field's column of its new type and the new column's values, its
+      indexes and triggers made again, as sqlite.org/lang_altertable.html (section 7) does it: in the transaction, the
+      indexes' and triggers' SQL remembered, the new table made and filled, the old one dropped, the new one renamed,
+      the indexes and triggers made again (its tables have no foreign keys and no views: its steps for them do nothing). *)
+  name = k.Name
+  tmp = "$(name)__rebuilt"
+  kept = sql.Query("select sql as s from sqlite_master where tbl_name = ? and type in ('index', 'trigger') and sql is not null", [name], db.Sql)?
+  cols = sql.Query("select name as n, type as t, pk as p, \"notnull\" as nn from pragma_table_info(?) order by cid", [name], db.Sql)?
+  defs = []
+  names = []
+  froms = []
+  for c in cols
+    if c.N != "$(f.Column)__new" and c.N != "$(f.Column)__from"
+      names = list.Append(q(c.N, "sqlite"), names)
+      if c.N == f.Column
+        defs = list.Append("$(q(c.N, "sqlite")) $(colType(f, "sqlite")) check (typeof($(q(c.N, "sqlite"))) in ($(storedAs(f.Type))))", defs)
+        froms = list.Append(q("$(f.Column)__new", "sqlite"), froms)
+      else
+        defs = list.Append("$(q(c.N, "sqlite")) $(c.T)$(if numberOf(c.P) > 0 " primary key" else "" end)$(if numberOf(c.Nn) == 1 and numberOf(c.P) == 0 " not null" else "" end)", defs)
+        froms = list.Append(q(c.N, "sqlite"), froms)
+      end
+    end
+  end
+  steps = ["create table $(q(tmp, "sqlite")) ($(text.Join(", ", defs)))",
+    "insert into $(q(tmp, "sqlite")) ($(text.Join(", ", names))) select $(text.Join(", ", froms)) from $(q(name, "sqlite"))",
+    "drop table $(q(name, "sqlite"))",
+    "alter table $(q(tmp, "sqlite")) rename to $(q(name, "sqlite"))"]
+  sql.Script(text.Join(";\n", list.Concat(steps, [x.S for x in kept])), db.Sql)
+end

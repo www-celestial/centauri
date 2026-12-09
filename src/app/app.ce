@@ -166,9 +166,11 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   for c in commands
     bug.Assert(value.Len([d for d in commands if d.Name == c.Name]) == 1, "Two commands are named $(c.Name): each command has a name of its own.")
   end
+  (* the changes of fields among the migrations, in order: made when the database opens, before the kinds *)
+  changes = list.Flatten([[mi.Change for mi in dict.GetOr("Migrations", [], m) if not value.IsMissing(dict.Get("Change", mi))] for m in modules])
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
-    Commands: commands, Provide: provide, From: from}
+    Commands: commands, Provide: provide, From: from, Changes: changes}
 end
 
 defn withRunner(modules)
@@ -483,12 +485,14 @@ defn OpenDb(a, s)
   (** The database of an app's settings, with the kinds of its modules: an Ok of {Db, ReadDb}. DatabaseUrl (or
       CepheusUrl) names it: cepheus:// with CepheusToken and CepheusCa, postgres://, mysql:// or mariadb://, sqlite:PATH,
       the bytes of files of SQL kept where FilesUrl says; without either, a fork of Cepheus's Empty in memory. ReadDb is
-      the connection of CepheusReadToken when GetDb is read. *)
+      the connection of CepheusReadToken when GetDb is read. The changes of fields among the migrations of its modules
+      (Rename, Retype, Drop, Alter) are made first, before the kinds are declared. *)
   url = dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)
   if value.IsMissing(url)
     return result.Ok({Db: data.Fork(data.Empty, a.Kinds)?, ReadDb: missing})
   end
-  db = data.Open(url, a.Kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s), files = dict.Get("FilesUrl", s))?
+  db = data.Open(url, a.Kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s), files = dict.Get("FilesUrl", s),
+    migrations = dict.GetOr("Changes", [], a))?
   readDb = if dict.Get("GetDb", s) == "read" data.Open(url, a.Kinds, token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s))? else missing end
   result.Ok({Db: db, ReadDb: readDb})
 end

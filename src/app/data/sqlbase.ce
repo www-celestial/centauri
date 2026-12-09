@@ -218,8 +218,9 @@ defn fromSql(t, scale, v)
   end
 end
 
-defn openSql(url, kinds, files, max, ns)
-  (** An SQL database with these kinds, its schema made or brought up to date. *)
+defn openSql(url, kinds, files, max, ns, changes = [])
+  (** An SQL database with these kinds, its schema made or brought up to date, after the changes of its fields
+      (data.Rename, Migrate, Drop, Alter: sqlchange.ce). *)
   d = dialectOf(url)
   if value.IsMissing(d)
     return fault("url", "A database URL starts with cepheus://, postgres://, mysql://, mariadb:// or sqlite:, not $(text.Slice(1, 12, url))...")
@@ -238,7 +239,7 @@ defn openSql(url, kinds, files, max, ns)
   end
   store = storeOf(if value.IsMissing(files) "file:files" else files end)?
   db = {Sql: pool, Dialect: d.Dialect, Ns: if d.Dialect == "sqlite" missing else ns end, Props: props, Kinds: byName, Store: store,
-    Wake: fiber.Table(8), Rules: fiber.Table(4), Fork: missing, Url: url}
+    Wake: fiber.Table(8), Rules: fiber.Table(4), Fork: missing, Url: url, Changes: changes}
   made = sync(db)
   if result.IsErr(made)
     sql.Close(pool)
@@ -249,14 +250,15 @@ end
 
 defn meta(db)
   (** The tables of the package itself: the counters of ids and groups, the groups (who wrote, when, why), the kinds as
-      they were declared, the keys that seal files. *)
+      they were declared, the keys that seal files, the changes of type under way. *)
   d = db.Dialect
   name = if d == "mysql" "varchar(200)" else "text" end
   ids = "create table if not exists $(tbl("centauri_ids", db)) ($(q("name", d)) $name primary key, $(q("last", d)) bigint not null)"
   groups = "create table if not exists $(tbl("centauri_groups", db)) ($(q("id", d)) bigint primary key, $(q("at", d)) bigint not null, $(q("by", d)) bigint, $(q("why", d)) $(if d == "mysql" "longtext" else "text" end))"
   declared = "create table if not exists $(tbl("centauri_kinds", db)) ($(q("name", d)) $name primary key, $(q("fields", d)) $(if d == "mysql" "longtext" else "text" end) not null)"
   keys = "create table if not exists $(tbl("centauri_file_keys", db)) ($(q("owner", d)) bigint primary key, $(q("key", d)) $(if d == "mysql" "varchar(200)" else "text" end) not null)"
-  [ids, groups, declared, keys]
+  changes = "create table if not exists $(tbl("centauri_changes", db)) ($(q("name", d)) $name primary key, $(q("holder", d)) $name, $(q("until", d)) bigint not null, $(q("cursor", d)) bigint not null, $(q("pass", d)) bigint not null)"
+  [ids, groups, declared, keys, changes]
 end
 
 tableSuffix(db) = if db.Dialect == "mysql" " engine=InnoDB default charset=utf8mb4 collate=utf8mb4_bin" else "" end
@@ -270,10 +272,21 @@ defn sync(db)
   for s in meta(db)
     sql.Script(s, db.Sql)?
   end
-  sql.Transaction(tx -> syncIn(dict.Put("Sql", tx, db)), db.Sql)
+  (* the changes of type found under way are filled and switched out of the transaction, then the schema is seen again *)
+  while true
+    pending = sql.Transaction(tx -> syncIn(dict.Put("Sql", tx, db)), db.Sql)?
+    if value.Len(pending) == 0
+      return result.Ok(missing)
+    end
+    for p in pending
+      carried(p, db)?
+    end
+  end
 end
 
 defn syncIn(db)
+  (** The schema brought up to date in the transaction, under the lock: an Ok of the changes of type that wait for
+      their fill. *)
   d = db.Dialect
   ns = if value.IsMissing(db.Ns) "" else db.Ns end
   if d == "postgres"
@@ -282,6 +295,15 @@ defn syncIn(db)
   if d == "mysql"
     sql.One("select get_lock(md5(concat('centauri.', database(), '.', ?)), 60) as l", [ns], db.Sql)?
   end
+  out = syncBody(db)
+  if d == "mysql"
+    _ = sql.One("select release_lock(md5(concat('centauri.', database(), '.', ?))) as l", [ns], db.Sql)
+  end
+  out
+end
+
+defn syncBody(db)
+  d = db.Dialect
   for c in ["thing", "group"]
     there = sql.One("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", [c], db.Sql)?
     if value.IsMissing(there)
@@ -293,17 +315,12 @@ defn syncIn(db)
   for r in rows
     known = dict.Put(r.Name, json.Parse(r.Fields)?, known)
   end
-  out = result.Ok(missing)
+  changed = changesIn(db, known)?
+  pending = [p.Field for p in changed.Pending]
   for k in dict.Values(db.Kinds)
-    out = syncKind(k, dict.Get(k.Name, known), db)
-    if result.IsErr(out)
-      break
-    end
+    syncKind(k, dict.Get(k.Name, changed.Known), db, pending = pending)?
   end
-  if d == "mysql"
-    sql.One("select release_lock(md5(concat('centauri.', database(), '.', ?))) as l", [ns], db.Sql)?
-  end
-  out
+  result.Ok(changed.Pending)
 end
 
 shapeOf(i) = {Type: i.Type, Many: i.Many, Unique: i.Unique, Scale: i.Scale, Search: i.Search, Within: i.Within}   (* What the schema of a field keeps. *)
@@ -320,8 +337,10 @@ defn tableThere(name, db)
     then result.MapOk(r -> not value.IsMissing(r))
 end
 
-defn syncKind(k, was, db)
-  (** A kind's tables, made when it is new, or its new fields' columns added; a field whose type changed is an Err. *)
+defn syncKind(k, was, db, pending = [])
+  (** A kind's tables, made when it is new, or its new fields' columns added; a field whose type changed is an Err,
+      but for a change of type under way (pending, its kind/Field), which keeps its record until its switch; a name
+      the kind had, renamed or dropped, is an Err that says what became of it. *)
   d = db.Dialect
   if value.IsMissing(was)
     if tableThere(k.Name, db)?
@@ -336,6 +355,10 @@ defn syncKind(k, was, db)
       addField(k, f, db, false)?
     end
   else
+    gone = [became(k.Name, f.Field, was) for f in k.Fields if isMark(dict.Get(f.Field, was))]
+    if value.Len(gone) > 0
+      return fault("invalid", text.Join("; ", gone))   (* a program older than its database: every field it names that is gone *)
+    end
     for f in k.Fields
       old = dict.Get(f.Field, was)
       if value.IsMissing(old)
@@ -346,9 +369,10 @@ defn syncKind(k, was, db)
           sql.Script("alter table $(tbl("$(k.Name)__history", db)) add column $(q(f.Column, d)) $(historyType(f, d))", db.Sql)?
         end
         addField(k, f, db, false)?
-      else
-        if old.Type != f.Type or old.Many != f.Many or (f.Type == "money" and old.Scale != f.Scale)
-          return fault("invalid", "$(k.Name)/$(f.Field) was $(shapeText(old)) and is now $(shapeText(shapeOf(f))): a field's type changes by a migration of the app (a new field, its values copied), never by itself.")
+      else if not ("$(k.Name)/$(f.Field)" in pending)   (* a change of type under way: column and indexes wait for its switch *)
+        if old.Type != f.Type or old.Many != f.Many or (f.Type == "money" and dict.Get("Scale", old) != f.Scale)
+          return fault("invalid", if dict.Get("Was", old) == shapeText(shapeOf(f)) "$(k.Name)/$(f.Field) is $(shapeText(old)) since a change of the schema (it was $(old.Was)): $older"
+            else "$(k.Name)/$(f.Field) is $(shapeText(old)) in the database, and declared $(shapeText(shapeOf(f))) here: a field changes its type by a change of the schema (data.Migrate; app.Retype in an app), never by itself" end)
         end
         if old.Unique != f.Unique or dict.Get("Search", old) != f.Search or dict.Get("Within", old) != f.Within
           addField(k, f, db, true, was = old)?
@@ -361,7 +385,12 @@ defn syncKind(k, was, db)
   end
   shapes = dict.Dict()
   for f in k.Fields
-    shapes = dict.Put(f.Field, shapeOf(f), shapes)
+    old = if value.IsMissing(was) missing else dict.Get(f.Field, was) end
+    s = if "$(k.Name)/$(f.Field)" in pending old else shapeOf(f) end
+    if value.IsText(dict.Get("Was", old)) and not ("$(k.Name)/$(f.Field)" in pending)
+      s = dict.Put("Was", old.Was, s)   (* the type it had before its change, for the words of a program older than it *)
+    end
+    shapes = dict.Put(f.Field, s, shapes)
   end
   if not value.IsMissing(was)
     for p in dict.Pairs(was)
@@ -375,7 +404,7 @@ defn syncKind(k, was, db)
   result.Ok(missing)
 end
 
-shapeText(s) = if s.Many "many $(s.Type)s" else if s.Type == "money" "money of scale $(s.Scale)" else "a $(s.Type)" end   (* A field's type in words. *)
+shapeText(s) = if s.Many "many $(s.Type)s" else if s.Type == "money" "money of scale $(s.Scale)" else if s.Type == "int" "an int" else "a $(s.Type)" end   (* A field's type in words. *)
 
 historyType(f, d) = if f.Many (if d == "mysql" "longtext" else "text" end) else colType(f, d) then text.Replace("varchar(700)", "longtext", it) end   (* A field's column in the audit table: many values as JSON. *)
 
