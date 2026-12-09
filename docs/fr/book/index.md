@@ -108,6 +108,10 @@ et finit sur des tests qui passent. L'app entière est dans
     par une seule URL (`APP_DATABASE_URL`) ; ce que donne chaque moteur ; la page d'installation du premier lancement et
     son code à usage unique ; toutes les données déplacées vers une autre base (`data`, `data.Move`), avec la datasource
     de Spring Boot à côté.
+27. [Fronts](fronts.md) : la même app servie en pages de templates avec htmx, en fichiers simples, en app d'une seule
+    page ou en page de Ceres à de vrais chemins (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`) ; des
+    formulaires HTML simples à côté du JSON ; ce que lit un moteur de recherche, `robots.txt`, `sitemap.xml` et les
+    balises des liens partagés, avec Django à côté.
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

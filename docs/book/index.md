@@ -76,5 +76,8 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 26. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
     (`APP_DATABASE_URL`); what each backend gives; the setup page of the first launch and its one-time code; all the
     data moved to another database (`data`, `data.Move`), with Spring Boot's datasource beside.
+27. [Fronts](fronts.md): the same app served as pages of templates with htmx, plain files, a single-page app or a page
+    of Ceres at real paths (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`); plain HTML forms beside JSON; what
+    a search engine reads, `robots.txt`, `sitemap.xml` and the tags of shared links, with Django beside.
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).

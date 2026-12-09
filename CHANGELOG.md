@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+Every front ships: an app chooses one value of `pages`, and its endpoints serve the page to a browser and JSON to a
+program; what a search engine reads comes from the routes. The chapter Fronts says it all, with `examples/fronts`, the
+same app in each front. Nothing breaks: `pages = "dist"` is `app.Spa("dist")`, and an app without a front is as before.
+
+- `app.Templates("pages", files = "public")`: pages rendered by the server with the value of their endpoint
+  (`pages/notes.html` is `GET /notes`'s, `Page = "note.html"` in `app.Serve` and `@Get` names another), in Mustache's
+  core (`app.Mustache`, `app.Render`), each value escaped for its place by Cesia's `http.Template`; htmx's
+  `HX-Request` with `HX-Target` gets the content of that element alone (`app.RenderPart`); `error.html` for the errors
+  of a browser; every page cut once at the start, a page of no endpoint or a template that doesn't cut stopping it.
+- `app.Static("public")`: plain files at pretty addresses (`/about` is `about.html`), `404.html`. `app.Spa("dist")`: the
+  build of a single-page app, its `index.html` for any path that names no file. `app.Ceres("web")`: a page of Ceres
+  whose routes are the paths of the address (History API, no `#`); the admin pages too, at `/admin/users`, and a
+  browser at an admin endpoint's address gets the page.
+- Forms: `application/x-www-form-urlencoded` and `multipart/form-data` beside JSON, read by the endpoint's shape (a
+  box not checked is false, a name sent twice a list, `Lines.2.Qty`); Post/Redirect/Get after a browser's form, the
+  page of a `422` with the fields to fix; a file of `<input type="file">` to an `api.Upload`; `APP_SIGN_IN_PAGE` for a
+  page that needs a session. A request with another body is a `415` as before.
+- `robots.txt` (`APP_ROBOTS`, `APP_ROBOTS_HIDE`: the whole site in prod, nothing in dev and test), `sitemap.xml` of
+  the public pages and of `app.Of(..., sitemap = env -> [...])` (`APP_SITEMAP`, an index past 50,000 addresses), and in
+  each page the `<meta>` description, canonical link, Open Graph and Twitter card tags it lacks (`APP_SITE_NAME`,
+  `APP_SITE_DESCRIPTION`, `APP_SITE_IMAGE`, `APP_SITE_TWITTER`); `noindex` for a page that isn't public. Lighthouse:
+  100 in SEO and accessibility on the example's page.
+- The files of a front, and the admin's, take more media types (images, fonts, `xml`, `map`, `mjs`, `webmanifest`...).
+- Needs Cesia's `check.Read` that reads a list of texts (a form's name sent twice), and Ceres's routes at real paths
+  (`data-base`).
+
 The user's own account: his profile, a new e-mail address, the export of his data and the end of his account, on every
 backend through `data`, as the GDPR asks (articles 15, 17 and 20); the chapter Sign up and sign in says it all. Nothing
 breaks: `auth.Module()` takes new parameters with defaults, and serves new endpoints beside the old ones.
