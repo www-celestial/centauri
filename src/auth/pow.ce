@@ -6,6 +6,7 @@
    Asked always, never, or under attack only (the setting Pow): when the failed sign-ins of the last minute pass
    PowAfter, or the login has failed 3 times. *)
 use src/app/data
+use src/app
 use std/crypto
 use std/encode
 use std/list
@@ -16,7 +17,10 @@ use std/value
 
 ChallengeTime = 600   (** The seconds a challenge may be answered in. *)
 
-mac(rest, env) = text.ByteSlice(1, 32, encode.Hex(crypto.HmacSha256(env.Key, "pow $rest", env.Keys)))
+mac(rest, env, key = missing) = text.ByteSlice(1, 32, encode.Hex(crypto.HmacSha256(if value.IsMissing(key) env.Key else key end, "pow $rest", env.Keys)))
+
+(* Is the mac of a challenge the app's, under its key or one of APP_SECRET_OLD (a challenge of before a rotation). *)
+macOk(rest, given, env) = list.Any([crypto.IsSame(mac(rest, env, key = k), given, env.Keys) for k in app.SecretKeys(env)])
 
 defn NewChallenge(bits, env)
   (** A challenge of bits bits. *)
@@ -69,7 +73,7 @@ defn Proved(proof, bits, env)
   rest = "$(parts[1]).$(parts[2]).$(parts[3])"
   ends = text.Number(parts[1])
   asked = text.Number(parts[2])
-  if not crypto.IsSame(mac(rest, env), parts[4], env.Keys) or not value.IsInt(ends) or ends < env.Now() or not value.IsInt(asked) or asked < bits
+  if not macOk(rest, parts[4], env) or not value.IsInt(ends) or ends < env.Now() or not value.IsInt(asked) or asked < bits
     return result.Ok(false)
   end
   if not Answers(cut[1], cut[2], asked, env.Keys)

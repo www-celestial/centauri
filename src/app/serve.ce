@@ -319,16 +319,16 @@ end
 defn seal(row, e, user, env)
   (** The cursor after a row of a page: the row, sealed (XSalsa20-Poly1305) under a key of the app's for this endpoint
       and tenant, so that it shows nothing of the row and cannot be made by hand nor used in another list. *)
-  url64(crypto.Seal(json.Text(row), listKey(e, user, env), env.Keys))
+  url64(crypto.Seal(json.Text(row), listKey(e, user, env.Key, env), env.Keys))
 end
 
-(* The key of the cursors of an endpoint for a tenant: the BLAKE2b of the app's key, the endpoint and the tenant, a
+(* The key of the cursors of an endpoint for a tenant: the BLAKE2b of a key of the app, the endpoint and the tenant, a
    function no one computes without the app's key. *)
-listKey(e, user, env) = crypto.Blake2b("centauri list\n$(env.Key)\n$(e.Name)\n$(tenantOf(user))", env.Keys)
+listKey(e, user, key, env) = crypto.Blake2b("centauri list\n$key\n$(e.Name)\n$(tenantOf(user))", env.Keys)
 
 defn opened(cursor, e, user, env)
-  (** The row of a cursor of seal: an Ok of it, or a 400. A cursor of before, the row sealed with the endpoint and the
-      tenant under the app's key itself, is still read. *)
+  (** The row of a cursor of seal: an Ok of it, or a 400. A cursor sealed under a key of APP_SECRET_OLD is read too,
+      and so is a cursor of before, the row sealed with the endpoint and the tenant under the app's key itself. *)
   bad = Fail(400, "This cursor is not one of this list: ask the first page again.")
   if not value.IsText(cursor) or text.ByteLength(cursor) > 4096
     return bad
@@ -337,12 +337,20 @@ defn opened(cursor, e, user, env)
   if result.IsErr(raw)
     return bad
   end
-  plain = crypto.Unseal(raw.Value, listKey(e, user, env), env.Keys)
-  if result.IsOk(plain)
-    row = json.Parse(plain.Value)
-    return if result.IsOk(row) and value.IsDict(row.Value) row else bad end
+  ks = SecretKeys(env)
+  for k in ks
+    plain = crypto.Unseal(raw.Value, listKey(e, user, k, env), env.Keys)
+    if result.IsOk(plain)
+      row = json.Parse(plain.Value)
+      return if result.IsOk(row) and value.IsDict(row.Value) row else bad end
+    end
   end
   plain = crypto.Unseal(raw.Value, env.Key, env.Keys)
+  for k in list.Skip(1, ks)
+    if result.IsErr(plain)
+      plain = crypto.Unseal(raw.Value, k, env.Keys)
+    end
+  end
   c = if result.IsOk(plain) json.Parse(plain.Value) else plain end
   if result.IsErr(c) or not value.IsDict(c.Value) or dict.Get("E", c.Value) != e.Name or not value.Equal(dict.Get("T", c.Value), tenantOf(user))
     return bad

@@ -244,11 +244,12 @@ SpecText(v) = "$(v.Width)x$(v.Height)-$(v.Fit)$(if value.IsMissing(v.Expires) ""
 
 keyOf(img, spec) = "$(img.Id)/$(text.ByteSlice(1, 16, img.Hash))/$(SpecText(dict.Put("Expires", missing, spec)))"   (* The key of a variant. *)
 
-defn Sign(tenant, id, hash, spec, env)
+defn Sign(tenant, id, hash, spec, env, key = missing)
   (** The signature of the address of a variant: the HMAC-SHA-256, under the app's key (from APP_SECRET, so that every
       process and server signs alike), of its tenant, its image, the version of the image's bytes and the variant (its
-      size, fit, format and expiry), as 32 hexadecimal digits: 128 bits. *)
-  text.ByteSlice(1, 32, encode.Hex(crypto.HmacSha256(env.Key, "centauri image\n$tenant\n$id\n$hash\n$spec", env.Keys)))
+      size, fit, format and expiry), as 32 hexadecimal digits: 128 bits. key, a key of APP_SECRET_OLD, checks an
+      address signed before a rotation. *)
+  text.ByteSlice(1, 32, encode.Hex(crypto.HmacSha256(if value.IsMissing(key) env.Key else key end, "centauri image\n$tenant\n$id\n$hash\n$spec", env.Keys)))
 end
 
 prefix = text.Split(":sig", ie.ImageFile.Path)[1]   (* "/_images/": where the variants are served. *)
@@ -715,7 +716,7 @@ defn served(r)
     return app.Missing()
   end
   img = found.Image
-  if not crypto.IsSame(sig, Sign(tenantOf(img), id, img.Hash, r.Params.spec, env), env.Keys)
+  if not list.Any([crypto.IsSame(sig, Sign(tenantOf(img), id, img.Hash, r.Params.spec, env, key = k), env.Keys) for k in app.SecretKeys(env)])
     return app.Missing()
   end
   if s.ImageAccess == "tenant" and (value.IsMissing(r.User) or not value.Equal(dict.Get("Tenant", r.User), dict.Get("Tenant", img)))

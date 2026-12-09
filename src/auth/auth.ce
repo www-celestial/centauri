@@ -158,7 +158,8 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
   made = app.Module("auth", kinds = Kinds, serve = list.Concat(list.Concat(serve, mineServe), adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
     first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
     settings = dict.Merge(dict.Merge(dict.Merge(dict.Merge(Settings, AccountSettings), mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
-    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job], own), verify = verified)
+    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job], own), verify = verified,
+    sealed = [app.SealedField(Totp.Secret, "centauri totp"), app.HashedField(Recovery.Hash, "centauri recovery", Recovery.Created)])
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
 end
 

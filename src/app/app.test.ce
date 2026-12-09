@@ -122,7 +122,7 @@ defn isCursorOfBeforeRead()
   end
   first = bodyOf(ask(a, "GET", "/notes"))
   t7 = data.Find(1, n -> {Where: [[n, Note.Text, "tenant 7"]], Give: {N: n}}, a.Env.Db)?[1].N
-  row = json.Parse(crypto.Unseal(unurl64(first.After)?, listKey(List, {Tenant: t7}, a.Env), a.Env.Keys)?)?
+  row = json.Parse(crypto.Unseal(unurl64(first.After)?, listKey(List, {Tenant: t7}, a.Env.Key, a.Env), a.Env.Keys)?)?
   before = url64(crypto.Seal(json.Text({E: List.Name, T: t7, R: row}), a.Env.Key, a.Env.Keys))
   second = bodyOf(ask(a, "GET", "/notes?After=$before"))
   other = "$(text.ByteSlice(1, 9, before))$(if text.ByteSlice(10, 10, before) == "A" "B" else "A" end)$(text.ByteSlice(11, text.ByteLength(before), before))"

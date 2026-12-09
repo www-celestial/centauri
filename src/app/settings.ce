@@ -29,6 +29,7 @@ Core = {
   CepheusReadToken: check.Secret(optional = true),
   CepheusCa: check.Text(1, 1000, optional = true),
   Secret: check.Secret(32, 512, optional = true),
+  SecretOld: check.Secret(32, 8000, optional = true),   (* the secrets before Secret, separated by commas: what they sealed still opens (secrets.ce) *)
   Cert: check.Text(1, 1000, optional = true),
   Key: check.Text(1, 1000, optional = true),
   Http3: check.OneOf(["off", "on"], optional = true, default = "off"),
@@ -171,6 +172,17 @@ defn Read(fields, given, defaults = {})
     end
     if value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s))
       wrong = list.Append("APP_DATABASE_URL: the database is needed in prod, as postgres://app@localhost/app, mysql://app@localhost/app, sqlite:app.db or cepheus://localhost:7400/app; or APP_SETTINGS_FILE, whose setup page writes it.", wrong)
+    end
+  end
+  olds = OldSecrets(s)
+  if value.Len(olds) > 0 and value.IsMissing(dict.Get("Secret", s))
+    wrong = list.Append("APP_SECRET_OLD: the secrets that came before APP_SECRET, which is needed with them.", wrong)
+  end
+  for old in olds
+    if text.ByteLength(old) < 32
+      wrong = list.Append("APP_SECRET_OLD: each secret of 32 bytes at least, separated by commas.", wrong)
+    else if old == dict.Get("Secret", s)
+      wrong = list.Append("APP_SECRET_OLD: APP_SECRET itself is no old secret.", wrong)
     end
   end
   url = dict.Get("DatabaseUrl", s)

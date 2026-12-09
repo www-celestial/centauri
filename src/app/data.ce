@@ -85,7 +85,11 @@ IssueEvent = Kind("centauri_issue_event", {Issue: data.Link(), At: data.Date(), 
     requests, its 5xx, the sketch of their times (DDSketch) and the version: what the proof of an issue reads. *)
 RouteHour = Kind("centauri_route_hour", {Key: data.Text(unique = true), Hour: data.Int(), Detail: data.Text()})
 
-Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour]
+(** The keyring of the app (secrets.ce): the old keys of APP_SECRET that keyed hashes still need, sealed under the
+    app's key, as one thing named "retired". *)
+Keyring = Kind("centauri_keyring", {Name: data.Text(unique = true), Sealed: data.Text(), At: data.Date()}, secret = ["Sealed"])
+
+Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour, Keyring]
 
 defn IdOf(x)
   (** An id from outside, as a parameter of a path: an Int above 0 from a whole number or its digits, else missing.

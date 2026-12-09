@@ -153,14 +153,15 @@ defn matched(secret, code, last, env)
   result.Ok(found)
 end
 
-(* The key that seals the secrets of TOTP: a BLAKE2b of the app's key, itself drawn from its Secret. *)
-sealKey(env) = crypto.Blake2b("centauri totp\n$(env.Key)", env.Keys)
+(* The secrets of TOTP are sealed under the key of "centauri totp", a BLAKE2b of the app's key, itself drawn from its
+   Secret (app.Seal), and open under one of APP_SECRET_OLD too until the rotation seals them again (app.Reseal). *)
 
 (* The recovery code as it is compared: small letters, no - nor space. *)
 plain(code) = text.Replace(" ", "", text.Replace("-", "", text.Lower(text.Trim(code))))
 
-(* What the database keeps of a recovery code: a BLAKE2b keyed by the app's key. *)
-recoveryHash(code, env) = encode.Hex(crypto.Blake2b("centauri recovery\n$(env.Key)\n$(plain(code))", env.Keys))
+(* What the database keeps of a recovery code: a BLAKE2b keyed by a key of the app, its own for a new code (env.Key);
+   one of before may be under an old one (app.HashKeys). *)
+recoveryHash(code, key, env) = encode.Hex(crypto.Blake2b("centauri recovery\n$key\n$(plain(code))", env.Keys))
 
 defn newCodes(env)
   (** 10 recovery codes, each 10 letters of base32 (50 bits from the kernel), written xxxxx-xxxxx. *)
@@ -179,8 +180,7 @@ defn totpOf(user, env)
     return result.Ok(missing)
   end
   t = data.Get(Totp, found[1].Id, env.Db)?
-  raw = encode.Unbase64(dict.GetOr("Secret", "", t))
-  secret = if result.IsOk(raw) crypto.Unseal(raw.Value, sealKey(env), env.Keys) else raw end
+  secret = app.Unseal(dict.GetOr("Secret", "", t), "centauri totp", env)
   result.Ok({Id: found[1].Id, On: t.On == true, Last: dict.GetOr("Last", 0, t), Secret: if result.IsOk(secret) secret.Value else missing end})
 end
 
@@ -209,11 +209,11 @@ defn setupFor(user, email, env, by, why)
     ops = list.Concat(ops, app.Gone(Recovery, id, env.Db)?)
   end
   now = env.Now()
-  ops = list.Concat(ops, app.Facts(Totp, data.New(1), {User: user, Key: "totp:$user", Secret: encode.Base64(crypto.Seal(secret, sealKey(env), env.Keys)),
+  ops = list.Concat(ops, app.Facts(Totp, data.New(1), {User: user, Key: "totp:$user", Secret: app.Seal(secret, "centauri totp", env),
     On: false, Last: 0, Created: now}))
   codes = newCodes(env)
   for k in 1..value.Len(codes)
-    ops = list.Concat(ops, app.Facts(Recovery, data.New(k + 1), {User: user, Hash: recoveryHash(codes[k], env), Created: now}))
+    ops = list.Concat(ops, app.Facts(Recovery, data.New(k + 1), {User: user, Hash: recoveryHash(codes[k], env.Key, env), Created: now}))
   end
   data.Write(ops, env.Db, by = by, why = why)?
   result.Ok({Secret: Base32(secret), Uri: uriOf(secret, email, env), Codes: codes})
@@ -242,12 +242,13 @@ defn taken(user, code, env, by, why, recovery = true, confirm = false)
   if not recovery or not t.On or text.ByteLength(code) > 40
     return result.Ok(missing)
   end
-  h = recoveryHash(code, env)
-  found = data.Find(1, x -> {Where: [[x, Recovery.User, user], [x, Recovery.Hash, h]], Give: {Id: x}}, env.Db)?
+  keys = app.HashKeys(env)?
+  hashes = [recoveryHash(code, k, env) for k in keys]
+  found = data.Find(2, (x, h) -> {Where: [[x, Recovery.User, user], [x, Recovery.Hash, h], data.In(h, hashes)], Give: {Id: x, Hash: h}}, env.Db)?
   if value.Len(found) == 0
     return result.Ok(missing)
   end
-  done = data.Write(list.Concat([data.Expect(found[1].Id, Recovery.Hash, h)], app.Gone(Recovery, found[1].Id, env.Db)?), env.Db, by = by, why = why)
+  done = data.Write(list.Concat([data.Expect(found[1].Id, Recovery.Hash, found[1].Hash)], app.Gone(Recovery, found[1].Id, env.Db)?), env.Db, by = by, why = why)
   result.Ok(if result.IsOk(done) "recovery" else missing end)
 end
 
@@ -451,7 +452,7 @@ defn newRecovery(r, x)
   end
   codes = newCodes(r.Env)
   for k in 1..value.Len(codes)
-    ops = list.Concat(ops, app.Facts(Recovery, data.New(k), {User: r.User.Id, Hash: recoveryHash(codes[k], r.Env), Created: r.Now}))
+    ops = list.Concat(ops, app.Facts(Recovery, data.New(k), {User: r.User.Id, Hash: recoveryHash(codes[k], r.Env.Key, r.Env), Created: r.Now}))
   end
   data.Write(list.Concat(ops, Changed(r.User.Id, "recovery-codes")), r.Db, by = r.User.Id, why = r.Why)?
   note(r, "recovery", "New recovery codes.", user = r.User.Id, tenant = r.User.Tenant, every = 0)

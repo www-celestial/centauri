@@ -1,0 +1,112 @@
+(** The rotation of APP_SECRET, on a fork of Cepheus and on SQLite: the app started again with a new APP_SECRET and the
+    old one in APP_SECRET_OLD opens what the old key sealed (a secret of TOTP, a webhook's secret), takes a recovery
+    code keyed by it and a cursor sealed under it; app.Reseal seals all of it again under the new key, once (a second
+    run has nothing to do), and says so; started again without APP_SECRET_OLD, everything still opens, recovery codes
+    too, and only the cursor of before is refused. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use src/hooks
+use std/bug
+use std/check
+use std/dict
+use std/json
+use std/list
+use std/result
+use std/text
+use std/value
+
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
+NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
+AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
+Notes = api.Get("/notes", out = api.Page(NoteOut, 2), role = "member")
+Hooked = api.Post("/endpoints", body = check.Record({Url: check.Text(1, 200)}), out = check.Record({Id: check.Id(), Secret: check.Text()}), role = "member")
+
+addNote(r, x) = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why) then result.MapOk(id -> {Id: id, Text: x.Text})
+notes(r) = data.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
+
+App = app.Of([auth.Module(), hooks.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, addNote), app.Serve(Notes, notes),
+  app.Serve(Hooked, (r, x) -> hooks.Add(x.Url, [], r))])], name = "rotation")
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+old = text.Repeat(40, "o")
+new = text.Repeat(40, "n")
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+code(t, secret) = auth.TotpCode(secret, t.Env.Now(), t.Env)?
+
+defn signedIn(t, c)
+  (** Ana signed in with her password then the code c (of her app, or a recovery code). *)
+  out = t.Anyone().Send(api.SignIn, {Email: ana.Email, Password: ana.Password})
+  p = json.Parse(out.Body)?
+  bug.Assert(out.Status == 401, "a second step: $(out.Body)")
+  t.Anyone().Call(api.Second, {Ticket: p.second.Ticket, Code: c})
+end
+
+defn isRotated(s)
+  t1 = apptest.Start(App, settings = dict.Put("Secret", old, s))?
+  a = t1.SignUp(ana)?
+  st = a.Call(api.TotpStart)?
+  a.Call(api.TotpConfirm, {Code: code(t1, st.Secret)})?
+  e = a.Call(Hooked, {Url: "https://partner.example/in"})?
+  sealedBefore = data.Get(hooks.Endpoint, e.Id, t1.Db)?.Secret
+
+  (* a new secret, the old one beside it: what the old key sealed opens *)
+  t2 = apptest.Start(App, settings = dict.Merge(s, {Secret: new, SecretOld: old}), on = t1)?
+  t2.Advance(60)
+  bug.Assert(result.IsOk(signedIn(t2, code(t2, st.Secret))), "a code of the app sealed under the old key")
+  bug.Assert(result.IsOk(signedIn(t2, st.Codes[1])), "a recovery code keyed by the old key")
+  done = app.Reseal(t2.Env)?
+  bug.Assert(done.Resealed == 2 and done.Unopened == 0 and done.Kept == 1 and done.Done, "the TOTP and the webhook sealed again, the old key kept for the recovery codes: $done")
+  again = app.Reseal(t2.Env)?
+  bug.Assert(again.Resealed == 0 and again.Done, "a second run has nothing to do: $again")
+  sealedAfter = data.Get(hooks.Endpoint, e.Id, t1.Db)?.Secret
+  bug.Assert(sealedAfter != sealedBefore, "the webhook's secret sealed anew")
+  events = data.Find(2, (v, d) -> {Where: [[v, app.Event.Kind, "secret"], [v, app.Event.Detail, d]], Give: {Detail: d}}, t1.Db)?
+  bug.Assert(value.Len(events) == 2 and text.Contains("under no key given: 0", events[1].Detail), "it says so: $events")
+
+  (* the old secret gone: everything opens still, but the cursor of before *)
+  t3 = apptest.Start(App, settings = dict.Put("Secret", new, s), on = t1)?
+  t3.Advance(120)
+  bug.Assert(result.IsOk(signedIn(t3, code(t3, st.Secret))), "the TOTP under the new key")
+  bug.Assert(result.IsOk(signedIn(t3, st.Codes[2])), "a recovery code of before, by the keyring")
+  bug.Assert(value.Equal(app.Unseal(sealedAfter, "centauri hooks", t3.Env), result.Ok(e.Secret)), "the webhook's secret under the new key")
+  result.IsErr(app.Unseal(sealedBefore, "centauri hooks", t3.Env))
+end
+
+defn isRotatedOnBoth()
+  list.All([isRotated(s) for s in backends])
+end
+
+defn isCursorOpenedByTheOldKeyOnly()
+  (* a cursor sealed under the old key: read with APP_SECRET_OLD, a 400 without it *)
+  t1 = apptest.Start(App, settings = {Secret: old})?
+  a = t1.SignUp(ana)?
+  for k in 1..3
+    a.Call(AddNote, {Text: "note $k"})?
+  end
+  cursor = a.Call(Notes)?.After
+  t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?
+  b = t2.SignIn(ana.Email, ana.Password)?
+  next = b.Call(Notes, {After: cursor})
+  bug.Assert(result.IsOk(next) and value.Len(next.Value.Rows) == 1, "the second page by a cursor of before: $next")
+  t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?
+  c = t3.SignIn(ana.Email, ana.Password)?
+  status(c.Call(Notes, {After: cursor})) == 400
+end
+
+defn isOldSecretChecked()
+  wrong = app.Read(App.Fields, {Profile: "test", SecretOld: old})
+  short = app.Read(App.Fields, {Profile: "test", Secret: new, SecretOld: "$old,short"})
+  same = app.Read(App.Fields, {Profile: "test", Secret: new, SecretOld: "$old,$new"})
+  bug.Assert(result.IsErr(wrong) and text.Contains("APP_SECRET_OLD", wrong.Error[1]), "an old secret without a new one: $wrong")
+  bug.Assert(result.IsErr(short) and text.Contains("32 bytes", short.Error[1]), "a short one: $short")
+  bug.Assert(value.Equal(app.OldSecrets({SecretOld: "aaa, bbb\nccc"}), ["aaa", "bbb", "ccc"]) and value.Equal(app.OldSecrets({}), []), "the list of old secrets")
+  result.IsErr(same) and text.Contains("itself", same.Error[1])
+end

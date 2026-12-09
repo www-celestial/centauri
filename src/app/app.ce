@@ -78,16 +78,18 @@ Kind(name, fields, secret = [], title = missing) = data.Kind(name, fields) then 
     as a time zone that can't be read), migrations (app.Migration, run once each, in order, before the app
     serves), pages, a function of env that gives the pages the module serves, {Path, Folder}, a folder of files
     built beforehand served at a path a setting chooses (Pages), or missing for none, and messages, the catalogue of
-    its words in other languages (i18n.Catalog); commands, the commands of its program (Command); provide, its
+    its words in other languages (i18n.Catalog); sealed, the fields of its kinds that hold values sealed under the
+    app's key (SealedField) or hashes keyed by it (HashedField), which a rotation of APP_SECRET seals again (Reseal);
+    commands, the commands of its program (Command); provide, its
     services by name, as {tell: Later}, a function under New and a capital making one, NewMailer makes mailer
     (std/inject); and from, the packages whose labels it takes, as program.Packages names them ("src/notes"): their
     routes (@Serve, @Get, @Post, @Put, @Patch, @Delete) after serve, and their commands (@Command) after commands.
 
       Module("notes", serve = []).Name --> "notes" *)
 Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
-  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing) = {Name: name, Kinds: kinds, Rules: rules,
+  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing, sealed = []) = {Name: name, Kinds: kinds, Rules: rules,
   Serve: list.Concat(serve, routesOf(from)), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends,
-  Pages: pages, Messages: messages, Commands: list.Concat(commands, commandsOf(from)), Provide: provide, First: first}
+  Pages: pages, Messages: messages, Commands: list.Concat(commands, commandsOf(from)), Provide: provide, First: first, Sealed: sealed}
 
 (** The roles of an app unless it names its own: each role with the roles it includes. owner and admin manage the
     members of their tenant (the endpoints of auth need admin); member is the role of every user who signs up. *)
@@ -120,7 +122,7 @@ defn RolesOf(roles, env)
 end
 
 defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name = "app", version = "0.1.0", pages = missing, messages = missing,
-  commands = [], provide = {}, from = missing, sitemap = missing)
+  commands = [], provide = {}, from = missing, sitemap = missing, sealed = [])
   (** An app: its modules, in order, then its own settings (a check.Record, or a map of names to shapes), its roles,
       the defaults of its settings (values of their types, which the environment overrides: an app that is single-
       tenant says defaults = {Tenancy: "single"}), its name and version (for OpenAPI and the admin), and pages, its
@@ -131,7 +133,8 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
       setting Langs turns on; commands, the
       commands of its program beside its modules' (Command); provide, services by name that win over its modules' and
       its packages' (@Service, @Maker of std/inject); from, the packages whose @Service and @Maker it takes, as
-      program.Packages names them, or missing for every package loaded. An endpoint whose role is no role of the
+      program.Packages names them, or missing for every package loaded; sealed, the fields of its kinds sealed under
+      the app's key (SealedField, HashedField), beside its modules'. An endpoint whose role is no role of the
       table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route; so do two
       commands of one name. *)
   modules = withRunner(modules)
@@ -176,7 +179,8 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   changes = list.Flatten([[mi.Change for mi in dict.GetOr("Migrations", [], m) if not value.IsMissing(dict.Get("Change", mi))] for m in modules])
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
-    Commands: commands, Provide: provide, From: from, Changes: changes, Sitemap: sitemap}
+    Commands: commands, Provide: provide, From: from, Changes: changes, Sitemap: sitemap,
+    Sealed: list.Concat(list.Flatten([dict.GetOr("Sealed", [], m) for m in modules]), sealed)}
 end
 
 defn withRunner(modules)
@@ -243,6 +247,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   state.Otel = tracer
   state.Browser = browser
   state.Geo = geo
+  state.OldKeys = [KeyOfSecret(old, keys) for old in OldSecrets(s)]   (* the keys of APP_SECRET_OLD (secrets.ce) *)
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
   env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
     Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: front,
@@ -407,6 +412,19 @@ defn keeping(env)
   end
 end
 
+defn resealing(env)
+  (** The rotation of APP_SECRET at the start of a process that has APP_SECRET_OLD: what the old keys sealed sealed
+      again under the new one (Reseal), tried again each minute while the database fails. *)
+  while not sys.StopAsked()
+    got = Reseal(env)
+    if result.IsOk(got)
+      return missing
+    end
+    log.Warn("secret rotation: to try again in a minute", {Error: dict.GetOr("Message", "", got.Error)})
+    sys.Sleep(60)
+  end
+end
+
 defn adminPort(port)
   (** /metrics on 127.0.0.1:port, until a stop signal. Under cesia run --workers one worker holds the port, and gives the
       counts of every worker; the others try again every 5 seconds, so that one takes it when that worker ends, as after
@@ -496,6 +514,9 @@ defn Run(a)
     end
   end
   fiber.Spawn(() -> keeping(env))
+  if value.Len(env.State.OldKeys) > 0
+    fiber.Spawn(() -> resealing(env))
+  end
   if s.AdminPort > 0
     fiber.Spawn(() -> adminPort(s.AdminPort))
   end

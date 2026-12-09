@@ -66,19 +66,15 @@ defn Add(url, types, r)
     return app.Fail(422, "Check the fields.", fields = {Url: "An address that starts with https://."})
   end
   secret = NewSecret(r.Keys)
-  sealed = encode.Base64(crypto.Seal(secret, sealKey(r.Env), r.Keys))
+  sealed = app.Seal(secret, "centauri hooks", r.Env)
   made = data.Write(app.Facts(Endpoint, data.New(1), {Tenant: r.User.Tenant, Url: url, Secret: sealed, Types: types, Active: true, Created: r.Now}),
     r.Db, by = r.User.Id, why = r.Why)?
   result.Ok({Id: made.Things[1], Secret: secret})
 end
 
-sealKey(env) = crypto.Blake2b("centauri hooks\n$(env.Key)", env.Keys)   (* The key that seals the secrets of the endpoints. *)
-
-defn secretOf(e, env)
-  (** The secret of an endpoint, unsealed. *)
-  raw = encode.Unbase64(e.Secret)?
-  crypto.Unseal(raw, sealKey(env), env.Keys)
-end
+(* The secret of an endpoint, unsealed: sealed under the key of "centauri hooks", drawn from APP_SECRET, or from one of
+   APP_SECRET_OLD until the rotation seals it again (app.Reseal). *)
+secretOf(e, env) = app.Unseal(e.Secret, "centauri hooks", env)
 
 (** The job that sends a message to an endpoint: tried again after a backoff while it fails, dead after its tries, at
     once when its address may not be reached. *)
@@ -210,4 +206,5 @@ defn forgetting(env)
 end
 
 (** The module of the webhooks: their kinds, settings, the job that sends, and the keeper of the ids received. *)
-Module() = app.Module("hooks", kinds = [Endpoint, Seen], settings = Settings, jobs = [Send], start = forgetting) then dict.Put("Runner", jobs.Module())
+Module() = app.Module("hooks", kinds = [Endpoint, Seen], settings = Settings, jobs = [Send], start = forgetting,
+  sealed = [app.SealedField(Endpoint.Secret, "centauri hooks")]) then dict.Put("Runner", jobs.Module())

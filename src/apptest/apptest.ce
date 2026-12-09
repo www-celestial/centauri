@@ -31,7 +31,7 @@ testDatabase = missing
 (** The time a test starts at: 2026-11-13 00:00 UTC, the same at every run. *)
 Epoch = 1794528000
 
-defn Start(a, settings = {}, now = Epoch, provide = {})
+defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
   (** An app in memory: an Ok of its test t, with t.Db its fork, t.Env what its requests share, and t.SignUp(x),
       t.SignIn(email, password), t.Anyone(), t.Super(), t.As(u, roles), t.Make(u, kind, fields), t.Advance(seconds),
       t.Raw(method, path), t.RunJobs() (the background jobs due on its clock, one after the other: an Ok of how many
@@ -41,19 +41,27 @@ defn Start(a, settings = {}, now = Epoch, provide = {})
       app run as its command line would, app.RunCommand). settings are given as the environment would give them, over the profile test, proof of work
       off and generous limits, which a test of them sets back; DatabaseUrl among them, "sqlite" or a postgres:// or
       mysql:// URL, runs the app on a database of the test's own there instead of a fork of Cepheus. provide, services
-      by name that win over the app's, as fakes: apptest.Start(App, provide = {tell: (type, data, r) -> app.Fail(503, "The bus is down.")}). *)
+      by name that win over the app's, as fakes: apptest.Start(App, provide = {tell: (type, data, r) -> app.Fail(503, "The bus is down.")}).
+      on, the test of another app (t): this one opens its database, as the same app started again (with a new
+      APP_SECRET) or a second server of it would, its own clock and process state apart. *)
   url = dict.GetOr("DatabaseUrl", testDatabase, settings)
   base = {Profile: "test", Origin: "http://app.test", Pow: "off", LimitIp: 1000000, LimitUser: 1000000, LimitTenant: 1000000,
     SignInPerIp: 100000, SignUpPerIp: 100000, TenantsPerHour: 1000000}
   db = missing
-  if value.IsMissing(url)
+  if not value.IsMissing(on)
+    db = on.Db
+    given = on.Env.Settings
+    if value.IsText(dict.Get("DatabaseUrl", given))
+      base = dict.Merge(base, {DatabaseUrl: given.DatabaseUrl, FilesUrl: given.FilesUrl})
+    end
+  else if value.IsMissing(url)
     db = data.Fork(data.Empty, a.Kinds)?
   else
     fresh = freshDb(url, a)?
     db = fresh.Db
     base = dict.Merge(base, {DatabaseUrl: fresh.Url, FilesUrl: fresh.Files})
   end
-  if value.Len(a.Rules) > 0
+  if value.Len(a.Rules) > 0 and value.IsMissing(on)
     data.Define(a.Rules, db)?
   end
   s = app.Read(a.Fields, dict.Merge(base, dict.Drop("DatabaseUrl", settings)), defaults = a.Defaults)
