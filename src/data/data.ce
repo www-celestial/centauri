@@ -1,0 +1,310 @@
+(** The one data API of Centauri: kinds of things, their fields, groups of writes all or nothing, questions, live
+    questions, files, on Cepheus or on PostgreSQL, MySQL and MariaDB, or SQLite. The database's URL chooses: Open of
+    cepheus://host:port/app connects to Cepheus, postgres://, mysql:// (mariadb:// too) and sqlite:PATH open an SQL
+    database of a table a kind. The calls are Cepheus's, with the same names, arguments and answers, so that an app and
+    every module of Centauri run on each backend unchanged; on Cepheus each call is Cepheus's own (the package
+    cepheus/cesia/cepheus), on SQL it is SQL that this package writes. The database comes last: db then data.Get(Client, id).
+
+      Client = data.Kind("client", {Name: data.Text(), City: data.Text()})
+      db = data.Open("sqlite:shop.db", [Client])!
+      ada = data.Insert(Client, {Name: "Ada", City: "Lyon"}, db)!
+      data.Find(2, (c, n) -> {Where: [[c, Client.City, "Lyon"], [c, Client.Name, n]], Give: {Name: n}}, db) --> result.Ok([{Name: "Ada"}])
+
+    What only Cepheus gives has its SQL counterpart, or is said unavailable, an Err of Code "unavailable": its history
+    is an audit table a kind (kind__history, as django-simple-history keeps it: History reads it); its vault, the
+    files, goes to a folder or to S3 (Files, Put, Read: the setting FilesUrl); full-text search (Text(search = "fr"),
+    Match) is PostgreSQL's tsvector, MySQL's FULLTEXT or SQLite's FTS5; rules (Define), the classes of OWL (Same) and
+    SPARQL are Cepheus's alone. SQL's own, a transaction of many statements (Transaction) and SQL itself (Sql), are
+    unavailable on Cepheus, whose transaction is a group of Write, made safe by Expect.
+
+    The SQL side follows Django's backends (django/db/backends/{postgresql,mysql,sqlite3}, BSD) for the types and the
+    schema made at the start, SQLAlchemy's dialects (MIT) for the quoting of each, and Ecto's adapters (Apache-2.0) for
+    a write as one transaction; the questions are Datalog compiled to SQL, as Mozilla's Mentat (Apache-2.0) compiles
+    Datomic's to SQLite. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/dict
+use std/list
+use std/result
+use std/text
+use std/value
+
+(** A text field of a kind. unique: no two things share a value; many: a list of values. search, a language ("fr",
+    "en", or "simple"): Match finds the things whose values hold words, ranked (on SQL: PostgreSQL's tsvector, MySQL's
+    FULLTEXT, SQLite's FTS5).
+
+      Text().Type --> "text"
+      Text(search = "fr").Search --> "fr" *)
+Text(unique = false, many = false, search = missing) = if value.IsMissing(search) cepheus.Text(unique = unique, many = many) else dict.Put("Search", search, cepheus.Text(unique = unique, many = many)) end
+
+(** A whole number of 63 bits (bigint on SQL). within: another field of the kind, indexed with it. *)
+Int(unique = false, many = false, within = missing) = cepheus.Int(unique = unique, many = many, within = within)
+
+(** A 64-bit float. *)
+Float(unique = false, many = false) = cepheus.Float(unique = unique, many = many)
+
+(** true or false. *)
+Bool(unique = false, many = false, within = missing) = cepheus.Bool(unique = unique, many = many, within = within)
+
+(** An instant, the seconds since 1970 in UTC that sys.Now gives, kept to the millisecond (on SQL, a bigint of
+    milliseconds). *)
+Date(unique = false, many = false, within = missing) = cepheus.Date(unique = unique, many = many, within = within)
+
+(** Another thing's id. to, the name of a kind: the thing must be of that kind; onDelete, what the link does when it
+    stops being one: "refuse" (the default), "cascade" or "clear". *)
+Link(unique = false, many = false, to = missing, onDelete = missing, within = missing) = cepheus.Link(unique = unique, many = many, to = to, onDelete = onDelete, within = within)
+
+(** An exact decimal of scale digits after the point, read as a Float, kept in minor units (a bigint on SQL). *)
+Money(scale, unique = false, many = false, within = missing) = cepheus.Money(scale, unique = unique, many = many, within = within)
+
+(** A kind of thing: its name, in small letters (the name of its table on SQL), and its fields. It gives a map of its
+    fields, each a property to name in a question (Client.City), and keeps its name and fields under the keys name and
+    fields, in small letters so that they meet no field. audit = false keeps no audit table of it on SQL, for a kind of
+    many writes whose history nobody reads (telemetry).
+
+      Kind("note", {Text: Text()})["name"] --> "note" *)
+Kind(name, fields, audit = true) = cepheus.Kind(name, fields) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("audit", audit)
+
+(** A kind of files: each thing a file, with the fields Name, Size, Type, Owner and Content. Put stores one, Read reads
+    it: in Cepheus's vault, or on SQL in the folder or the bucket of the setting FilesUrl. *)
+Files(name) = cepheus.Files(name) then dict.Put("name", name) then dict.Put("fields", {Name: Text(), Size: Int(), Type: Text(), Owner: Link(), Content: Text()})
+  then dict.Put("audit", true) then dict.Put("files", true)
+
+(** An operation of Write: the fact that thing has this value of a property, added (for a field of one value, it
+    replaces the value it had). *)
+Add(thing, property, v) = cepheus.Add(thing, property, v)
+
+(** An operation of Write: the fact removed. *)
+Retract(thing, property, v) = cepheus.Retract(thing, property, v)
+
+(** An operation of Write: the whole group is refused, Code "conflict", unless the thing has this value of the property
+    before the group; with v missing, unless it has none. *)
+Expect(thing, property, v = missing) = cepheus.Expect(thing, property, v)
+
+(** An operation of Write: the thing's Int field grows by by; into = [thing, property] writes the new value there too. *)
+Incr(thing, property, by = 1, into = missing) = cepheus.Incr(thing, property, by = by, into = into)
+
+(** The thing that the group makes as its k-th new thing: New(1), New(2)... *)
+New(k) = -k
+
+(** An aggregate of Give: the sum of a variable over the answers of a group. *)
+Sum(x) = cepheus.Sum(x)
+
+(** An aggregate of Give: the smallest value. *)
+Min(x) = cepheus.Min(x)
+
+(** An aggregate of Give: the largest value. *)
+Max(x) = cepheus.Max(x)
+
+(** An aggregate of Give: the number of answers of a group; Count(x), the number of different values of x. *)
+Count(x = true) = cepheus.Count(x = x)
+
+(** An aggregate of Give: the mean. *)
+Avg(x) = cepheus.Avg(x)
+
+(** An aggregate of Give: the different values of x, a list. *)
+Values(x) = cepheus.Values(x)
+
+(** An aggregate of Give: the quantile p (0 to 1) of x, as PostgreSQL's percentile_cont, or percentile_disc with
+    discrete = true. *)
+Quantile(x, p, discrete = false) = cepheus.Quantile(x, p, discrete = discrete)
+
+(** An aggregate of Give: the median. *)
+Median(x) = cepheus.Median(x)
+
+(** An aggregate of Give: the variance, of the sample or of the population. *)
+Variance(x, population = false) = cepheus.Variance(x, population = population)
+
+(** An aggregate of Give: the standard deviation. *)
+Stddev(x, population = false) = cepheus.Stddev(x, population = population)
+
+(** A field of Give: the start of the unit of the date d ("day", "month"...) in a zone, as date_trunc. *)
+Trunc(d, unit, zone = "UTC") = cepheus.Trunc(d, unit, zone = zone)
+
+(** A field of Give, a window: the aggregate f from the first row of the group to this one, or over the last rows. *)
+Running(f, last = missing) = cepheus.Running(f, last = last)
+
+(** A field of Give, a window: the row's rank in Sort's order. *)
+Rank(dense = false) = cepheus.Rank(dense = dense)
+
+(** A field of Give, a window: the field x of the row back rows before. *)
+Prev(x, back = 1) = cepheus.Prev(x, back = back)
+
+(** A key of Sort, in descending order. *)
+Desc(key) = cepheus.Desc(key)
+
+(** A condition of Where: x above v. *)
+Above(x, v) = cepheus.Above(x, v)
+
+(** A condition of Where: x below v. *)
+Below(x, v) = cepheus.Below(x, v)
+
+(** A condition of Where: lo <= x <= hi. *)
+Between(x, lo, hi) = cepheus.Between(x, lo, hi)
+
+(** A condition of Where: x < y. *)
+Less(x, y) = cepheus.Less(x, y)
+
+(** A condition of Where: x <= y. *)
+LessOrEqual(x, y) = cepheus.LessOrEqual(x, y)
+
+(** A part of Where that may have no fact (SQL's LEFT JOIN): its value missing then. *)
+Optional(pattern) = cepheus.Optional(pattern)
+
+(** A condition of Where: none of these patterns and conditions holds. *)
+Not(a, b = missing, c = missing, d = missing) = cepheus.Not(a, b = b, c = c, d = d)
+
+(** A condition of Where: at least one of these alternatives holds. *)
+Or(a, b, c = missing, d = missing) = cepheus.Or(a, b, c = c, d = d)
+
+(** An alternative of Or that is several patterns and conditions. *)
+And(a, b = missing, c = missing, d = missing) = cepheus.And(a, b = b, c = c, d = d)
+
+(** A condition of Where: x is one of these values. *)
+In(x, values) = cepheus.In(x, values)
+
+(** A condition of Where: the text x starts with these bytes. *)
+Prefix(x, t) = cepheus.Prefix(x, t)
+
+(** A search, in Where: x is a thing whose values of fields (a searchable field, Text(search = "fr"), or a list of
+    them and of [field, weight] pairs) hold the query's words, and score its score, a variable or missing. The query:
+    words, all of which must match; "a phrase"; a OR b; -word; word* (a prefix). On Cepheus it needs a Cepheus with
+    full-text search. *)
+Match(x, fields, query, score = missing) = {Match: x, Fields: fields, Query: query, Score: score}
+
+(** The empty database, to fork for a test (Cepheus's). *)
+Empty = cepheus.Empty
+
+isSql(db) = value.IsDict(db) and dict.Has("Sql", db)   (* A database of this package on SQL, not one of Cepheus. *)
+
+defn Open(url, kinds, token = missing, ca = missing, files = missing, max = 8, ns = missing)
+  (** A database by its URL, with these kinds: an Ok of it, to give to every other call, or an Err. cepheus://host:port/app
+      connects to Cepheus (token and ca as cepheus.Connect takes them); postgres:// (postgresql://), mysql:// (or
+      mariadb://, MariaDB speaking MySQL's protocol) and sqlite:PATH open an SQL database of at most max connections
+      (std/sql's URLs), make the tables of the kinds it lacks, and add the columns of new fields: a new field needs no
+      migration, a field that changed its type stops here (an Err of Code "invalid" naming it). files is where the bytes
+      of Files go on SQL: "file:DIR" (by default "file:files", beside the program) or "s3://bucket/prefix?region=...".
+      ns puts every table in a schema of PostgreSQL or a database of MySQL, made when missing (a test's own). *)
+  if text.StartsWith("cepheus://", url)
+    return cepheus.Connect(url, kinds, token = token, ca = ca)
+  end
+  openSql(url, kinds, files, max, ns)
+end
+
+defn Backend(db)
+  (** The backend of a database: "cepheus", "postgres", "mysql" or "sqlite".
+
+        Backend(Fork(Empty)!) --> "cepheus" *)
+  if isSql(db) db.Dialect else "cepheus" end
+end
+
+defn Get(kind, id, db)
+  (** The map of a thing's fields of a kind: an Ok of it, missing for a field without a value, a list for a field of
+      many values; an Ok of missing when the thing has nothing of the kind. *)
+  if isSql(db) sqlGet(kind, id, db) else cepheus.Get(kind, id, db) end
+end
+
+defn Insert(kind, fields, db, by = 0, why = "")
+  (** A new thing with these fields, in one group: an Ok of its id. by, who writes; why, why: both kept with the
+      group, in Cepheus's history or in the audit table. *)
+  if isSql(db) sqlInsert(kind, fields, db, by, why) else cepheus.Insert(kind, fields, db, by = by, why = why) end
+end
+
+defn Update(kind, id, fields, db, by = 0, why = "")
+  (** New values for these fields of a thing, in one group: an Ok of the group's number. *)
+  if isSql(db) sqlUpdate(kind, id, fields, db, by, why) else cepheus.Update(kind, id, fields, db, by = by, why = why) end
+end
+
+defn Write(ops, db, by = 0, why = "")
+  (** A group of operations (Add, Retract, Expect, Incr), all or nothing: an Ok of {Group, Things}, its number and the
+      ids of its new things, New(1) first. On SQL it is one transaction. *)
+  if isSql(db) sqlWrite(ops, db, by, why) else cepheus.Write(ops, db, by = by, why = why) end
+end
+
+defn Find(n, question, db, timeout = missing)
+  (** The answers of a question of n variables, {Where, Give} and optionally Sort, Limit, After, Each: an Ok of a list
+      of maps, as cepheus.Find gives them. On SQL the question is compiled to one SELECT. *)
+  if isSql(db) sqlFind(n, question, db, timeout) else cepheus.Find(n, question, db, timeout = timeout) end
+end
+
+defn Watch(n, question, db, size = 64, until = missing, timeout = missing)
+  (** A live question: an Ok of {Changes, Watch}, Changes a channel whose first message is {Group, Rows}, then each
+      change {Group, Added, Removed}. On SQL the writes of this process are seen at once, those of other processes
+      within a second. *)
+  if isSql(db) sqlWatch(n, question, db, size, until, timeout) else cepheus.Watch(n, question, db, size = size, until = until, timeout = timeout) end
+end
+
+defn Delete(kind, id, db, by = 0, why = "")
+  (** A thing's facts of a kind retracted in one group (for a file, its bytes too on SQL): an Ok of the group's number. *)
+  if isSql(db) sqlDelete(kind, id, db, by, why) else cepheus.Delete(kind, id, db, by = by, why = why) end
+end
+
+defn Put(kind, name, content, db, type = "application/octet-stream", owner = 0, cold = false, by = 0, why = "")
+  (** Stores a file of a kind of Files: an Ok of its id. On SQL its bytes are sealed with the key of owner and kept in
+      the folder or the bucket of FilesUrl. *)
+  if isSql(db) sqlPut(kind, name, content, db, type, owner, by, why) else cepheus.Put(kind, name, content, db, type = type, owner = owner, cold = cold, by = by, why = why) end
+end
+
+defn Read(kind, id, db, from = 0, len = missing)
+  (** The bytes of a file: an Ok of a Text of them, all of them, or len of them from the byte from. *)
+  if isSql(db) sqlRead(kind, id, db, from, len) else cepheus.Read(kind, id, db, from = from, len = len) end
+end
+
+(** The files of a kind: an Ok of a list of {Id, Name, Size, Type}. *)
+List(kind, db) = Find(4, (f, n, s, t) -> {Where: [[f, kind.Name, n], [f, kind.Size, s], [f, kind.Type, t]], Give: {Id: f, Name: n, Size: s, Type: t}}, db)
+
+defn Erase(owner, db)
+  (** The key of an owner destroyed: no file sealed with it can be read again. An Ok of missing. *)
+  if isSql(db) sqlErase(owner, db) else cepheus.Erase(owner, db) end
+end
+
+defn Fork(from, kinds = [])
+  (** A database that starts as another, whose writes go nowhere: of Empty or a database of Cepheus, Cepheus's fork in
+      memory; of a database on SQL, a transaction rolled back at Close (the database of a GET in dev). *)
+  if isSql(from) sqlFork(from) else cepheus.Fork(from, kinds) end
+end
+
+defn Close(x)
+  (** Ends a database, a watch, or a fork (on SQL, rolled back). *)
+  if isSql(x)
+    return sqlClose(x)
+  end
+  if value.IsDict(x) and dict.Has("Watch", x) and value.IsDict(x.Watch) and dict.Has("SqlWatch", x.Watch)
+    return sqlCloseWatch(x)
+  end
+  cepheus.Close(x)
+end
+
+defn Define(rules, db)
+  (** Defines rules (Cepheus's Rule): an Ok of missing. Rules are Cepheus's alone: on SQL any rule is an Err of Code
+      "unavailable". *)
+  if not isSql(db)
+    return cepheus.Define(rules, db)
+  end
+  if value.Len(rules) == 0 result.Ok(missing) else unavailable("rules (Define) are Cepheus's alone: on $(db.Dialect), derive the facts in the app") end
+end
+
+defn Same(thing, db)
+  (** The class of a thing that OWL's rules made the same as others: [thing] alone on SQL, which has no rules. *)
+  if isSql(db) result.Ok([thing]) else cepheus.Same(thing, db) end
+end
+
+defn Transaction(f, db)
+  (** f(tx) inside one transaction of SQL, tx a database for every call: an Ok of f commits, an Err rolls back. On
+      Cepheus a transaction is one group of Write, made safe by Expect: an Err of Code "unavailable". *)
+  if isSql(db) sqlTransaction(f, db) else unavailable("a transaction of many writes is SQL's: on Cepheus, write one group with Write and Expect") end
+end
+
+defn Sql(db)
+  (** The std/sql database under a database of SQL, for SQL of the app's own (a report, a migration): an Ok of it, or
+      an Err of Code "unavailable" on Cepheus. *)
+  if isSql(db) result.Ok(db.Sql) else unavailable("SQL needs a database of SQL, not Cepheus") end
+end
+
+defn History(kind, id, db, limit = 50)
+  (** The changes of a thing of a kind, the newest first, from its audit table: an Ok of a list of {Group, At, By, Why,
+      Type, Fields}, Type "made", "changed" or "deleted" and Fields the thing after the change. On Cepheus, whose
+      history is read with its own tools, an Err of Code "unavailable". *)
+  if isSql(db) sqlHistory(kind, id, db, limit) else unavailable("Cepheus keeps the history itself: read it with cepheus's tools") end
+end
+
+unavailable(message) = result.Err({Kind: "data", Code: "unavailable", Message: message})   (* What a backend can't do. *)

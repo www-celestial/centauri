@@ -1,0 +1,479 @@
+(* The SQL side's ground: the URL and its dialect, the names of tables and columns, the types of the fields, a kind
+   read once into what the SQL needs, values to and from their columns, and the schema made at the start (Django's
+   schema editors, django/db/backends/*/schema.py, BSD: a table a kind, its columns, its indexes, made when missing). *)
+use std/dict
+use std/fiber
+use std/json
+use std/list
+use std/math
+use std/result
+use std/sql
+use std/sys
+use std/text
+use std/value
+
+firstThing = 65535   (* The last id before the first thing: ids start at 65536, as Cepheus's. *)
+
+fault(code, message) = result.Err({Kind: "data", Code: code, Message: message})
+
+defn dialectOf(url)
+  (** The dialect of an URL, and the URL std/sql opens. *)
+  if text.StartsWith("postgres://", url) or text.StartsWith("postgresql://", url)
+    return {Dialect: "postgres", Url: url}
+  end
+  if text.StartsWith("mysql://", url)
+    return {Dialect: "mysql", Url: url}
+  end
+  if text.StartsWith("mariadb://", url)
+    return {Dialect: "mysql", Url: "mysql://$(text.Slice(11, value.Len(url), url))"}
+  end
+  if text.StartsWith("sqlite:", url)
+    return {Dialect: "sqlite", Url: url}
+  end
+  missing
+end
+
+defn snake(name)
+  (** A field's column: its name in small letters, a _ before each capital inside it (FirstPaint: first_paint). *)
+  out = []
+  bytes = text.Bytes(name)
+  for k in 1..value.Len(bytes)
+    b = bytes[k]
+    if b >= 65 and b <= 90
+      if k > 1
+        out = list.Append(95, out)
+      end
+      out = list.Append(b + 32, out)
+    else
+      out = list.Append(b, out)
+    end
+  end
+  text.FromBytes(out)
+end
+
+q(name, dialect) = if dialect == "mysql" "`$name`" else "\"$name\"" end   (* A name quoted, so that user or order is one. *)
+
+defn tbl(name, db)
+  (** A table's name, quoted, in the database's schema when it has one. *)
+  if value.IsMissing(db.Ns) q(name, db.Dialect) else "$(q(db.Ns, db.Dialect)).$(q(name, db.Dialect))" end
+end
+
+defn shortName(name)
+  (** An index's name within 60 bytes, the most PostgreSQL and MySQL keep: a long one ends with a hash of it. *)
+  if text.ByteLength(name) <= 60
+    return name
+  end
+  h = 0
+  for b in text.Bytes(name)
+    h = math.Mod(h * 31 + b, 1000000007)
+  end
+  "$(text.ByteSlice(1, 48, name))_$h"
+end
+
+defn colType(info, dialect, side = false)
+  (** The SQL type of a field's column (or of the value of its side table). Texts compare by their bytes, as on
+      Cepheus: PostgreSQL's collation C, MySQL's utf8mb4_bin, SQLite's binary. *)
+  t = info.Type
+  if t == "text"
+    return match dialect
+      "postgres" -> "text collate \"C\""
+      "mysql" -> if info.Unique or side "varchar(700)" else "longtext" end
+      else -> "text"
+    end
+  end
+  if t == "float"
+    return match dialect
+      "postgres" -> "double precision"
+      "mysql" -> "double"
+      else -> "real"
+    end
+  end
+  if t == "bool"
+    return if dialect == "sqlite" "integer" else "boolean" end
+  end
+  if dialect == "sqlite" "integer" else "bigint" end
+end
+
+defn infoOf(k)
+  (** What the SQL needs of a kind: its table, and each field's column, type and side table. *)
+  name = dict.Get("name", k)
+  fields = dict.Get("fields", k)
+  if not value.IsText(name) or not value.IsDict(fields)
+    return fault("invalid", "A kind on SQL is made by data.Kind (or app.Kind), which keeps its name and fields.")
+  end
+  infos = []
+  for p in dict.Pairs(fields)
+    f = p.Value
+    col = snake(p.Key)
+    if col == "id" or text.StartsWith("history_", col)
+      return fault("invalid", "$name/$(p.Key): the column $col is the table's own; name the field otherwise.")
+    end
+    infos = list.Append({Kind: name, Field: p.Key, Column: col, Type: f.Type, Many: dict.GetOr("Many", false, f) == true,
+      Unique: dict.GetOr("Unique", false, f) == true, Scale: dict.Get("Scale", f), Within: dict.Get("Within", f), To: dict.Get("To", f),
+      OnDelete: dict.GetOr("OnDelete", "refuse", f), Search: dict.Get("Search", f), Side: "$(name)__$col", Prop: value.Text(k[p.Key])}, infos)
+  end
+  byField = dict.Dict()
+  for i in infos
+    byField = dict.Put(i.Field, i, byField)
+  end
+  result.Ok({Name: name, Fields: infos, ByField: byField, Audit: dict.GetOr("audit", true, k) != false,
+    Files: dict.GetOr("files", false, k) == true, Search: [i for i in infos if value.IsText(i.Search) and not i.Many]})
+end
+
+defn propOf(p, db)
+  (** The field of a property of a kind of the database, or a panic naming it: a question of a kind not declared is a
+      bug of the program. *)
+  got = dict.Get(value.Text(p), db.Props)
+  if value.IsMissing(got)
+    return fault("invalid", "$(value.Text(p)) is a property of no kind this database was opened with")
+  end
+  result.Ok(got)
+end
+
+defn kindOf(k, db)
+  (** The kind of the database that a kind's map names (by its first field). *)
+  name = dict.Get("name", k)
+  if value.IsText(name) and dict.Has(name, db.Kinds)
+    return result.Ok(db.Kinds[name])
+  end
+  for f in dict.Keys(k)
+    if dict.Has(value.Text(k[f]), db.Props)
+      return result.Ok(db.Kinds[db.Props[value.Text(k[f])].Kind])
+    end
+  end
+  fault("invalid", "a kind this database was not opened with")
+end
+
+defn typeName(v)
+  (** A value's type, as Cepheus names it in its errors. *)
+  if value.IsText(v) "the text $(json.Text(v))" else if value.IsBool(v) "the bool $v" else if value.IsInt(v) "the int $v"
+  else if value.IsNumber(v) "the float $v" else if value.IsMissing(v) "missing" else "a $(value.Text(v, most = 40))" end
+end
+
+toInt(x) = math.Div(math.Round(x), 1)   (* A whole float as an Int. *)
+
+pow10(n) = if n <= 0 1 else 10 * pow10(n - 1) end
+
+defn toSql(info, v, dialect)
+  (** A value of a field as its column keeps it: an Ok, or an Err of Code "invalid" as Cepheus's. *)
+  t = info.Type
+  wrong = () -> fault("invalid", "$(info.Kind)/$(info.Field) needs $(needs(t)), not $(typeName(v))")
+  if t == "text"
+    return if value.IsText(v) result.Ok(v) else wrong() end
+  end
+  if t == "int" or t == "link"
+    return if value.IsInt(v) result.Ok(v) else wrong() end
+  end
+  if t == "float"
+    return if value.IsNumber(v) result.Ok(v + 0.0) else wrong() end
+  end
+  if t == "bool"
+    if not value.IsBool(v)
+      return wrong()
+    end
+    return result.Ok(if dialect == "sqlite" (if v 1 else 0 end) else v end)
+  end
+  if t == "date"
+    return if value.IsNumber(v) result.Ok(if value.IsInt(v) v * 1000 else toInt(v * 1000) end) else wrong() end
+  end
+  if t == "money"
+    return if value.IsNumber(v) result.Ok(if value.IsInt(v) v * pow10(info.Scale) else toInt(v * pow10(info.Scale)) end) else wrong() end
+  end
+  wrong()
+end
+
+needs(t) = match t
+  "text" -> "a Text"
+  "int" -> "an Int"
+  "link" -> "an Int, a thing's id"
+  "float" -> "a number"
+  "bool" -> "a Bool"
+  "date" -> "a number of seconds"
+  "money" -> "a number"
+  else -> "a value"
+end
+
+defn numberOf(v)
+  (** A number SQL gave as a text (a sum of PostgreSQL's numeric or MySQL's decimal), as a number. *)
+  if value.IsText(v)
+    n = text.Number(v)
+    return if value.IsNumber(n) n else v end
+  end
+  v
+end
+
+defn fromSql(t, scale, v)
+  (** A column's value as Cesia reads the field: dates in seconds, money in units, SQLite's 0 and 1 as Bools. *)
+  if value.IsMissing(v)
+    return missing
+  end
+  match t
+    "date" -> numberOf(v) / 1000.0
+    "money" -> numberOf(v) / (pow10(scale) + 0.0)
+    "bool" -> if value.IsBool(v) v else v != 0 end
+    "float" -> numberOf(v) + 0.0
+    "int" -> numberOf(v)
+    "link" -> numberOf(v)
+    else -> v
+  end
+end
+
+defn openSql(url, kinds, files, max, ns)
+  (** An SQL database with these kinds, its schema made or brought up to date. *)
+  d = dialectOf(url)
+  if value.IsMissing(d)
+    return fault("url", "A database URL starts with cepheus://, postgres://, mysql://, mariadb:// or sqlite:, not $(text.Slice(1, 12, url))...")
+  end
+  pool = sql.Open(d.Url, max = max)?
+  props = dict.Dict()
+  byName = dict.Dict()
+  for k in kinds
+    i = infoOf(k)?
+    byName = dict.Put(i.Name, i, byName)
+    for f in i.Fields
+      props = dict.Put(f.Prop, f, props)
+    end
+  end
+  store = storeOf(if value.IsMissing(files) "file:files" else files end)?
+  db = {Sql: pool, Dialect: d.Dialect, Ns: if d.Dialect == "sqlite" missing else ns end, Props: props, Kinds: byName, Store: store,
+    Wake: fiber.Table(8), Fork: missing, Url: url}
+  made = sync(db)
+  if result.IsErr(made)
+    sql.Close(pool)
+    return made
+  end
+  result.Ok(db)
+end
+
+defn meta(db)
+  (** The tables of the package itself: the counters of ids and groups, the groups (who wrote, when, why), the kinds as
+      they were declared, the keys that seal files. *)
+  d = db.Dialect
+  name = if d == "mysql" "varchar(200)" else "text" end
+  ids = "create table if not exists $(tbl("centauri_ids", db)) ($(q("name", d)) $name primary key, $(q("last", d)) bigint not null)"
+  groups = "create table if not exists $(tbl("centauri_groups", db)) ($(q("id", d)) bigint primary key, $(q("at", d)) bigint not null, $(q("by", d)) bigint, $(q("why", d)) $(if d == "mysql" "longtext" else "text" end))"
+  declared = "create table if not exists $(tbl("centauri_kinds", db)) ($(q("name", d)) $name primary key, $(q("fields", d)) $(if d == "mysql" "longtext" else "text" end) not null)"
+  keys = "create table if not exists $(tbl("centauri_file_keys", db)) ($(q("owner", d)) bigint primary key, $(q("key", d)) $(if d == "mysql" "varchar(200)" else "text" end) not null)"
+  [ids, groups, declared, keys]
+end
+
+tableSuffix(db) = if db.Dialect == "mysql" " engine=InnoDB default charset=utf8mb4 collate=utf8mb4_bin" else "" end
+
+defn sync(db)
+  (** The schema of the kinds made or brought up to date, under a lock that one process at a time takes. *)
+  if not value.IsMissing(db.Ns)
+    sql.Script(if db.Dialect == "postgres" "create schema if not exists $(q(db.Ns, "postgres"))" else "create database if not exists $(q(db.Ns, "mysql")) character set utf8mb4 collate utf8mb4_bin" end, db.Sql)?
+  end
+  for s in meta(db)
+    sql.Script(s, db.Sql)?
+  end
+  sql.Transaction(tx -> syncIn(dict.Put("Sql", tx, db)), db.Sql)
+end
+
+defn syncIn(db)
+  d = db.Dialect
+  if d == "postgres"
+    sql.One("select pg_advisory_xact_lock(7400740074) as l", [], db.Sql)?
+  end
+  if d == "mysql"
+    sql.One("select get_lock('centauri_data', 60) as l", [], db.Sql)?
+  end
+  for c in ["thing", "group"]
+    there = sql.One("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", [c], db.Sql)?
+    if value.IsMissing(there)
+      sql.Exec("insert into $(tbl("centauri_ids", db)) ($(q("name", d)), $(q("last", d))) values (?, ?)", [c, if c == "thing" firstThing else 0 end], db.Sql)?
+    end
+  end
+  rows = sql.Query("select $(q("name", d)), $(q("fields", d)) from $(tbl("centauri_kinds", db))", [], db.Sql)?
+  known = dict.Dict()
+  for r in rows
+    known = dict.Put(r.Name, json.Parse(r.Fields)?, known)
+  end
+  out = result.Ok(missing)
+  for k in dict.Values(db.Kinds)
+    out = syncKind(k, dict.Get(k.Name, known), db)
+    if result.IsErr(out)
+      break
+    end
+  end
+  if d == "mysql"
+    sql.One("select release_lock('centauri_data') as l", [], db.Sql)?
+  end
+  out
+end
+
+shapeOf(i) = {Type: i.Type, Many: i.Many, Unique: i.Unique, Scale: i.Scale, Search: i.Search, Within: i.Within}   (* What the schema of a field keeps. *)
+
+defn tableThere(name, db)
+  (** Is there a table of this name in the database (or its schema)? *)
+  d = db.Dialect
+  if d == "sqlite"
+    return sql.One("select name from sqlite_master where type = 'table' and name = ?", [name], db.Sql) then result.MapOk(r -> not value.IsMissing(r))
+  end
+  schema = if value.IsMissing(db.Ns) (if d == "postgres" "current_schema()" else "database()" end) else "?" end
+  params = if value.IsMissing(db.Ns) [name] else [db.Ns, name] end
+  sql.One("select table_name from information_schema.tables where table_schema = $schema and table_name = ?", if value.IsMissing(db.Ns) params else params end, db.Sql)
+    then result.MapOk(r -> not value.IsMissing(r))
+end
+
+defn syncKind(k, was, db)
+  (** A kind's tables, made when it is new, or its new fields' columns added; a field whose type changed is an Err. *)
+  d = db.Dialect
+  if value.IsMissing(was)
+    if tableThere(k.Name, db)?
+      return fault("invalid", "There is a table $(k.Name) that Centauri did not make: a kind needs a table of its own (rename the kind, or the table).")
+    end
+    cols = list.Concat(["$(q("id", d)) bigint primary key"], ["$(q(f.Column, d)) $(colType(f, d))" for f in k.Fields if not f.Many])
+    sql.Script("create table $(tbl(k.Name, db)) ($(text.Join(", ", cols)))$(tableSuffix(db))", db.Sql)?
+    if k.Audit
+      makeHistory(k, db)?
+    end
+    for f in k.Fields
+      addField(k, f, db, false)?
+    end
+  else
+    for f in k.Fields
+      old = dict.Get(f.Field, was)
+      if value.IsMissing(old)
+        if not f.Many
+          sql.Script("alter table $(tbl(k.Name, db)) add column $(q(f.Column, d)) $(colType(f, d))", db.Sql)?
+        end
+        if k.Audit and tableThere("$(k.Name)__history", db)?
+          sql.Script("alter table $(tbl("$(k.Name)__history", db)) add column $(q(f.Column, d)) $(historyType(f, d))", db.Sql)?
+        end
+        addField(k, f, db, false)?
+      else
+        if old.Type != f.Type or old.Many != f.Many or (f.Type == "money" and old.Scale != f.Scale)
+          return fault("invalid", "$(k.Name)/$(f.Field) was $(shapeText(old)) and is now $(shapeText(shapeOf(f))): a field's type changes by a migration of the app (a new field, its values copied), never by itself.")
+        end
+        if old.Unique != f.Unique or dict.Get("Search", old) != f.Search or dict.Get("Within", old) != f.Within
+          addField(k, f, db, true, was = old)?
+        end
+      end
+    end
+    if k.Audit and not tableThere("$(k.Name)__history", db)?
+      makeHistory(k, db)?
+    end
+  end
+  shapes = dict.Dict()
+  for f in k.Fields
+    shapes = dict.Put(f.Field, shapeOf(f), shapes)
+  end
+  if not value.IsMissing(was)
+    for p in dict.Pairs(was)
+      if not dict.Has(p.Key, shapes)
+        shapes = dict.Put(p.Key, p.Value, shapes)   (* a field the kind no longer names keeps its column and its type *)
+      end
+    end
+  end
+  sql.Exec("delete from $(tbl("centauri_kinds", db)) where $(q("name", d)) = ?", [k.Name], db.Sql)?
+  sql.Exec("insert into $(tbl("centauri_kinds", db)) ($(q("name", d)), $(q("fields", d))) values (?, ?)", [k.Name, json.Text(shapes)], db.Sql)?
+  result.Ok(missing)
+end
+
+shapeText(s) = if s.Many "many $(s.Type)s" else if s.Type == "money" "money of scale $(s.Scale)" else "a $(s.Type)" end   (* A field's type in words. *)
+
+historyType(f, d) = if f.Many (if d == "mysql" "longtext" else "text" end) else colType(f, d) then text.Replace("varchar(700)", "longtext", it) end   (* A field's column in the audit table: many values as JSON. *)
+
+defn makeHistory(k, db)
+  (** The audit table of a kind, as django-simple-history's historical model: each change of a thing a row, its fields
+      after the change, the group, when, who and why, and its type: + made, ~ changed, - deleted. *)
+  d = db.Dialect
+  hid = match d
+    "postgres" -> "$(q("history_id", d)) bigserial primary key"
+    "mysql" -> "$(q("history_id", d)) bigint auto_increment primary key"
+    else -> "$(q("history_id", d)) integer primary key autoincrement"
+  end
+  textType = if d == "mysql" "longtext" else "text" end
+  cols = list.Concat([hid, "$(q("id", d)) bigint not null"], ["$(q(f.Column, d)) $(historyType(f, d))" for f in k.Fields])
+  cols = list.Concat(cols, ["$(q("history_group", d)) bigint not null", "$(q("history_at", d)) bigint not null", "$(q("history_by", d)) bigint",
+    "$(q("history_why", d)) $textType", "$(q("history_type", d)) char(1) not null"])
+  h = "$(k.Name)__history"
+  sql.Script("create table $(tbl(h, db)) ($(text.Join(", ", cols)))$(tableSuffix(db))", db.Sql)?
+  index("$(h)__id", h, ["id"], false, db)
+end
+
+defn index(name, table, columns, unique, db)
+  (** An index made, of columns of a table (MySQL: a text's first 191 characters). *)
+  d = db.Dialect
+  n = shortName(name)
+  cols = text.Join(", ", [q(c, d) for c in columns])
+  on = if d == "mysql" and not value.IsMissing(db.Ns) "$(q(db.Ns, d)).$(q(table, d))" else tbl(table, db) end
+  sql.Script("create $(if unique "unique " else "" end)index $(if d == "sqlite" and not value.IsMissing(db.Ns) "" else "" end)$(q(n, d)) on $on ($cols)", db.Sql)
+end
+
+defn dropIndex(name, table, db)
+  (** An index taken away, when it is there. *)
+  d = db.Dialect
+  n = shortName(name)
+  s = match d
+    "mysql" -> "drop index $(q(n, d)) on $(tbl(table, db))"
+    "postgres" -> "drop index if exists $(if value.IsMissing(db.Ns) "" else "$(q(db.Ns, d))." end)$(q(n, d))"
+    else -> "drop index if exists $(q(n, d))"
+  end
+  r = sql.Script(s, db.Sql)
+  result.Ok(missing)
+end
+
+defn addField(k, f, db, again, was = missing)
+  (** A field's side table (many values) and its indexes: unique, a link's, within, and full-text search. again: the
+      field was there, and only its indexes change. *)
+  d = db.Dialect
+  if f.Many
+    if not again
+      v = colType(f, d, side = true)
+      sql.Script("create table $(tbl(f.Side, db)) ($(q("id", d)) bigint not null, $(q("value", d)) $v not null)$(tableSuffix(db))", db.Sql)?
+      index("$(f.Side)__id", f.Side, ["id", "value"], true, db)?
+      index("$(f.Side)__value", f.Side, ["value"], false, db)?
+    end
+    return result.Ok(missing)
+  end
+  if again and not value.IsMissing(was)
+    if was.Unique and not f.Unique
+      dropIndex("$(k.Name)__$(f.Column)__u", k.Name, db)?
+    end
+    if not value.IsMissing(dict.Get("Within", was)) and was.Within != f.Within
+      dropIndex("$(k.Name)__$(f.Column)__w", k.Name, db)?
+    end
+  end
+  if f.Unique and (not again or not was.Unique)
+    index("$(k.Name)__$(f.Column)__u", k.Name, [f.Column], true, db)?
+  end
+  if f.Type == "link" and not f.Unique and not again
+    index("$(k.Name)__$(f.Column)", k.Name, [f.Column], false, db)?
+  end
+  if value.IsText(f.Within) and (not again or dict.Get("Within", was) != f.Within)
+    w = k.ByField[f.Within]
+    index("$(k.Name)__$(f.Column)__w", k.Name, [w.Column, f.Column], false, db)?
+  end
+  if value.IsText(f.Search) and (not again or dict.Get("Search", was) != f.Search)
+    searchIndex(k, f, db)?
+  end
+  result.Ok(missing)
+end
+
+defn tx(f, db)
+  (** f(db) inside one transaction (a savepoint inside another), the database a transaction's: what f gives. *)
+  if dict.GetOr("InTx", false, db)
+    return sql.Transaction(t -> f(dict.Put("Sql", t, db)), db.Sql)
+  end
+  sql.Transaction(t -> f(db then dict.Put("Sql", t) then dict.Put("InTx", true)), db.Sql)
+end
+
+defn sqlTransaction(f, db)
+  (** Transaction on SQL: f(tx), a database of SQL inside the transaction. *)
+  out = tx(f, db)
+  wake(db)
+  out
+end
+
+defn sqlClose(db)
+  (** Close of a database of SQL: a fork rolled back, a database's connections closed. *)
+  if not value.IsMissing(db.Fork)
+    fiber.Send(true, db.Fork.Done)
+    fiber.Wait(db.Fork.Task)
+    return missing
+  end
+  sql.Close(db.Sql)
+  missing
+end

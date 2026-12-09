@@ -1,0 +1,207 @@
+(* Files on SQL, the counterpart of Cepheus's vault: the facts of a file in its kind's table, its bytes sealed with the
+   key of its owner (libsodium's secretbox, as Cepheus seals its chunks) and kept in a folder or in a bucket of S3 (or
+   of any server that speaks its API, MinIO, Garage, R2...), signed by AWS's Signature Version 4 (docs.aws.amazon.com,
+   "Signature Version 4 signing process"; minio-go's pkg/signer, Apache-2.0, for its order of headers). Erase destroys
+   an owner's key: no file sealed with it can be read again, from the folder, the bucket or a copy of them. A copy of the
+   database taken before still holds the key: Cepheus keeps its keys apart, a table of SQL can't. *)
+use std/crypto
+use std/date
+use std/dict
+use std/encode
+use std/http
+use std/list
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/tls
+use std/value
+
+defn storeOf(url)
+  (** Where the bytes of files go: {Kind: "file", Dir} for file:DIR, or {Kind: "s3", Bucket, Prefix, Region, Endpoint,
+      Key, Secret, Path} for s3://KEY:SECRET@bucket/prefix?region=R&endpoint=URL (endpoint for a server other than
+      AWS's, which is then addressed by path). *)
+  if text.StartsWith("file:", url)
+    dir = text.Slice(6, value.Len(url), url)
+    return result.Ok({Kind: "file", Dir: if dir == "" "." else dir end})
+  end
+  if not text.StartsWith("s3://", url)
+    return fault("url", "FilesUrl is file:DIR or s3://KEY:SECRET@bucket/prefix?region=REGION, not $(text.Slice(1, 8, url))...")
+  end
+  rest = text.Slice(6, value.Len(url), url)
+  parts = text.Split("?", rest)
+  query = if value.Len(parts) > 1 encode.ParseQuery(parts[2]) else {} end
+  at = text.Split("@", parts[1])
+  if value.Len(at) != 2
+    return fault("url", "an s3:// URL names its key and secret: s3://KEY:SECRET@bucket/prefix")
+  end
+  creds = text.Split(":", at[1])
+  path = text.Split("/", at[2])
+  endpoint = dict.Get("endpoint", query)
+  region = dict.GetOr("region", "us-east-1", query)
+  result.Ok({Kind: "s3", Bucket: path[1], Prefix: text.Join("/", list.Skip(1, path)), Region: region,
+    Endpoint: if value.IsMissing(endpoint) "https://$(path[1]).s3.$region.amazonaws.com" else endpoint end, Path: not value.IsMissing(endpoint),
+    Key: encode.UrlDecode(creds[1]), Secret: encode.UrlDecode(if value.Len(creds) > 1 creds[2] else "" end)})
+end
+
+defn objectPath(store, name)
+  (** The path of an object in the folder, or its key in the bucket. *)
+  if store.Kind == "file" "$(store.Dir)/$name" else if store.Prefix == "" name else "$(store.Prefix)/$name" end
+end
+
+defn stored(name, bytes, store)
+  (** Bytes kept under a name: written whole then renamed, so that no half file is ever read. *)
+  if store.Kind == "file"
+    p = objectPath(store, name)
+    dir = text.Join("/", list.DropLast(1, text.Split("/", p)))
+    if not sys.Exists(dir)
+      sys.Mkdir(dir)?
+    end
+    sys.Write("$p.part", bytes)?
+    return sys.Rename("$p.part", p)
+  end
+  got = s3("PUT", objectPath(store, name), bytes, [], store)?
+  if got.Status >= 300 fault("unreachable", "S3 kept no object: $(got.Status) $(text.Slice(1, 200, got.Body))") else result.Ok(missing) end
+end
+
+defn fetched(name, store)
+  (** The bytes kept under a name. *)
+  if store.Kind == "file"
+    got = sys.Read(objectPath(store, name))
+    return if result.IsErr(got) fault("damaged", "the bytes of a file are missing: $name") else got end
+  end
+  got = s3("GET", objectPath(store, name), "", [], store)?
+  if got.Status >= 300 fault("damaged", "S3 has no object $name: $(got.Status)") else result.Ok(got.Body) end
+end
+
+defn unstore(name, store)
+  (** The bytes kept under a name removed. *)
+  if store.Kind == "file"
+    return sys.Remove(objectPath(store, name))
+  end
+  s3("DELETE", objectPath(store, name), "", [], store)
+end
+
+hex(s) = text.Lower(encode.Hex(s))   (* Bytes as small hexadecimal digits. *)
+
+defn uriEncode(s, slash)
+  (** S3's encoding of a path or a query: every byte but A-Z a-z 0-9 - _ . ~ as %XX, the slashes of a path kept. *)
+  out = []
+  for b in text.Bytes(s)
+    keep = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 95 or b == 46 or b == 126 or (slash and b == 47)
+    out = list.Append(if keep text.FromBytes([b]) else "%$(text.Upper(encode.Hex(text.FromBytes([b]))))" end, out)
+  end
+  text.Join("", out)
+end
+
+two(n) = text.PadLeft(2, "0", "$n")   (* A number of two digits. *)
+
+defn amzDate(now)
+  (** The time of a request as Signature Version 4 writes it: 20261209T143000Z, and its day 20261209. *)
+  d = date.FromUnix(math.Floor(now))
+  day = "$(d.Year)$(two(d.Month))$(two(d.Day))"
+  {Stamp: "$(day)T$(two(d.Hour))$(two(d.Minute))$(two(toInt(math.Floor(d.Second))))Z", Day: day}
+end
+
+defn Sign(method, host, path, query, headers, payloadHash, key, secret, region, now, service = "s3")
+  (** The Authorization of a request by AWS's Signature Version 4: its canonical request (method, path, query, the
+      headers in order, small letters, their values trimmed, and the hash of the payload), the text to sign, and the key
+      derived from the secret by the day, the region and the service. headers is a list of {Name, Value} that the
+      request sends, host and x-amz-date among them. An Ok of {Authorization, Signature}.
+
+        Sign("GET", "examplebucket.s3.amazonaws.com", "/test.txt", "", [{Name: "host", Value: "examplebucket.s3.amazonaws.com"}, {Name: "range", Value: "bytes=0-9"}, {Name: "x-amz-content-sha256", Value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}, {Name: "x-amz-date", Value: "20130524T000000Z"}], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1", 1369353600)?.Signature --> "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41" *)
+  s = crypto.Open()?
+  sortedHeaders = list.SortBy(h -> h.Name, [{Name: text.Lower(h.Name), Value: text.Trim(h.Value)} for h in headers])
+  canonicalHeaders = text.Join("", ["$(h.Name):$(h.Value)\n" for h in sortedHeaders])
+  signed = text.Join(";", [h.Name for h in sortedHeaders])
+  canonical = text.Join("\n", [method, uriEncode(path, true), query, canonicalHeaders, signed, payloadHash])
+  t = amzDate(now)
+  scope = "$(t.Day)/$region/$service/aws4_request"
+  toSign = text.Join("\n", ["AWS4-HMAC-SHA256", t.Stamp, scope, hex(crypto.Sha256(canonical, s))])
+  k = crypto.HmacSha256("AWS4$secret", t.Day, s)
+  k = crypto.HmacSha256(k, region, s)
+  k = crypto.HmacSha256(k, service, s)
+  k = crypto.HmacSha256(k, "aws4_request", s)
+  signature = hex(crypto.HmacSha256(k, toSign, s))
+  result.Ok({Authorization: "AWS4-HMAC-SHA256 Credential=$key/$scope, SignedHeaders=$signed, Signature=$signature", Signature: signature})
+end
+
+defn s3(method, objectKey, body, extra, store)
+  (** A request to the bucket, signed: an Ok of the response. *)
+  s = crypto.Open()?
+  base = http.ParseUrl(store.Endpoint)?
+  path = if store.Path "/$(store.Bucket)/$objectKey" else "/$objectKey" end
+  now = sys.Now()
+  t = amzDate(now)
+  payload = hex(crypto.Sha256(body, s))
+  hostHeader = if value.IsMissing(dict.Get("Port", base)) or base.Port == 443 or base.Port == 80 base.Host else "$(base.Host):$(base.Port)" end
+  headers = list.Concat([{Name: "host", Value: hostHeader}, {Name: "x-amz-content-sha256", Value: payload}, {Name: "x-amz-date", Value: t.Stamp}], extra)
+  auth = Sign(method, hostHeader, path, "", headers, payload, store.Key, store.Secret, store.Region, now)?
+  url = "$(text.Split("://", store.Endpoint)[1])://$hostHeader$(uriEncode(path, true))"
+  secure = if text.StartsWith("https://", store.Endpoint) tls.Client(tls.Open()?) else missing end
+  http.Fetch(url, method = method, body = body, headers = list.Append({Name: "authorization", Value: auth.Authorization}, headers), secure = secure, timeout = 60)
+end
+
+defn ownerKey(owner, db, make)
+  (** The key that seals an owner's files: made at the first file when make; an Err once Erase destroyed it. *)
+  d = db.Dialect
+  r = one("select $(q("key", d)) as k from $(tbl("centauri_file_keys", db)) where $(q("owner", d)) = ?", [owner], db)?
+  if not value.IsMissing(r)
+    return if r.K == "" fault("invalid", "the key of #$owner was erased: no file names it as its owner") else result.Ok(encode.Unbase64(r.K)?) end
+  end
+  if not make
+    return fault("damaged", "no key of #$owner")
+  end
+  s = crypto.Open()?
+  k = crypto.SecretKey(s)
+  run("insert into $(tbl("centauri_file_keys", db)) ($(q("owner", d)), $(q("key", d))) values (?, ?)", [owner, encode.Base64(k)], db) then uniqueAs({Kind: "centauri_file_keys", Field: "Owner"}, owner)?
+  result.Ok(k)
+end
+
+defn sqlPut(kind, name, content, db, type, owner, by, why)
+  (** Put on SQL: the bytes sealed and stored, then the facts of the file in one group. *)
+  k = kindOf(kind, db)?
+  if not value.IsInt(owner)
+    return fault("invalid", "a file's owner is a thing's id, or 0")
+  end
+  key = tx(t -> ownerKey(owner, t, true), db)?
+  s = crypto.Open()?
+  object = "$(k.Name)/$(hex(crypto.Random(16, s)))"
+  stored(object, crypto.Seal(content, key, s), db.Store)?
+  got = sqlInsert(kind, {Name: name, Size: text.ByteLength(content), Type: type, Owner: owner, Content: object}, db, by, why)
+  if result.IsErr(got)
+    _ = unstore(object, db.Store)
+  end
+  got
+end
+
+defn sqlRead(kind, id, db, from, len)
+  (** Read on SQL: the file's bytes unsealed, then the range asked. *)
+  f = sqlGet(kind, id, db)?
+  if value.IsMissing(f) or not value.IsText(f.Content)
+    return fault("missing", "#$id is no file of $(dict.GetOr("name", "this kind", kind))")
+  end
+  key = ownerKey(if value.IsInt(f.Owner) f.Owner else 0 end, db, false)?
+  s = crypto.Open()?
+  bytes = crypto.Unseal(fetched(f.Content, db.Store)?, key, s)
+  if result.IsErr(bytes)
+    return fault("damaged", "the bytes of #$id were changed")
+  end
+  b = bytes.Value
+  n = text.ByteLength(b)
+  stop = if value.IsMissing(len) n else list.Min([n, from + len]) end
+  result.Ok(if from == 0 and stop == n b else text.ByteSlice(from + 1, stop, b) end)
+end
+
+defn sqlErase(owner, db)
+  (** Erase on SQL: the owner's key destroyed, and kept as erased so that no new file names it. *)
+  d = db.Dialect
+  tx(t -> erased(owner, t), db)
+end
+
+defn erased(owner, db)
+  d = db.Dialect
+  run("delete from $(tbl("centauri_file_keys", db)) where $(q("owner", d)) = ?", [owner], db)?
+  run("insert into $(tbl("centauri_file_keys", db)) ($(q("owner", d)), $(q("key", d))) values (?, ?)", [owner, ""], db)?
+  result.Ok(missing)
+end

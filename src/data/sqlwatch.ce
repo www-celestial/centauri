@@ -1,0 +1,138 @@
+(* Live questions and forks on SQL. A watch asks its question again when the counter of groups moved: at once after a
+   write of this process (the table Wake, emptied by each write, tells it within a quarter of a second), within a
+   second after a write of another; it sends the rows that came and went, as Cepheus's watch does. A fork is a
+   transaction that Close rolls back: what a GET writes in dev and test goes nowhere, and is caught. *)
+use std/dict
+use std/fiber
+use std/list
+use std/result
+use std/sql
+use std/text
+use std/value
+
+defn wake(db)
+  (** Tells the watches of this process that a group was written. *)
+  if dict.Has("Wake", db)
+    fiber.Empty(db.Wake)
+  end
+end
+
+defn lastGroup(db)
+  (** The number of the last group written. *)
+  d = db.Dialect
+  one("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", ["group"], db) then result.MapOk(r -> numberOf(r.Last))
+end
+
+defn minus(a, b)
+  (** The rows of a that b lacks, each copy counted. *)
+  left = b
+  out = []
+  for r in a
+    k = list.IndexOf(r, left)
+    if value.IsMissing(k) or k == 0
+      out = list.Append(r, out)
+    else
+      left = list.Concat(list.Take(k - 1, left), list.Skip(k, left))
+    end
+  end
+  out
+end
+
+defn sqlWatch(n, question, db, size, until, timeout)
+  (** Watch on SQL: the first answer at once, then each change. *)
+  g = lastGroup(db)?
+  first = sqlFind(n, question, db, timeout)?
+  changes = fiber.Channel(size = size)
+  stop = fiber.Channel(size = 2)
+  fiber.Spawn(() -> watching(n, question, db, changes, stop, g, first))
+  if not value.IsMissing(until)
+    fiber.Spawn(() -> closing(until, stop))
+  end
+  result.Ok({Changes: changes, Watch: {SqlWatch: true, Stop: stop}})
+end
+
+defn watching(n, question, db, changes, stop, g, first)
+  (** A watch's fiber: its question asked again when the groups moved, until it is stopped. *)
+  fiber.Send({Group: g, Rows: first}, changes)
+  rows = first
+  last = g
+  epoch = fiber.Epoch(db.Wake)
+  ticks = 0
+  while true
+    got = fiber.Receive(stop, timeout = 0.25)
+    if result.IsOk(got) or got.Error.Kind == "closed"
+      break
+    end
+    ticks += 1
+    e = fiber.Epoch(db.Wake)
+    if e != epoch or ticks >= 4
+      epoch = e
+      ticks = 0
+      now = lastGroup(db)
+      if result.IsOk(now) and now.Value != last
+        answer = sqlFind(n, question, db, missing)
+        if result.IsOk(answer)
+          added = minus(answer.Value, rows)
+          removed = minus(rows, answer.Value)
+          last = now.Value
+          if value.Len(added) > 0 or value.Len(removed) > 0
+            fiber.Send({Group: last, Added: added, Removed: removed}, changes)
+          end
+          rows = answer.Value
+        end
+      end
+    end
+  end
+  fiber.Close(changes)
+end
+
+defn closing(until, stop)
+  (** Stops a watch once the channel until closes. *)
+  while result.IsOk(fiber.Receive(until))
+  end
+  fiber.Send(true, stop)
+end
+
+defn sqlCloseWatch(w)
+  (** Close of a watch on SQL: its fiber stops, and its channel closes once its last message is taken. *)
+  fiber.Send(true, w.Watch.Stop)
+  while result.IsOk(fiber.Receive(w.Changes, timeout = 0))
+  end
+  missing
+end
+
+defn forkBody(t, ready, done)
+  (** The transaction of a fork: given to the fork, held until Close, then rolled back. *)
+  fiber.Send(result.Ok(t), ready)
+  fiber.Receive(done)
+  result.Err({Kind: "data", Code: "fork", Message: "a fork's writes go nowhere"})
+end
+
+defn forkTask(db, ready, done)
+  (** A fork's fiber: its transaction, and an Err to the fork when it could not begin. *)
+  out = sql.Transaction(t -> forkBody(t, ready, done), db.Sql, read = db.Dialect == "sqlite")
+  fiber.Send(result.Err({Kind: "data", Code: "busy", Message: "a fork's transaction could not begin"}), ready)
+  out
+end
+
+defn sqlFork(db)
+  (** Fork on SQL: a transaction rolled back at Close, its new things and groups numbered on from the database's. *)
+  ready = fiber.Channel(size = 2)
+  done = fiber.Channel(size = 1)
+  task = fiber.Spawn(() -> forkTask(db, ready, done))
+  t = fiber.Receive(ready)??
+  inside = db then dict.Put("Sql", t) then dict.Put("InTx", true)
+  d = db.Dialect
+  lasts = rows("select $(q("name", d)) as n, $(q("last", d)) as l from $(tbl("centauri_ids", db))", [], inside)
+  if result.IsErr(lasts)
+    fiber.Send(true, done)
+    return lasts
+  end
+  st = dict.Dict()
+  for r in lasts.Value
+    st = dict.Put(r.N, numberOf(r.L), st)
+  end
+  state = fiber.Channel(size = 1)
+  fiber.Send(st, state)
+  result.Ok(dict.Put("Fork", {Done: done, Task: task, State: state}, inside))
+end

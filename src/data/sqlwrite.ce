@@ -1,0 +1,547 @@
+(* Writes on SQL: a group of Cepheus's operations as one transaction (Ecto's Repo.transaction, Apache-2.0: all or
+   nothing, the first error rolls back), with Cepheus's rules: the Expects read the state before the group, a field
+   of one value keeps one, a link names a thing that is, a row that loses its last value goes, and each thing changed
+   a row of its kind's audit table (django-simple-history, BSD). Writers take the counter of groups first, so that
+   they follow one another as on Cepheus, and readers never wait. *)
+use std/dict
+use std/fiber
+use std/json
+use std/list
+use std/result
+use std/sql
+use std/sys
+use std/text
+use std/value
+
+defn sqlError(e, db)
+  (** An Err of std/sql as the data's: a value taken (unique), a group that met another (conflict), a timeout, a
+      server out of reach; any other is invalid, with its message. *)
+  if not value.IsDict(e) or dict.Get("Kind", e) != "sql"
+    return e
+  end
+  c = dict.GetOr("Code", "", e)
+  code = if c == "23505" "unique" else if c in ["40001", "40P01"] "conflict" else if c in ["57014", "timeout"] "timeout"
+    else if c == "pool" "busy" else if text.StartsWith("08", c) or c in ["closed", "connect", "io"] "unreachable" else "invalid" end
+  {Kind: "data", Code: code, Message: dict.GetOr("Message", "", e), Sql: c}
+end
+
+mapped(r, db) = if result.IsErr(r) result.Err(sqlError(r.Error, db)) else r end   (* An answer of std/sql, its Err as the data's. *)
+
+defn run(s, params, db)
+  (** One statement that changes rows, its Err as the data's. *)
+  mapped(sql.Exec(s, params, db.Sql), db)
+end
+
+defn one(s, params, db)
+  (** The first row of a statement, its Err as the data's. *)
+  mapped(sql.One(s, params, db.Sql), db)
+end
+
+defn rows(s, params, db)
+  (** The rows of a statement, their Err as the data's. *)
+  mapped(sql.Query(s, params, db.Sql), db)
+end
+
+defn checkOp(op, db)
+  (** An operation checked and its value made the column's: {Op, Thing, Info, Value, Raw, By, Into}. *)
+  if not value.IsDict(op) or not (dict.Get("Op", op) in ["add", "retract", "expect", "incr"])
+    return fault("invalid", "an operation of Write is Add, Retract, Expect or Incr")
+  end
+  if not value.IsInt(op.Thing) or op.Thing == 0
+    return fault("invalid", "a thing is an id or New(k), not $(typeName(op.Thing))")
+  end
+  i = propOf(op.Property, db)?
+  if op.Op == "incr"
+    if i.Type != "int" or i.Many
+      return fault("invalid", "Incr counts on a one-valued int property of the program's: $(i.Kind)/$(i.Field) is $(if i.Many "of many values" else "a $(i.Type)" end)")
+    end
+    if not value.IsInt(op.Value)
+      return fault("invalid", "Incr counts by an Int, not $(typeName(op.Value))")
+    end
+    into = missing
+    if not value.IsMissing(dict.Get("Into", op))
+      j = propOf(op.Into[2], db)?
+      if j.Type != "int" or j.Many
+        return fault("invalid", "Incr's into is a one-valued int property: $(j.Kind)/$(j.Field) is not")
+      end
+      into = {Thing: op.Into[1], Info: j}
+    end
+    return result.Ok({Op: "incr", Thing: op.Thing, Info: i, Value: op.Value, Raw: op.Value, Into: into})
+  end
+  if op.Op == "expect" and value.IsMissing(op.Value)
+    return result.Ok({Op: "expect", Thing: op.Thing, Info: i, Value: missing, Raw: missing, Into: missing})
+  end
+  if i.Type == "link" and value.IsInt(op.Value) and op.Value < 0
+    return result.Ok({Op: op.Op, Thing: op.Thing, Info: i, Value: op.Value, Raw: op.Value, Into: missing})
+  end
+  v = toSql(i, op.Value, db.Dialect)?
+  result.Ok({Op: op.Op, Thing: op.Thing, Info: i, Value: v, Raw: op.Value, Into: missing})
+end
+
+defn newsOf(ops)
+  (** The number of new things a group makes: the largest k of its New(k). *)
+  most = 0
+  for op in ops
+    for t in [op.Thing, if op.Info.Type == "link" op.Value else 0 end, if value.IsMissing(op.Into) 0 else op.Into.Thing end]
+      if value.IsInt(t) and t < 0 and -t > most
+        most = -t
+      end
+    end
+  end
+  most
+end
+
+defn counter(name, by, db)
+  (** The counter name (thing or group) moved on by by: an Ok of its new last value. In a fork, the fork's own count,
+      the database's left as it was. *)
+  if not value.IsMissing(db.Fork)
+    st = fiber.Receive(db.Fork.State)?
+    v = st[name] + by
+    fiber.Send(dict.Put(name, v, st), db.Fork.State)
+    return result.Ok(v)
+  end
+  d = db.Dialect
+  run("update $(tbl("centauri_ids", db)) set $(q("last", d)) = $(q("last", d)) + ? where $(q("name", d)) = ?", [by, name], db)?
+  one("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", [name], db) then result.MapOk(r -> numberOf(r.Last))
+end
+
+defn sqlWrite(ops, db, by, why)
+  (** Write on SQL: the operations checked, then one transaction. *)
+  if not value.IsArray(ops) or value.Len(ops) == 0
+    return fault("invalid", "a group needs at least one operation")
+  end
+  checked = []
+  for op in ops
+    checked = list.Append(checkOp(op, db)?, checked)
+  end
+  out = tx(t -> group(checked, t, by, why), db)
+  if result.IsOk(out)
+    wake(db)
+  end
+  out
+end
+
+key(kind, id) = "$kind $id"   (* A thing of a kind, as a key. *)
+
+defn current(i, thing, db)
+  (** The value of a field of one value of a thing, as its column keeps it, or missing. *)
+  r = one("select $(q(i.Column, db.Dialect)) as v from $(tbl(i.Kind, db)) where $(q("id", db.Dialect)) = ?", [thing], db)?
+  result.Ok(if value.IsMissing(r) missing else r.V end)
+end
+
+defn has(i, thing, v, db)
+  (** Does the thing have this value of a field of many values? *)
+  d = db.Dialect
+  r = one("select $(q("id", d)) from $(tbl(i.Side, db)) where $(q("id", d)) = ? and $(q("value", d)) = ?", [thing, v], db)?
+  result.Ok(not value.IsMissing(r))
+end
+
+defn sameValue(i, a, b)
+  (** Two values of a column equal, numbers across int and float, texts by their bytes. *)
+  if value.IsMissing(a) or value.IsMissing(b)
+    return value.IsMissing(a) and value.IsMissing(b)
+  end
+  if i.Type == "bool"
+    return (a == true or a == 1) == (b == true or b == 1)
+  end
+  numberOf(a) == numberOf(b)
+end
+
+defn expectFails(e, thing, db)
+  (** The message of an Expect that fails before the group, or missing when it holds. *)
+  i = e.Info
+  name = "$(i.Kind)/$(i.Field)"
+  if i.Many
+    if value.IsMissing(e.Value)
+      n = one("select count(*) as n from $(tbl(i.Side, db)) where $(q("id", db.Dialect)) = ?", [thing], db)?
+      return result.Ok(if numberOf(n.N) == 0 missing else "#$thing has a value of $name" end)
+    end
+    return result.Ok(if has(i, thing, e.Value, db)? missing else "#$thing does not have $(json.Text(e.Raw)) for $name" end)
+  end
+  now = current(i, thing, db)?
+  if value.IsMissing(e.Value)
+    return result.Ok(if value.IsMissing(now) missing else "#$thing has a value of $name" end)
+  end
+  result.Ok(if sameValue(i, now, e.Value) missing else "#$thing does not have $(json.Text(e.Raw)) for $name" end)
+end
+
+defn touch(kind, thing, st, db)
+  (** The state of the group with a thing of a kind touched: whether its row was there before the group, read once. *)
+  k = key(kind, thing)
+  if dict.Has(k, st.Touched)
+    return result.Ok(st)
+  end
+  r = one("select $(q("id", db.Dialect)) from $(tbl(kind, db)) where $(q("id", db.Dialect)) = ?", [thing], db)?
+  there = not value.IsMissing(r)
+  out = st
+  out.Touched = dict.Put(k, {Kind: kind, Id: thing, Was: there, Is: there}, st.Touched)
+  result.Ok(out)
+end
+
+defn ensureRow(kind, thing, st, db)
+  (** The thing's row of its kind, made empty when it has none yet. *)
+  st2 = touch(kind, thing, st, db)?
+  k = key(kind, thing)
+  if st2.Touched[k].Is
+    return result.Ok(st2)
+  end
+  run("insert into $(tbl(kind, db)) ($(q("id", db.Dialect))) values (?)", [thing], db)?
+  out = st2
+  t = st2.Touched[k]
+  t.Is = true
+  out.Touched = dict.Put(k, t, st2.Touched)
+  result.Ok(out)
+end
+
+defn applied(op, thing, v, st, db)
+  (** One Add, Retract or Incr applied: the state of the group after it. *)
+  i = op.Info
+  d = db.Dialect
+  if op.Op == "add"
+    out = ensureRow(i.Kind, thing, st, db)?
+    if i.Many
+      if not has(i, thing, v, db)?
+        run("insert into $(tbl(i.Side, db)) ($(q("id", d)), $(q("value", d))) values (?, ?)", [thing, v], db) then uniqueAs(i, op.Raw)?
+      end
+    else
+      run("update $(tbl(i.Kind, db)) set $(q(i.Column, d)) = ? where $(q("id", d)) = ?", [v, thing], db) then uniqueAs(i, op.Raw)?
+    end
+    if i.Type == "link"
+      out.Links = list.Append({Info: i, Value: v}, out.Links)
+    end
+    return result.Ok(out)
+  end
+  if op.Op == "retract"
+    out = touch(i.Kind, thing, st, db)?
+    if i.Many
+      run("delete from $(tbl(i.Side, db)) where $(q("id", d)) = ? and $(q("value", d)) = ?", [thing, v], db)?
+    else if i.Type == "float"
+      run("update $(tbl(i.Kind, db)) set $(q(i.Column, d)) = null where $(q("id", d)) = ? and $(q(i.Column, d)) = ?", [thing, v], db)?
+    else
+      now = current(i, thing, db)?
+      if sameValue(i, now, v)
+        run("update $(tbl(i.Kind, db)) set $(q(i.Column, d)) = null where $(q("id", d)) = ?", [thing], db)?
+      end
+    end
+    return result.Ok(dict.Put("Pruned", list.Append(key(i.Kind, thing), st.Pruned), out))
+  end
+  (* incr *)
+  out = ensureRow(i.Kind, thing, st, db)?
+  col = q(i.Column, d)
+  r = run("update $(tbl(i.Kind, db)) set $col = coalesce($col, 0) + ? where $(q("id", d)) = ?", [op.Value, thing], db)
+  if result.IsErr(r)
+    return fault("invalid", "$(i.Kind)/$(i.Field) of #$thing would pass the 63 bits")
+  end
+  n = numberOf(current(i, thing, db)?)
+  if value.IsMissing(op.Into)
+    return result.Ok(out)
+  end
+  out2 = ensureRow(op.Into.Info.Kind, out.Resolve(op.Into.Thing), out, db)?
+  j = op.Into.Info
+  run("update $(tbl(j.Kind, db)) set $(q(j.Column, d)) = ? where $(q("id", d)) = ?", [n, out.Resolve(op.Into.Thing)], db) then uniqueAs(j, n)?
+  result.Ok(out2)
+end
+
+defn uniqueAs(i, raw, r)
+  (** A unique value taken, said as Cepheus says it; the other answers as they are. *)
+  if result.IsErr(r) and r.Error.Code == "unique" fault("unique", "$(i.Kind)/$(i.Field) $(if value.IsText(raw) raw else value.Text(raw) end) is taken") else r end
+end
+
+defn empty(kind, thing, db)
+  (** Has a thing of a kind no value left, in its row and its side tables? *)
+  k = db.Kinds[kind]
+  d = db.Dialect
+  singles = [f for f in k.Fields if not f.Many]
+  if value.Len(singles) > 0
+    cond = text.Join(" or ", ["$(q(f.Column, d)) is not null" for f in singles])
+    r = one("select $(q("id", d)) from $(tbl(kind, db)) where $(q("id", d)) = ? and ($cond)", [thing], db)?
+    if not value.IsMissing(r)
+      return result.Ok(false)
+    end
+  end
+  for f in [f for f in k.Fields if f.Many]
+    r = one("select $(q("id", d)) from $(tbl(f.Side, db)) where $(q("id", d)) = ?", [thing], db)?
+    if not value.IsMissing(r)
+      return result.Ok(false)
+    end
+  end
+  result.Ok(true)
+end
+
+defn removeRow(kind, thing, st, db)
+  (** A thing's row of a kind deleted, with its side tables: the state with it gone, and the kinds that link to it to
+      see to. *)
+  d = db.Dialect
+  for f in db.Kinds[kind].Fields
+    if f.Many
+      run("delete from $(tbl(f.Side, db)) where $(q("id", d)) = ?", [thing], db)?
+    end
+  end
+  run("delete from $(tbl(kind, db)) where $(q("id", d)) = ?", [thing], db)?
+  st2 = touch(kind, thing, st, db)?
+  k = key(kind, thing)
+  t = st2.Touched[k]
+  t.Is = false
+  out = st2
+  out.Touched = dict.Put(k, t, st2.Touched)
+  out.Gone = list.Append({Kind: kind, Id: thing}, st2.Gone)
+  result.Ok(out)
+end
+
+defn pruned(st, db)
+  (** The rows that lost their last value deleted, and what links to a thing that stopped being of a kind done: refused,
+      deleted too (cascade) or cleared. *)
+  out = st
+  for k in list.Unique(st.Pruned)
+    t = dict.Get(k, out.Touched)
+    if not value.IsMissing(t) and t.Is and empty(t.Kind, t.Id, db)?
+      out = removeRow(t.Kind, t.Id, out, db)?
+    end
+  end
+  out.Pruned = []
+  done = 0
+  while done < value.Len(out.Gone)
+    done += 1
+    g = out.Gone[done]
+    for i in dict.Values(db.Props)
+      if i.Type == "link" and i.To == g.Kind
+        out = linksGone(i, g, out, db)?
+      end
+    end
+  end
+  result.Ok(out)
+end
+
+defn linksGone(i, g, st, db)
+  (** The things whose field i links to a thing g that stopped being of its kind: per the field's onDelete. *)
+  d = db.Dialect
+  table = if i.Many i.Side else i.Kind end
+  col = if i.Many "value" else i.Column end
+  linking = rows("select $(q("id", d)) as id from $(tbl(table, db)) where $(q(col, d)) = ?", [g.Id], db)?
+  if value.Len(linking) == 0
+    return result.Ok(st)
+  end
+  if i.OnDelete == "cascade"
+    out = st
+    for r in linking
+      if not (key(i.Kind, r.Id) in [key(x.Kind, x.Id) for x in out.Gone])
+        out = removeRow(i.Kind, r.Id, out, db)?
+      end
+    end
+    return result.Ok(out)
+  end
+  if i.OnDelete == "clear"
+    out = st
+    for r in linking
+      out = touch(i.Kind, r.Id, out, db)?
+      if i.Many
+        run("delete from $(tbl(i.Side, db)) where $(q("id", d)) = ? and $(q("value", d)) = ?", [r.Id, g.Id], db)?
+      else
+        run("update $(tbl(i.Kind, db)) set $(q(i.Column, d)) = null where $(q("id", d)) = ?", [r.Id], db)?
+      end
+      out.Pruned = list.Append(key(i.Kind, r.Id), out.Pruned)
+    end
+    return pruned(out, db)
+  end
+  fault("invalid", "#$(linking[1].Id) links to #$(g.Id) by $(i.Kind)/$(i.Field), which is no longer a $(g.Kind)")
+end
+
+defn linksChecked(st, last, db)
+  (** Each link the group wrote names a thing that is, of the kind its field says. *)
+  for l in st.Links
+    if l.Value <= 0 or l.Value > last
+      return fault("invalid", "no thing #$(l.Value) to link to")
+    end
+    if value.IsText(l.Info.To)
+      there = one("select $(q("id", db.Dialect)) from $(tbl(l.Info.To, db)) where $(q("id", db.Dialect)) = ?", [l.Value], db)?
+      if value.IsMissing(there)
+        return fault("invalid", "#$(l.Value) is no $(l.Info.To), as $(l.Info.Kind)/$(l.Info.Field) needs")
+      end
+    end
+  end
+  result.Ok(missing)
+end
+
+defn rowOf(kind, thing, db)
+  (** A thing's fields of a kind as Get gives them, or missing. *)
+  k = db.Kinds[kind]
+  d = db.Dialect
+  r = one("select * from $(tbl(kind, db)) where $(q("id", d)) = ?", [thing], db)?
+  if value.IsMissing(r)
+    return result.Ok(missing)
+  end
+  out = dict.Dict()
+  for f in k.Fields
+    if f.Many
+      vs = rows("select $(q("value", d)) as v from $(tbl(f.Side, db)) where $(q("id", d)) = ? order by $(q("value", d))", [thing], db)?
+      out = dict.Put(f.Field, [fromSql(f.Type, f.Scale, x.V) for x in vs], out)
+    else
+      out = dict.Put(f.Field, fromSql(f.Type, f.Scale, dict.Get(camel(f.Column), r)), out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn camel(col)
+  (** A column's name as std/sql makes it a key: first_paint is FirstPaint. *)
+  parts = text.Split("_", col)
+  text.Join("", ["$(text.Upper(text.Slice(1, 1, p)))$(text.Slice(2, value.Len(p), p))" for p in parts if p != ""])
+end
+
+defn historyRows(st, g, at, by, why, db)
+  (** A row of the audit table for each thing the group changed. *)
+  d = db.Dialect
+  for t in [x for x in dict.Values(st.Touched) if db.Kinds[x.Kind].Audit and (x.Was or x.Is)]
+    k = db.Kinds[t.Kind]
+    now = if t.Is rowOf(t.Kind, t.Id, db)? else missing end
+    type = if not t.Was "+" else if not t.Is "-" else "~" end
+    cols = ["id"]
+    vals = [t.Id]
+    for f in k.Fields
+      cols = list.Append(f.Column, cols)
+      v = if value.IsMissing(now) missing else now[f.Field] end
+      vals = list.Append(if f.Many json.Text(if value.IsMissing(v) [] else v end) else if value.IsMissing(v) missing else toSql(f, v, d)? end, vals)
+    end
+    cols = list.Concat(cols, ["history_group", "history_at", "history_by", "history_why", "history_type"])
+    vals = list.Concat(vals, [g, at, by, why, type])
+    run("insert into $(tbl("$(t.Kind)__history", db)) ($(text.Join(", ", [q(c, d) for c in cols]))) values ($(text.Join(", ", ["?" for c in cols])))", vals, db)?
+  end
+  result.Ok(missing)
+end
+
+defn group(checked, db, by, why)
+  (** The group inside its transaction: an Ok of {Group, Things}. *)
+  g = counter("group", 1, db)?
+  news = newsOf(checked)
+  last = if news > 0 counter("thing", news, db)? else counter("thing", 0, db)? end
+  ids = [last - news + k for k in 1..news]
+  resolve = t -> if value.IsInt(t) and t < 0 ids[-t] else t end
+  for e in checked
+    if e.Op == "expect"
+      wrong = expectFails(e, resolve(e.Thing), db)?
+      if not value.IsMissing(wrong)
+        return fault("conflict", wrong)
+      end
+    end
+  end
+  st = {Touched: dict.Dict(), Links: [], Pruned: [], Gone: [], Resolve: resolve}
+  for op in checked
+    if op.Op != "expect"
+      v = if op.Info.Type == "link" and op.Op != "incr" resolve(op.Value) else op.Value end
+      st = applied(op, resolve(op.Thing), v, st, db)?
+    end
+  end
+  linksChecked(st, last, db)?
+  st = pruned(st, db)?
+  at = toInt(sys.Now() * 1000)
+  historyRows(st, g, at, by, if value.IsText(why) why else value.Text(why) end, db)?
+  if value.IsMissing(db.Fork)
+    d = db.Dialect
+    run("insert into $(tbl("centauri_groups", db)) ($(q("id", d)), $(q("at", d)), $(q("by", d)), $(q("why", d))) values (?, ?, ?, ?)", [g, at, by, why], db)?
+  end
+  result.Ok({Group: g, Things: ids})
+end
+
+defn factsOf(kind, k, thing, fields)
+  (** The Adds of a map of fields of a kind: missing left out, a list of a field of many values each value. *)
+  ops = []
+  for p in [x for x in dict.Pairs(fields) if not value.IsMissing(x.Value) and dict.Has(x.Key, k.ByField)]
+    i = k.ByField[p.Key]
+    if i.Many and value.IsArray(p.Value)
+      for v in p.Value
+        ops = list.Append({Op: "add", Thing: thing, Property: kind[p.Key], Value: v}, ops)
+      end
+    else
+      ops = list.Append({Op: "add", Thing: thing, Property: kind[p.Key], Value: p.Value}, ops)
+    end
+  end
+  ops
+end
+
+defn sqlInsert(kind, fields, db, by, why)
+  (** Insert on SQL: one group of the fields' Adds. *)
+  k = kindOf(kind, db)?
+  unknown = [f for f in dict.Keys(fields) if not dict.Has(f, k.ByField)]
+  if value.Len(unknown) > 0
+    return fault("invalid", "$(k.Name) has no field $(unknown[1])")
+  end
+  ops = factsOf(kind, k, -1, fields)
+  if value.Len(ops) == 0
+    return fault("invalid", "Insert needs at least one field of $(k.Name)")
+  end
+  sqlWrite(ops, db, by, why) then result.MapOk(w -> w.Things[1])
+end
+
+defn sqlUpdate(kind, id, fields, db, by, why)
+  (** Update on SQL: one group, each field's value replaced. *)
+  k = kindOf(kind, db)?
+  for p in dict.Pairs(fields)
+    if not dict.Has(p.Key, k.ByField)
+      return fault("invalid", "$(k.Name) has no field $(p.Key)")
+    end
+    if k.ByField[p.Key].Many and not value.IsMissing(p.Value)
+      return fault("invalid", "$(k.Name)/$(p.Key) holds several values: change them with Write, Add and Retract")
+    end
+  end
+  ops = factsOf(kind, k, id, fields)
+  if value.Len(ops) == 0
+    return fault("invalid", "Update needs at least one field of $(k.Name)")
+  end
+  sqlWrite(ops, db, by, why) then result.MapOk(w -> w.Group)
+end
+
+defn sqlGet(kind, id, db)
+  (** Get on SQL: the thing's row and its side tables. *)
+  k = kindOf(kind, db)?
+  if not value.IsInt(id)
+    return fault("invalid", "a thing's id is an Int, not $(typeName(id))")
+  end
+  rowOf(k.Name, id, db)
+end
+
+defn sqlDelete(kind, id, db, by, why)
+  (** Delete on SQL: every fact of the thing of the kind retracted in one group (each Expected as it was, so that a
+      change meanwhile refuses it); a file's bytes go after. *)
+  k = kindOf(kind, db)?
+  now = rowOf(k.Name, id, db)?
+  if value.IsMissing(now)
+    return fault("conflict", "#$id has no fact of $(k.Name)")
+  end
+  ops = []
+  for f in k.Fields
+    v = now[f.Field]
+    for x in (if f.Many v else (if value.IsMissing(v) [] else [v] end) end)
+      ops = list.Concat(ops, [{Op: "expect", Thing: id, Property: kind[f.Field], Value: x}, {Op: "retract", Thing: id, Property: kind[f.Field], Value: x}])
+    end
+  end
+  out = sqlWrite(ops, db, by, why) then result.MapOk(w -> w.Group)
+  if result.IsOk(out) and k.Files and value.IsText(now.Content) and value.IsMissing(db.Fork)
+    _ = unstore(now.Content, db.Store)
+  end
+  out
+end
+
+defn sqlHistory(kind, id, db, limit)
+  (** History on SQL: the rows of the kind's audit table for the thing, the newest first. *)
+  k = kindOf(kind, db)?
+  if not k.Audit
+    return fault("unavailable", "$(k.Name) keeps no audit table (audit = false)")
+  end
+  d = db.Dialect
+  got = rows("select * from $(tbl("$(k.Name)__history", db)) where $(q("id", d)) = ? order by $(q("history_id", d)) desc limit $(toInt(limit))", [id], db)?
+  out = []
+  for r in got
+    fields = dict.Dict()
+    for f in k.Fields
+      v = dict.Get(camel(f.Column), r)
+      fields = dict.Put(f.Field, if f.Many (if value.IsText(v) json.Parse(v)? else [] end) else fromSql(f.Type, f.Scale, v) end, fields)
+    end
+    type = match r.HistoryType
+      "+" -> "made"
+      "-" -> "deleted"
+      else -> "changed"
+    end
+    out = list.Append({Group: numberOf(r.HistoryGroup), At: numberOf(r.HistoryAt) / 1000.0, By: numberOf(r.HistoryBy), Why: r.HistoryWhy, Type: type, Fields: fields}, out)
+  end
+  result.Ok(out)
+end

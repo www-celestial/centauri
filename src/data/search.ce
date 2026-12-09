@@ -1,0 +1,286 @@
+(* Full-text search on SQL, the counterpart of Cepheus's BM25F: a searchable field, Text(search = "fr"), gets
+   PostgreSQL's GIN index of to_tsvector in its language (the documentation's chapter 12, Full Text Search), MySQL's and
+   MariaDB's FULLTEXT index (boolean mode), or a table of SQLite's FTS5 over the kind's searchable fields, kept by
+   triggers as its documentation's external content tables show (sqlite.org/fts5.html, 4.4.3), ranked by bm25. The
+   query keeps Cepheus's language: words, all of which must match, in any of the fields; "a phrase"; a OR b; -word;
+   word* (a prefix); word~ is read as the word (SQL has no edit distance here). *)
+use std/dict
+use std/list
+use std/result
+use std/sql
+use std/text
+use std/value
+
+defn pgConfig(lang)
+  (** PostgreSQL's text search configuration of a language. *)
+  configs = {fr: "french", en: "english", de: "german", es: "spanish", it: "italian", pt: "portuguese", nl: "dutch", sv: "swedish",
+    da: "danish", fi: "finnish", no: "norwegian", ru: "russian", hu: "hungarian", ro: "romanian", tr: "turkish"}
+  dict.GetOr(lang, "simple", configs)
+end
+
+defn searchIndex(k, f, db)
+  (** The index of a searchable field: GIN of to_tsvector, FULLTEXT, or the kind's FTS5 table made again. *)
+  d = db.Dialect
+  col = q(f.Column, d)
+  if d == "postgres"
+    return sql.Script("create index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) using gin (to_tsvector('$(pgConfig(f.Search))', coalesce($col, '')))", db.Sql)
+  end
+  if d == "mysql"
+    return sql.Script("create fulltext index $(q(shortName("$(k.Name)__$(f.Column)__search"), d)) on $(tbl(k.Name, db)) ($col)", db.Sql)
+  end
+  fts(k, db)
+end
+
+defn fts(k, db)
+  (** SQLite: the kind's FTS5 table over its searchable fields, its triggers, and its index rebuilt. *)
+  name = "$(k.Name)__search"
+  cols = [q(f.Column, "sqlite") for f in k.Search]
+  news = text.Join(", ", ["new.$c" for c in cols])
+  olds = text.Join(", ", ["old.$c" for c in cols])
+  colList = text.Join(", ", cols)
+  porter = list.Any([f.Search == "en" for f in k.Search])
+  tokenizer = if porter "porter unicode61 remove_diacritics 2" else "unicode61 remove_diacritics 2" end
+  t = q(k.Name, "sqlite")
+  n = q(name, "sqlite")
+  s = text.Join(";\n", [
+    "drop trigger if exists $(q("$(name)_ai", "sqlite"))", "drop trigger if exists $(q("$(name)_ad", "sqlite"))", "drop trigger if exists $(q("$(name)_au", "sqlite"))",
+    "drop table if exists $n",
+    "create virtual table $n using fts5($colList, content='$(k.Name)', content_rowid='id', tokenize='$tokenizer')",
+    "create trigger $(q("$(name)_ai", "sqlite")) after insert on $t begin insert into $n (rowid, $colList) values (new.id, $news); end",
+    "create trigger $(q("$(name)_ad", "sqlite")) after delete on $t begin insert into $n ($n, rowid, $colList) values ('delete', old.id, $olds); end",
+    "create trigger $(q("$(name)_au", "sqlite")) after update on $t begin insert into $n ($n, rowid, $colList) values ('delete', old.id, $olds); insert into $n (rowid, $colList) values (new.id, $news); end",
+    "insert into $n ($n) values ('rebuild')"])
+  sql.Script(s, db.Sql)
+end
+
+defn tokens(query)
+  (** The terms of a query: {Words, Prefix, Neg, Or}, Words one word or a phrase's. *)
+  out = []
+  cs = text.Chars(query)
+  n = value.Len(cs)
+  i = 1
+  while i <= n
+    c = cs[i]
+    if c == " " or c == "\t" or c == "\n"
+      i += 1
+    else
+      neg = false
+      if c == "-" and i < n
+        neg = true
+        i += 1
+      end
+      if cs[i] == "\""
+        j = i + 1
+        while j <= n and cs[j] != "\""
+          j += 1
+        end
+        words = wordsOf(text.Join("", list.Take(j - i - 1, list.Skip(i, cs))))
+        if value.Len(words) > 0
+          out = list.Append({Words: words, Prefix: false, Neg: neg, Or: false}, out)
+        end
+        i = j + 1
+      else
+        j = i
+        while j <= n and not (cs[j] in [" ", "\t", "\n"])
+          j += 1
+        end
+        w = text.Join("", list.Take(j - i, list.Skip(i - 1, cs)))
+        i = j
+        if w == "OR" and not neg
+          out = list.Append({Words: [], Prefix: false, Neg: false, Or: true}, out)
+        else
+          prefix = text.EndsWith("*", w)
+          words = wordsOf(w)
+          if value.Len(words) > 0
+            out = list.Append({Words: words, Prefix: prefix, Neg: neg, Or: false}, out)
+          end
+        end
+      end
+    end
+  end
+  out
+end
+
+defn wordsOf(s)
+  (** The words of a text: letters and digits, the rest a space (a ~ and its number left out). *)
+  cut = text.Split("~", s)[1]
+  kept = text.Join("", [if isWordChar(c) c else " " end for c in text.Chars(cut)])
+  [w for w in text.Split(" ", kept) if w != ""]
+end
+
+isWordChar(c) = text.ByteLength(c) > 1 or (c >= "0" and c <= "9") or (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"   (* A letter or a digit. *)
+
+defn clauses(ts)
+  (** The terms in clauses, all of which hold: each a list of terms one of which holds (a OR b). *)
+  out = []
+  i = 1
+  while i <= value.Len(ts)
+    t = ts[i]
+    if t.Or
+      i += 1
+    else
+      alts = [t]
+      while i + 2 <= value.Len(ts) and ts[i + 1].Or and not ts[i + 2].Or
+        alts = list.Append(ts[i + 2], alts)
+        i += 2
+      end
+      out = list.Append(alts, out)
+      i += 1
+    end
+  end
+  out
+end
+
+defn fieldsOf(fs, db)
+  (** The fields of a Match, each {Info, Weight}: one field, or a list of fields and [field, weight]. *)
+  items = if value.IsArray(fs) fs else [fs] end
+  out = []
+  for x in items
+    pair = value.IsArray(x)
+    i = propOf(if pair x[1] else x end, db)?
+    if not value.IsText(i.Search) or i.Many
+      return fault("invalid", "$(i.Kind)/$(i.Field) is not searchable: make it Text(search = \"en\") or another language")
+    end
+    out = list.Append({Info: i, Weight: if pair x[2] else 1 end}, out)
+  end
+  if value.Len(out) == 0
+    return fault("invalid", "Match names at least one field")
+  end
+  result.Ok(out)
+end
+
+defn termSql(t, fs, a, db)
+  (** A term in the fields: SQL that holds when one of them has it. *)
+  d = db.Dialect
+  parts = []
+  for f in fs
+    i = f.Info
+    col = "$a.$(q(i.Column, d))"
+    phrase = text.Join(" ", t.Words)
+    p = if d == "postgres"
+      (if t.Prefix piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ to_tsquery('$(pgConfig(i.Search))', ?)", ["$(t.Words[value.Len(t.Words)]):*"])
+       else if value.Len(t.Words) > 1 piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ phraseto_tsquery('$(pgConfig(i.Search))', ?)", [phrase])
+       else piece("to_tsvector('$(pgConfig(i.Search))', coalesce($col, '')) @@ plainto_tsquery('$(pgConfig(i.Search))', ?)", [phrase]) end)
+    else if d == "mysql"
+      piece("match($col) against (? in boolean mode)", [if t.Prefix "$(t.Words[1])*" else "\"$phrase\"" end])
+    else
+      piece("$a.$(q("id", d)) in (select rowid from $(tbl("$(i.Kind)__search", db)) where $(q("$(i.Kind)__search", d)) match ?)",
+        ["$(q(i.Column, "sqlite")) : \"$phrase\"$(if t.Prefix " *" else "" end)"])
+    end
+    parts = list.Append(p, parts)
+  end
+  j = joined(" or ", parts)
+  p2 = piece("($(j.Sql))", j.Params)
+  if t.Neg piece("not $(p2.Sql)", p2.Params) else p2 end
+end
+
+defn scoreSql(ts, fs, a, db)
+  (** The score of a thing: its relevance to the query's words, the higher the better. Its words are letters and
+      digits only (wordsOf), so that they are written in the SQL as they are, no quote among them. *)
+  d = db.Dialect
+  words = list.Flatten([t.Words for t in ts if not t.Neg and not t.Or])
+  if value.Len(words) == 0
+    return "0.0"
+  end
+  if d == "postgres"
+    return text.Join(" + ", ["$(f.Weight) * ts_rank_cd(to_tsvector('$(pgConfig(f.Info.Search))', coalesce($a.$(q(f.Info.Column, d)), '')), to_tsquery('$(pgConfig(f.Info.Search))', '$(text.Join(" | ", words))'))" for f in fs])
+  end
+  if d == "mysql"
+    return text.Join(" + ", ["$(f.Weight) * match($a.$(q(f.Info.Column, d))) against ('$(text.Join(" ", words))' in natural language mode)" for f in fs])
+  end
+  k = db.Kinds[fs[1].Info.Kind]
+  weights = text.Join(", ", ["$(fieldWeight(c, fs))" for c in k.Search])
+  name = "$(k.Name)__search"
+  cols = text.Join(" ", [q(f.Info.Column, "sqlite") for f in fs])
+  "coalesce((select -bm25($(q(name, d)), $weights) from $(tbl(name, db)) where $(q(name, d)) match '{$cols} : ($(text.Join(" OR ", ["\"$w\"" for w in words])))' and rowid = $a.$(q("id", d))), 0.0)"
+end
+
+defn fieldWeight(c, fs)
+  (** The weight of a searchable field in a Match: 0 when the Match doesn't name it. *)
+  f = list.FindFirst(x -> x.Info.Column == c.Column, fs)
+  if value.IsMissing(f) 0 else f.Weight end
+end
+
+defn matchOf(c, sc, db)
+  (** Match in Where: its thing's table, a condition for each clause of its query, and its score bound. *)
+  fs = fieldsOf(c.Fields, db)?
+  kind = fs[1].Info.Kind
+  for f in fs
+    if f.Info.Kind != kind
+      return fault("invalid", "the fields of a Match are of one kind")
+    end
+  end
+  d = db.Dialect
+  s = sc
+  ak = "$(termKey(c.Match)) $kind"
+  name = dict.Get(ak, s.Aliases)
+  if value.IsMissing(name)
+    al = alias(s)
+    s = al.Scope
+    name = al.Name
+    s.Aliases = dict.Put(ak, name, s.Aliases)
+    s.From = list.Append(piece("$(tbl(kind, db)) $name", []), s.From)
+    s = bindTerm(c.Match, "$name.$(q("id", d))", linkInfo, s, db)?
+  end
+  ts = tokens(if value.IsText(c.Query) c.Query else "" end)
+  cls = clauses(ts)
+  if value.Len(cls) == 0
+    return result.Ok({Piece: piece("1 = 0", []), Scope: s})
+  end
+  conds = []
+  for alts in cls
+    ps = [termSql(t, fs, name, db) for t in alts]
+    j = joined(" or ", ps)
+    conds = list.Append(piece("($(j.Sql))", j.Params), conds)
+  end
+  if not value.IsMissing(dict.Get("Score", c))
+    s = bindTerm(c.Score, "($(scoreSql(ts, fs, name, db)))", {Type: "float", Scale: missing, Kind: kind, Field: "score"}, s, db)?
+  end
+  result.Ok({Piece: joined(" and ", conds), Scope: s})
+end
+
+defn Snippet(t, query, language, width = 160)
+  (** The window of a text that holds the most words a search matches, at most width bytes, and its matched words:
+      {Text, Marks}, Marks a list of [start, stop] byte offsets in Text (from 0, stop excluded), to show them in bold.
+      Words match by their case folded, a word* by its start.
+
+        Snippet("The invoice is late; pay it.", "late", "en").Marks --> [[15, 19]] *)
+  ts = [x for x in tokens(query) if not x.Neg and not x.Or]
+  wanted = list.Flatten([[{Word: text.Fold(w), Prefix: x.Prefix} for w in x.Words] for x in ts])
+  bytes = text.Bytes(t)
+  n = value.Len(bytes)
+  found = []
+  i = 1
+  while i <= n
+    if isWordByte(bytes[i])
+      j = i
+      while j <= n and isWordByte(bytes[j])
+        j += 1
+      end
+      w = text.Fold(text.ByteSlice(i, j - 1, t))
+      if list.Any([(x.Prefix and text.StartsWith(x.Word, w)) or w == x.Word for x in wanted])
+        found = list.Append([i - 1, j - 1], found)
+      end
+      i = j
+    else
+      i += 1
+    end
+  end
+  if n <= width
+    return {Text: t, Marks: found}
+  end
+  best = 0
+  bestCount = -1
+  for m in found
+    c = value.Len([x for x in found if x[1] >= m[1] and x[2] <= m[1] + width])
+    if c > bestCount
+      bestCount = c
+      best = m[1]
+    end
+  end
+  start = list.Max([0, list.Min([best - 20, n - width])])
+  stop = list.Min([n, start + width])
+  {Text: text.ByteSlice(start + 1, stop, t), Marks: [[x[1] - start, x[2] - start] for x in found if x[1] >= start and x[2] <= stop]}
+end
+
+isWordByte(b) = b >= 128 or (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)   (* A byte of a word. *)

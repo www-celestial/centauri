@@ -1,0 +1,922 @@
+(* Questions on SQL: a question of Cepheus, patterns [thing, property, value] and conditions, compiled to one SELECT,
+   as Mozilla's Mentat (mentat/query-algebrizer and query-sql, Apache-2.0) compiles Datomic's Datalog to SQLite: each
+   pattern a table of its kind (one alias for the fields of one value of a thing, one a value of a field of many), each
+   variable the column where it is first bound and an equality where it comes again, Optional a LEFT JOIN, Not a NOT
+   EXISTS, Or an OR of EXISTS or a UNION. A question of plain variables, counts, sums, minimums and maximums is all
+   SQL, its order, its page (After) and its Limit included; one of the other aggregates, of Trunc, of windows or of
+   Each has the rows of its variables from SQL and the rest done here, as Cepheus does it. *)
+use std/bug
+use std/date
+use std/dict
+use std/fiber
+use std/list
+use std/math
+use std/result
+use std/text
+use std/value
+
+defn askSql(n, question)
+  (** The question called with n variables {Var: k}. *)
+  v = [{Var: k} for k in 1..n]
+  match n
+    1 -> question(v[1])
+    2 -> question(v[1], v[2])
+    3 -> question(v[1], v[2], v[3])
+    4 -> question(v[1], v[2], v[3], v[4])
+    5 -> question(v[1], v[2], v[3], v[4], v[5])
+    6 -> question(v[1], v[2], v[3], v[4], v[5], v[6])
+    7 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7])
+    8 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8])
+    9 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9])
+    10 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10])
+    11 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11])
+    12 -> question(v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12])
+    else -> bug.Panic("data.Find: a question has 1 to 12 variables, not $n.")
+  end
+end
+
+isVar(x) = value.IsDict(x) and dict.Has("Var", x) and value.Len(dict.Keys(x)) == 1   (* A variable of a question. *)
+
+hasKey(k, x) = value.IsDict(x) and dict.Has(k, x)   (* A map with this key. *)
+
+(* A piece of SQL and its parameters, in the order of their ? *)
+piece(s, ps) = {Sql: s, Params: ps}
+
+defn joined(sep, pieces)
+  (** Pieces joined by sep, their parameters in order. *)
+  {Sql: text.Join(sep, [p.Sql for p in pieces]), Params: list.Flatten([p.Params for p in pieces])}
+end
+
+defn scopeOf(binds, n)
+  (** A scope of compilation: the variables bound (k -> {Expr, Info}), the aliases of things of a kind, what is
+      selected from, the conditions, the left joins, and the count of aliases. *)
+  {Binds: binds, Aliases: dict.Dict(), From: [], Where: [], Joins: [], N: n, Own: []}
+end
+
+defn alias(sc)
+  (** A new alias: its name and the scope that counts it. *)
+  out = sc
+  out.N = sc.N + 1
+  {Name: "t$(sc.N + 1)", Scope: out}
+end
+
+linkInfo = {Type: "link", Scale: missing, Many: false, Kind: "", Field: "id"}
+
+defn constant(info, v, db)
+  (** A constant of a question as its column keeps it. *)
+  if info.Type == "link"
+    if not value.IsInt(v)
+      return fault("invalid", "a thing in a pattern is a variable or an id, not $(typeName(v))")
+    end
+    return result.Ok(v)
+  end
+  toSql(info, v, db.Dialect)
+end
+
+defn bindTerm(term, e, info, sc, db)
+  (** A term at the column e: a variable bound there the first time, an equality after; a constant an equality. *)
+  if isVar(term)
+    k = "$(term.Var)"
+    if dict.Has(k, sc.Binds)
+      out = sc
+      out.Where = list.Append(piece("$e = $(sc.Binds[k].Expr)", []), sc.Where)
+      return result.Ok(out)
+    end
+    out = sc
+    out.Binds = dict.Put(k, {Expr: e, Info: info, Var: term.Var}, sc.Binds)
+    out.Own = list.Append(k, sc.Own)
+    return result.Ok(out)
+  end
+  c = constant(info, term, db)?
+  out = sc
+  out.Where = list.Append(piece("$e = ?", [c]), sc.Where)
+  result.Ok(out)
+end
+
+termKey(t) = if isVar(t) "v$(t.Var)" else "c$(value.Text(t))" end   (* A thing's term as a key of its alias. *)
+
+defn pattern(p, sc, db)
+  (** A pattern [thing, property, value] in a scope: an inner join of its table. *)
+  if not value.IsArray(p) or value.Len(p) != 3
+    return fault("invalid", "a pattern of Where is [thing, property, value]")
+  end
+  i = propOf(p[2], db)?
+  d = db.Dialect
+  s = sc
+  if i.Many
+    a = alias(s)
+    s = a.Scope
+    s.From = list.Append(piece("$(tbl(i.Side, db)) $(a.Name)", []), s.From)
+    s = bindTerm(p[1], "$(a.Name).$(q("id", d))", linkInfo, s, db)?
+    return bindTerm(p[3], "$(a.Name).$(q("value", d))", i, s, db)
+  end
+  ak = "$(termKey(p[1])) $(i.Kind)"
+  name = dict.Get(ak, s.Aliases)
+  if value.IsMissing(name)
+    a = alias(s)
+    s = a.Scope
+    name = a.Name
+    s.Aliases = dict.Put(ak, name, s.Aliases)
+    s.From = list.Append(piece("$(tbl(i.Kind, db)) $name", []), s.From)
+    s = bindTerm(p[1], "$name.$(q("id", d))", linkInfo, s, db)?
+  end
+  col = "$name.$(q(i.Column, d))"
+  s.Where = list.Append(piece("$col is not null", []), s.Where)
+  bindTerm(p[3], col, i, s, db)
+end
+
+defn optional(p, sc, db)
+  (** Optional([thing, property, value]): a LEFT JOIN on the bound thing, its value missing when it has none. *)
+  i = propOf(p[2], db)?
+  d = db.Dialect
+  if not isVar(p[1]) or not dict.Has("$(p[1].Var)", sc.Binds)
+    if isVar(p[1])
+      return fault("invalid", "Optional's thing is a variable that a pattern of Where binds")
+    end
+  end
+  thing = if isVar(p[1]) sc.Binds["$(p[1].Var)"].Expr else "?" end
+  tp = if isVar(p[1]) [] else [p[1]] end
+  a = alias(sc)
+  s = a.Scope
+  col = if i.Many "$(a.Name).$(q("value", d))" else "$(a.Name).$(q(i.Column, d))" end
+  on = if i.Many "$(a.Name).$(q("id", d)) = $thing" else "$(a.Name).$(q("id", d)) = $thing and $col is not null" end
+  ps = tp
+  if not isVar(p[3])
+    on = "$on and $col = ?"
+    ps = list.Append(constant(i, p[3], db)?, ps)
+  end
+  s.Joins = list.Append(piece("left join $(tbl(if i.Many i.Side else i.Kind end, db)) $(a.Name) on $on", ps), s.Joins)
+  if isVar(p[3])
+    k = "$(p[3].Var)"
+    if dict.Has(k, s.Binds)
+      return fault("invalid", "Optional's value is a variable in no other item of Where")
+    end
+    s.Binds = dict.Put(k, {Expr: col, Info: i, Var: p[3].Var, Optional: true}, s.Binds)
+    s.Own = list.Append(k, s.Own)
+  end
+  result.Ok(s)
+end
+
+defn exprOf(x, sc, db, info = missing)
+  (** A term of a condition: a bound variable's column and its field, or a constant made the field's. *)
+  if isVar(x)
+    b = dict.Get("$(x.Var)", sc.Binds)
+    if value.IsMissing(b)
+      return fault("invalid", "a condition's variable is bound by no pattern of Where")
+    end
+    return result.Ok({Sql: b.Expr, Params: [], Info: b.Info})
+  end
+  if value.IsMissing(info)
+    return fault("invalid", "a condition compares a variable")
+  end
+  result.Ok({Sql: "?", Params: [constant(info, x, db)?], Info: info})
+end
+
+defn bound(info, v, way, db)
+  (** A bound of Above, Below or Between as its column keeps it: dates and money rounded toward the inside, as
+      Cepheus rounds them ("low": the first value above, "high": the last below). *)
+  t = info.Type
+  if (t == "date" or t == "money") and value.IsNumber(v)
+    f = if t == "date" 1000 else pow10(info.Scale) end
+    r = v * f
+    return result.Ok(if way == "above" toInt(math.Floor(r)) else if way == "below" toInt(math.Ceil(r)) else if way == "low" toInt(math.Ceil(r)) else toInt(math.Floor(r)) end)
+  end
+  if t == "link" or t == "int"
+    return if value.IsNumber(v) result.Ok(v) else fault("invalid", "a bound of $(info.Kind)/$(info.Field) is a number, not $(typeName(v))") end
+  end
+  constant(info, v, db)
+end
+
+defn condition(c, sc, db)
+  (** A condition of Where as a piece of SQL, and the scope it leaves. *)
+  d = db.Dialect
+  if hasKey("Range", c)
+    x = exprOf(c.Range, sc, db)?
+    open = dict.Get("Open", c)
+    p = if open == "low" piece("$(x.Sql) > ?", [bound(x.Info, c.Low, "above", db)?])
+      else if open == "high" piece("$(x.Sql) < ?", [bound(x.Info, c.High, "below", db)?])
+      else piece("$(x.Sql) >= ? and $(x.Sql) <= ?", [bound(x.Info, c.Low, "low", db)?, bound(x.Info, c.High, "high", db)?]) end
+    return result.Ok({Piece: p, Scope: sc})
+  end
+  if hasKey("Less", c)
+    x = exprOf(c.Less, sc, db)?
+    y = exprOf(c.Than, sc, db)?
+    return result.Ok({Piece: piece("$(x.Sql) $(if dict.Get("Equal", c) == true "<=" else "<" end) $(y.Sql)", []), Scope: sc})
+  end
+  if hasKey("In", c)
+    x = exprOf(c.In, sc, db)?
+    if value.Len(c.Values) == 0
+      return result.Ok({Piece: piece("1 = 0", []), Scope: sc})
+    end
+    vs = [constant(x.Info, v, db)? for v in c.Values]
+    return result.Ok({Piece: piece("$(x.Sql) in ($(text.Join(", ", ["?" for v in vs])))", vs), Scope: sc})
+  end
+  if hasKey("Prefix", c)
+    x = exprOf(c.Prefix, sc, db)?
+    n = value.Len(text.Chars(c.Text))
+    f = if d == "mysql" "substring" else "substr" end
+    return result.Ok({Piece: piece("$f($(x.Sql), 1, $n) = ?", [c.Text]), Scope: sc})
+  end
+  if hasKey("Not", c)
+    return notOf([x for x in c.Not if not value.IsMissing(x)], sc, db)
+  end
+  if hasKey("Or", c)
+    return orOf([x for x in c.Or if not value.IsMissing(x)], sc, db)
+  end
+  if hasKey("Match", c)
+    return matchOf(c, sc, db)
+  end
+  fault("invalid", "an item of Where is a pattern [thing, property, value] or a condition, not $(value.Text(c, most = 60))")
+end
+
+defn items(xs, sc, db)
+  (** The items of a scope: patterns first, then Or that binds, Match, Optional, and the conditions. *)
+  s = sc
+  for x in xs
+    if value.IsArray(x)
+      s = pattern(x, s, db)?
+    end
+  end
+  for x in xs
+    if hasKey("Match", x)
+      got = matchOf(x, s, db)?
+      s = got.Scope
+      if not value.IsMissing(got.Piece)
+        s.Where = list.Append(got.Piece, s.Where)
+      end
+    end
+  end
+  for x in xs
+    if hasKey("Optional", x)
+      s = optional(x.Optional, s, db)?
+    end
+  end
+  for x in xs
+    if value.IsDict(x) and not hasKey("Optional", x) and not hasKey("Match", x)
+      got = condition(x, s, db)?
+      s = got.Scope
+      if not value.IsMissing(got.Piece)
+        s.Where = list.Append(got.Piece, s.Where)
+      end
+    end
+  end
+  result.Ok(s)
+end
+
+defn fromOf(sc)
+  (** The FROM of a scope: its tables crossed, then its left joins. *)
+  if value.Len(sc.From) == 0
+    return piece("", [])
+  end
+  joined(" ", [joined(" cross join ", sc.From), joined(" ", sc.Joins)])
+end
+
+whereOf(sc) = if value.Len(sc.Where) == 0 piece("1 = 1", []) else joined(" and ", sc.Where) end   (* The conditions of a scope. *)
+
+defn notOf(xs, sc, db)
+  (** Not: NOT EXISTS of its items, which see the variables bound outside it; its own are its own. *)
+  inner = items(xs, scopeOf(sc.Binds, sc.N), db)?
+  out = sc
+  out.N = inner.N
+  w = whereOf(inner)
+  if value.Len(inner.From) == 0
+    return result.Ok({Piece: piece("not ($(w.Sql))", w.Params), Scope: out})
+  end
+  f = fromOf(inner)
+  result.Ok({Piece: piece("not exists (select 1 from $(f.Sql) where $(w.Sql))", list.Concat(f.Params, w.Params)), Scope: out})
+end
+
+defn varsIn(x)
+  (** The variables of an item, by number. *)
+  if isVar(x)
+    return [x.Var]
+  end
+  if value.IsArray(x)
+    return list.Unique(list.Flatten([varsIn(y) for y in x]))
+  end
+  if value.IsDict(x)
+    return list.Unique(list.Flatten([varsIn(v) for v in dict.Values(x)]))
+  end
+  []
+end
+
+altItems(a) = if hasKey("And", a) [x for x in a.And if not value.IsMissing(x)] else [a] end   (* An alternative's items. *)
+
+defn orOf(alts, sc, db)
+  (** Or: when the variables of every alternative are bound outside it, an OR of EXISTS (or of conditions); else a
+      UNION of the alternatives, each giving them, joined to the rest. *)
+  shared = varsIn(altItems(alts[1]))
+  for a in alts
+    vs = varsIn(altItems(a))
+    shared = [v for v in shared if v in vs]
+  end
+  free = [v for v in shared if not dict.Has("$v", sc.Binds)]
+  if value.Len(free) == 0
+    out = sc
+    parts = []
+    for a in alts
+      inner = items(altItems(a), scopeOf(sc.Binds, out.N), db)?
+      out.N = inner.N
+      w = whereOf(inner)
+      parts = list.Append(if value.Len(inner.From) == 0 piece("($(w.Sql))", w.Params) else joined("", [piece("exists (select 1 from ", []), fromOf(inner), piece(" where ", []), w, piece(")", [])]) end, parts)
+    end
+    return result.Ok({Piece: joined("", [piece("(", []), joined(" or ", parts), piece(")", [])]), Scope: out})
+  end
+  out = sc
+  selects = []
+  infos = dict.Dict()
+  for a in alts
+    inner = items(altItems(a), scopeOf(dict.Dict(), out.N), db)?
+    out.N = inner.N
+    cols = []
+    for v in shared
+      b = dict.Get("$v", inner.Binds)
+      if value.IsMissing(b)
+        return fault("invalid", "each alternative of Or binds the variables they share by a pattern of its own")
+      end
+      infos = dict.Put("$v", b.Info, infos)
+      cols = list.Append("$(b.Expr) as $(q("v$v", db.Dialect))", cols)
+    end
+    w = whereOf(inner)
+    selects = list.Append(joined("", [piece("select $(text.Join(", ", cols)) from ", []), fromOf(inner), piece(" where ", []), w]), selects)
+  end
+  a = alias(out)
+  out = a.Scope
+  out.From = list.Append(joined("", [piece("(", []), joined(" union ", selects), piece(") $(a.Name)", [])]), out.From)
+  for v in shared
+    out = bindTerm({Var: v}, "$(a.Name).$(q("v$v", db.Dialect))", infos["$v"], out, db)?
+  end
+  result.Ok({Piece: missing, Scope: out})
+end
+
+(* What Give may hold: a variable, an aggregate (Count, Sum, Min, Max, Avg, Values, Quantile, Variance, Stddev), Trunc,
+   or a window (Running, Rank, Prev). *)
+aggregates = ["Count", "Sum", "Min", "Max", "Avg", "Values", "Quantile", "Variance", "Stddev"]
+windows = ["Running", "Rank", "Prev"]
+
+defn termKind(t)
+  (** "var", "agg", "trunc", "window" or "other". *)
+  if isVar(t)
+    return "var"
+  end
+  if not value.IsDict(t)
+    return "other"
+  end
+  for a in aggregates
+    if dict.Has(a, t)
+      return "agg"
+    end
+  end
+  if dict.Has("Trunc", t)
+    return "trunc"
+  end
+  for w in windows
+    if dict.Has(w, t)
+      return "window"
+    end
+  end
+  "other"
+end
+
+aggName(t) = list.FindFirst(a -> dict.Has(a, t), aggregates)   (* The aggregate a term of Give is. *)
+
+defn pushable(qn)
+  (** Can SQL do all of a question: plain variables, Count, Sum, Min and Max, no Each? *)
+  if not value.IsMissing(dict.Get("Each", qn))
+    return false
+  end
+  for t in dict.Values(qn.Give)
+    k = termKind(t)
+    if k == "trunc" or k == "window" or k == "other"
+      return false
+    end
+    if k == "agg" and not (aggName(t) in ["Count", "Sum", "Min", "Max"])
+      return false
+    end
+  end
+  true
+end
+
+defn orderOf(qn)
+  (** The order of a question's rows: its Sort's keys, each a field of Give, then the other fields by name (windows
+      apart): a list of {Field, Desc}. *)
+  give = qn.Give
+  keys = []
+  for s in dict.GetOr("Sort", [], qn)
+    desc = hasKey("Desc", s)
+    t = if desc s.Desc else s end
+    f = list.FindFirst(name -> value.Equal(give[name], t), dict.Keys(give))
+    if value.IsMissing(f)
+      return fault("invalid", "Sort's keys are fields of Give: a variable or an aggregate that Give gives")
+    end
+    keys = list.Append({Field: f, Desc: desc}, keys)
+  end
+  taken = [k.Field for k in keys]
+  rest = list.Sort([f for f in dict.Keys(give) if not (f in taken) and termKind(give[f]) != "window"])
+  result.Ok(list.Concat(keys, [{Field: f, Desc: false} for f in rest]))
+end
+
+defn infoOfTerm(t, sc)
+  (** The field whose type a term of Give has. *)
+  if isVar(t)
+    return sc.Binds["$(t.Var)"].Info
+  end
+  a = aggName(t)
+  if a == "Count"
+    return {Type: "int", Scale: missing}
+  end
+  x = t[a]
+  if isVar(x) and dict.Has("$(x.Var)", sc.Binds)
+    i = sc.Binds["$(x.Var)"].Info
+    return if a == "Avg" and (i.Type == "int" or i.Type == "link") {Type: "float", Scale: missing} else i end
+  end
+  {Type: "other", Scale: missing}
+end
+
+defn checkVars(qn, sc)
+  (** Every variable of Give is bound by Where. *)
+  for p in dict.Pairs(qn.Give)
+    for v in varsIn(p.Value)
+      if not dict.Has("$v", sc.Binds)
+        return fault("invalid", "Give's $(p.Key) is a variable in no pattern of Where")
+      end
+    end
+  end
+  result.Ok(missing)
+end
+
+defn sqlFind(n, question, db, timeout)
+  (** Find on SQL: within timeout seconds, when given. *)
+  if value.IsMissing(timeout)
+    return findIn(askSql(n, question), db)
+  end
+  got = fiber.Wait(fiber.Spawn(() -> findIn(askSql(n, question), db)), timeout = timeout)
+  if result.IsErr(got)
+    return fault("timeout", "the question took more than $timeout seconds")
+  end
+  got.Value
+end
+
+defn findIn(qn, db)
+  (** The answers of a question called with its variables. *)
+  if not value.IsDict(qn) or not value.IsArray(dict.Get("Where", qn)) or not value.IsDict(dict.Get("Give", qn))
+    return fault("invalid", "a question gives {Where, Give}")
+  end
+  sc = items(qn.Where, scopeOf(dict.Dict(), 0), db)?
+  if value.Len(sc.From) == 0
+    return fault("invalid", "a question's Where has a pattern")
+  end
+  checkVars(qn, sc)?
+  if pushable(qn)
+    return pushed(qn, sc, db)
+  end
+  rows = answersOf(sc, db)?
+  evaluate(qn, rows, sc)
+end
+
+defn answersOf(sc, db)
+  (** The answers of Where: a list of maps from each variable's number (a text) to its value. *)
+  d = db.Dialect
+  own = list.Unique(sc.Own)
+  cols = ["$(sc.Binds[k].Expr) as $(q("v$k", d))" for k in own]
+  f = fromOf(sc)
+  w = whereOf(sc)
+  got = rows("select $(text.Join(", ", cols)) from $(f.Sql) where $(w.Sql)", list.Concat(f.Params, w.Params), db)?
+  out = []
+  for r in got
+    m = dict.Dict()
+    for k in own
+      i = sc.Binds[k].Info
+      m = dict.Put(k, fromSql(i.Type, i.Scale, dict.Get("V$k", r)), m)
+    end
+    out = list.Append(m, out)
+  end
+  result.Ok(out)
+end
+
+defn after(cols, values, way)
+  (** The rows after one, in an order of columns, a missing value last both ways: a piece of SQL. way "gt": strictly
+      after; "eq": equal on every column. *)
+  if value.Len(cols) == 0
+    return piece(if way == "eq" "1 = 1" else "1 = 0" end, [])
+  end
+  c = cols[1]
+  v = values[1]
+  eq = if value.IsMissing(v) piece("$(c.Sql) is null", []) else piece("$(c.Sql) = ?", [v]) end
+  rest = after(list.Skip(1, cols), list.Skip(1, values), way)
+  if way == "eq"
+    return joined(" and ", [eq, rest])
+  end
+  gt = if value.IsMissing(v) piece("1 = 0", []) else piece("($(c.Sql) is null or $(c.Sql) $(if c.Desc "<" else ">" end) ?)", [v]) end
+  joined("", [piece("(", []), gt, piece(" or (", []), eq, piece(" and ", []), rest, piece("))", [])])
+end
+
+defn pushed(qn, sc, db)
+  (** A question all SQL: SELECT of Give's fields, GROUP BY its variables when it has aggregates, ORDER BY its keys,
+      the page after After, LIMIT. *)
+  d = db.Dialect
+  give = qn.Give
+  names = dict.Keys(give)
+  order = orderOf(qn)?
+  col = name -> q("c$(list.IndexOf(name, names))", d)
+  hasAgg = list.Any([termKind(give[f]) == "agg" for f in names])
+  sels = []
+  groups = []
+  for f in names
+    t = give[f]
+    if isVar(t)
+      e = sc.Binds["$(t.Var)"].Expr
+      sels = list.Append("$e as $(col(f))", sels)
+      groups = list.Append(e, groups)
+    else
+      a = aggName(t)
+      x = t[a]
+      e = if isVar(x) sc.Binds["$(x.Var)"].Expr else missing end
+      s = match a
+        "Count" -> if isVar(x) "count(distinct $e)" else "count(*)" end
+        "Sum" -> "sum($e)"
+        "Min" -> "min($e)"
+        else -> "max($e)"
+      end
+      sels = list.Append("$s as $(col(f))", sels)
+    end
+  end
+  if hasAgg and value.Len(groups) == 0
+    sels = list.Append("count(*) as $(q("n", d))", sels)
+  end
+  f = fromOf(sc)
+  w = whereOf(sc)
+  inner = joined("", [piece("select $(text.Join(", ", sels)) from ", []), f, piece(" where ", []), w,
+    piece(if hasAgg and value.Len(groups) > 0 " group by $(text.Join(", ", groups))" else "" end, [])])
+  keys = [{Sql: "z.$(col(k.Field))", Desc: k.Desc} for k in order]
+  orderBy = text.Join(", ", ["z.$(col(k.Field)) is null, z.$(col(k.Field))$(if k.Desc " desc" else "" end)" for k in order])
+  cond = piece("1 = 1", [])
+  a = dict.Get("After", qn)
+  if value.IsDict(a)
+    cond = after(keys, [storedOf(a, k.Field, give, sc, db)? for k in order], "gt")
+  end
+  limit = dict.Get("Limit", qn)
+  tail = if value.IsInt(limit) " limit $limit" else "" end
+  whole = joined("", [piece("select * from (", []), inner, piece(") z where ", []), cond, piece(" order by $orderBy$tail", [])])
+  got = rows(whole.Sql, whole.Params, db)?
+  if hasAgg and value.Len(groups) == 0 and value.Len(got) > 0 and numberOf(got[1].N) == 0
+    return result.Ok([])
+  end
+  out = [rowOut(r, names, give, sc) for r in got]
+  if value.IsInt(limit) and value.Len(got) == limit and limit > 0 and copies(qn, sc)
+    last = got[value.Len(got)]
+    eq = after(keys, [dict.Get("C$(list.IndexOf(k.Field, names))", last) for k in order], "eq")
+    c = joined("", [piece("select count(*) as n from (", []), inner, piece(") z where ", []), eq])
+    total = numberOf(one(c.Sql, c.Params, db)?.N)
+    seen = value.Len([r for r in got if value.Equal(r, last)])
+    for k in 1..(total - seen)
+      out = list.Append(out[value.Len(out)], out)
+    end
+  end
+  result.Ok(out)
+end
+
+defn copies(qn, sc)
+  (** May a question give copies of a row: a variable of Where that Give leaves out, without aggregates? *)
+  given = list.Flatten([varsIn(t) for t in dict.Values(qn.Give)])
+  aggs = list.Any([termKind(t) == "agg" for t in dict.Values(qn.Give)])
+  not aggs and list.Any([not (sc.Binds[k].Var in given) for k in list.Unique(sc.Own)])
+end
+
+defn storedOf(a, field, give, sc, db)
+  (** A field of an After row as SQL keeps it, to compare. *)
+  v = dict.Get(field, a)
+  if value.IsMissing(v)
+    return result.Ok(missing)
+  end
+  i = infoOfTerm(give[field], sc)
+  if i.Type == "other" or (value.IsDict(give[field]) and aggName(give[field]) == "Count")
+    return result.Ok(v)
+  end
+  toSql(i, v, db.Dialect)
+end
+
+defn rowOut(r, names, give, sc)
+  (** A row of SQL as Find gives it: each field of Give, its value the field's. *)
+  out = dict.Dict()
+  for k in 1..value.Len(names)
+    f = names[k]
+    i = infoOfTerm(give[f], sc)
+    v = dict.Get("C$k", r)
+    out = dict.Put(f, if i.Type == "other" numberOf(v) else fromSql(i.Type, i.Scale, v) end, out)
+  end
+  out
+end
+
+(* The answers evaluated here: what SQL leaves to Cepheus's semantics. *)
+
+defn compare(a, b)
+  (** -1, 0 or 1: two values of one field in Cepheus's order (false before true; texts by their bytes); missing after
+      every value is the caller's. *)
+  if value.IsBool(a) and value.IsBool(b)
+    return if a == b 0 else if a 1 else (-1) end
+  end
+  if a < b (-1) else if a > b 1 else 0 end
+end
+
+defn compareRows(x, y, order)
+  (** Two rows in an order of {Field, Desc}: missing last, whichever the way. *)
+  for k in order
+    a = dict.Get(k.Field, x)
+    b = dict.Get(k.Field, y)
+    c = if value.IsMissing(a) and value.IsMissing(b) 0 else if value.IsMissing(a) 1 else if value.IsMissing(b) (-1)
+      else (if k.Desc (-compare(a, b)) else compare(a, b) end) end
+    if c != 0
+      return c
+    end
+  end
+  0
+end
+
+defn sorted(xs, cmp)
+  (** A stable merge sort by a comparison. *)
+  n = value.Len(xs)
+  if n <= 1
+    return xs
+  end
+  h = math.Div(n, 2)
+  a = sorted(list.Take(h, xs), cmp)
+  b = sorted(list.Skip(h, xs), cmp)
+  out = []
+  i = 1
+  j = 1
+  while i <= value.Len(a) and j <= value.Len(b)
+    if cmp(b[j], a[i]) < 0
+      out = list.Append(b[j], out)
+      j += 1
+    else
+      out = list.Append(a[i], out)
+      i += 1
+    end
+  end
+  list.Concat(out, list.Concat(list.Skip(i - 1, a), list.Skip(j - 1, b)))
+end
+
+varOf(t, m) = dict.Get("$(t.Var)", m)   (* A variable's value in an answer. *)
+
+defn truncOf(t, m)
+  (** Trunc of a date of an answer: the start of its unit, in UTC (a zone of its own as UTC plus its offset at that
+      instant is the zone's work, done by Cepheus and PostgreSQL; here UTC). *)
+  v = varOf(t.Trunc, m)
+  if value.IsMissing(v)
+    return missing
+  end
+  d = date.FromUnix(math.Floor(v))
+  unit = t.Unit
+  s = match unit
+    "second" -> math.Floor(v)
+    "minute" -> math.Floor(v / 60) * 60
+    "hour" -> math.Floor(v / 3600) * 3600
+    "day" -> math.Floor(v / 86400) * 86400
+    "week" -> math.Floor(v / 86400) * 86400 - (date.Weekday(d) - 1) * 86400
+    "month" -> date.ToUnix({Year: d.Year, Month: d.Month, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+    "quarter" -> date.ToUnix({Year: d.Year, Month: math.Div(d.Month - 1, 3) * 3 + 1, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+    "year" -> date.ToUnix({Year: d.Year, Month: 1, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+    "decade" -> date.ToUnix({Year: math.Div(d.Year, 10) * 10, Month: 1, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+    "century" -> date.ToUnix({Year: math.Div(d.Year - 1, 100) * 100 + 1, Month: 1, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+    else -> date.ToUnix({Year: math.Div(d.Year - 1, 1000) * 1000 + 1, Month: 1, Day: 1, Hour: 0, Minute: 0, Second: 0, Offset: 0})
+  end
+  s + 0.0
+end
+
+defn present(xs)
+  (** The values that are there. *)
+  [x for x in xs if not value.IsMissing(x)]
+end
+
+defn quantile(xs, p, discrete)
+  (** The quantile p of numbers: percentile_cont (Hyndman and Fan's 7), or percentile_disc (their 1). *)
+  s = list.Sort(xs)
+  n = value.Len(s)
+  if n == 0
+    return missing
+  end
+  if discrete
+    return s[list.Max([1, toInt(math.Ceil(p * n))])]
+  end
+  h = (n - 1) * p + 1
+  lo = toInt(math.Floor(h))
+  if lo >= n
+    return s[n] + 0.0
+  end
+  s[lo] + (h - lo) * (s[lo + 1] - s[lo])
+end
+
+defn aggregate(t, group, info)
+  (** An aggregate over the answers of a group. *)
+  a = aggName(t)
+  x = t[a]
+  if a == "Count"
+    return if isVar(x) value.Len(list.Unique(present([varOf(x, m) for m in group]))) else value.Len(group) end
+  end
+  vs = present([varOf(x, m) for m in group])
+  if value.Len(vs) == 0
+    return missing
+  end
+  match a
+    "Sum" -> list.Reduce((s, v) -> s + v, 0, vs)
+    "Min" -> list.Min(vs)
+    "Max" -> list.Max(vs)
+    "Avg" -> averaged(vs, info)
+    "Values" -> list.Sort(list.Unique(vs))
+    "Quantile" -> quantile(vs, t.At, t.Discrete)
+    else -> spread(vs, t, a)
+  end
+end
+
+defn averaged(vs, info)
+  (** The mean, from the exact sum: money rounded to its scale, half away from zero; a date to its millisecond. *)
+  m = list.Reduce((s, v) -> s + v, 0, vs) / (value.Len(vs) + 0.0)
+  if info.Type == "money"
+    f = pow10(info.Scale)
+    return math.Round(m * f) / f
+  end
+  if info.Type == "date"
+    return math.Round(m * 1000) / 1000
+  end
+  m
+end
+
+defn spread(vs, t, a)
+  (** Variance or Stddev, of the sample or of the population. *)
+  n = value.Len(vs)
+  pop = dict.Get("Population", t) == true
+  if n < 2 and not pop
+    return missing
+  end
+  mean = list.Reduce((s, v) -> s + v, 0, vs) / (n + 0.0)
+  ss = list.Reduce((s, v) -> s + (v - mean) * (v - mean), 0, vs)
+  v2 = ss / (if pop n else n - 1 end)
+  if a == "Variance" v2 else math.Sqrt(v2) end
+end
+
+defn keyOf(t, m)
+  (** A field of Give of an answer that is no aggregate: a variable or Trunc. *)
+  if isVar(t) varOf(t, m) else truncOf(t, m) end
+end
+
+defn evaluate(qn, answers, sc)
+  (** A question's rows from the answers of its Where: grouped when Give has aggregates, sorted, its windows, the page
+      after After and its Limit, each group of Each apart. *)
+  give = qn.Give
+  names = dict.Keys(give)
+  kinds = dict.Dict()
+  for f in names
+    kinds = dict.Put(f, termKind(give[f]), kinds)
+  end
+  keyFields = [f for f in names if kinds[f] == "var" or kinds[f] == "trunc"]
+  aggFields = [f for f in names if kinds[f] == "agg"]
+  rowsOut = []
+  if value.Len(aggFields) > 0
+    groups = dict.Dict()
+    order = []
+    for m in answers
+      ks = [keyOf(give[f], m) for f in keyFields]
+      kt = value.Text(ks)
+      if not dict.Has(kt, groups)
+        order = list.Append(kt, order)
+        groups = dict.Put(kt, {Keys: ks, Answers: []}, groups)
+      end
+      g = groups[kt]
+      g.Answers = list.Append(m, g.Answers)
+      groups = dict.Put(kt, g, groups)
+    end
+    for kt in order
+      g = groups[kt]
+      r = dict.Dict()
+      for i in 1..value.Len(keyFields)
+        r = dict.Put(keyFields[i], g.Keys[i], r)
+      end
+      for f in aggFields
+        r = dict.Put(f, aggregate(give[f], g.Answers, infoOfTerm(give[f], sc)), r)
+      end
+      rowsOut = list.Append(r, rowsOut)
+    end
+  else
+    rowsOut = [mapOf(keyFields, [keyOf(give[f], m) for f in keyFields]) for m in answers]
+  end
+  order = orderOf(qn)?
+  rowsOut = sorted(rowsOut, (x, y) -> compareRows(x, y, order))
+  each = dict.GetOr("Each", [], qn)
+  eachFields = []
+  for e in each
+    f = list.FindFirst(name -> value.Equal(give[name], e), names)
+    if value.IsMissing(f)
+      return fault("invalid", "Each's items are fields of Give: a variable or Trunc that Give gives")
+    end
+    eachFields = list.Append(f, eachFields)
+  end
+  partOf = r -> value.Text([dict.Get(f, r) for f in eachFields])
+  winFields = [f for f in names if kinds[f] == "window"]
+  if value.Len(winFields) > 0
+    rowsOut = windowed(rowsOut, winFields, give, order, partOf, names)
+  end
+  a = dict.Get("After", qn)
+  if value.IsDict(a)
+    rowsOut = [r for r in rowsOut if compareRows(r, a, order) > 0]
+  end
+  limit = dict.Get("Limit", qn)
+  if value.IsInt(limit)
+    rowsOut = limited(rowsOut, limit, partOf, order)
+  end
+  result.Ok([mapOf(names, [dict.Get(f, r) for f in names]) for r in rowsOut])
+end
+
+defn mapOf(keys, vals)
+  (** A map of keys to their values, in their order. *)
+  out = dict.Dict()
+  for i in 1..value.Len(keys)
+    out = dict.Put(keys[i], vals[i], out)
+  end
+  out
+end
+
+defn limited(rs, limit, partOf, order)
+  (** At most limit rows of each group (one group without Each), with the copies of the last. *)
+  counts = dict.Dict()
+  lasts = dict.Dict()
+  out = []
+  for r in rs
+    p = partOf(r)
+    c = dict.GetOr(p, 0, counts)
+    if c < limit or (c >= limit and compareRows(r, lasts[p], order) == 0 and value.Equal(r, lasts[p]))
+      out = list.Append(r, out)
+      counts = dict.Put(p, c + 1, counts)
+      lasts = dict.Put(p, r, lasts)
+    end
+  end
+  out
+end
+
+defn windowed(rs, winFields, give, order, partOf, names)
+  (** The windows of each row, in the rows' order within their group of Each: Running, Rank and Prev. *)
+  sortKeys = [k for k in order]
+  seen = dict.Dict()
+  out = []
+  for r in rs
+    p = partOf(r)
+    before = dict.GetOr(p, [], seen)
+    row = r
+    for f in winFields
+      t = give[f]
+      row = dict.Put(f, windowValue(t, r, before, give, names, order), row)
+    end
+    seen = dict.Put(p, list.Append(row, before), seen)
+    out = list.Append(row, out)
+  end
+  out
+end
+
+defn fieldOfTerm(t, give, names)
+  (** The field of Give whose term is t. *)
+  list.FindFirst(n -> value.Equal(give[n], t), names)
+end
+
+defn windowValue(t, r, before, give, names, order)
+  (** A window's value at a row, the rows of its group before it given. *)
+  if hasKey("Rank", t)
+    if value.Len(before) == 0
+      return 1
+    end
+    prev = before[value.Len(before)]
+    same = compareRows(r, prev, order) == 0
+    if dict.Get("Dense", t) == true
+      return if same prev[fieldOfTerm(t, give, names)] else prev[fieldOfTerm(t, give, names)] + 1 end
+    end
+    return if same prev[fieldOfTerm(t, give, names)] else value.Len(before) + 1 end
+  end
+  if hasKey("Prev", t)
+    back = dict.GetOr("Back", 1, t)
+    f = fieldOfTerm(t.Prev, give, names)
+    n = value.Len(before)
+    return if n - back + 1 >= 1 dict.Get(f, before[n - back + 1]) else missing end
+  end
+  inner = t.Running
+  last = dict.Get("Last", t)
+  frame = list.Concat(before, [r])
+  if value.IsInt(last)
+    frame = list.TakeLast(last, frame)
+  end
+  a = aggName(inner)
+  x = inner[a]
+  if a == "Count" and not isVar(x) and not value.IsDict(x)
+    return value.Len(frame)
+  end
+  f = fieldOfTerm(x, give, names)
+  vs = present([dict.Get(f, row) for row in frame])
+  if value.Len(vs) == 0
+    return missing
+  end
+  match a
+    "Sum" -> list.Reduce((s, v) -> s + v, 0, vs)
+    "Min" -> list.Min(vs)
+    "Max" -> list.Max(vs)
+    "Avg" -> list.Reduce((s, v) -> s + v, 0, vs) / (value.Len(vs) + 0.0)
+    else -> value.Len(vs)
+  end
+end
