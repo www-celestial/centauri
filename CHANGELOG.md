@@ -21,6 +21,8 @@ Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps
   read is neither shown nor counted), a kind's own `where`, the endpoint's limit (120 calls a minute).
 - `GET /admin/search` (`api.AdminSearch`): every searchable kind, across tenants; the admin's page Data has its search
   box (Ceres's `web.SearchBox`), in English and in French.
+- A hit's `Label` is its `Searchable`'s label, else the kind's name as a title (`Salary`), said in the language of the
+  request from the app's catalogue; the admin's search gives each kind the label of the app's search.
 - `data.Highlight` marks a text by Cepheus's analyzer of its language; `data.Snippet` cuts between words, never inside
   a character.
 - A hit's title that is a number (an invoice's `Number`) is shown as its digits.

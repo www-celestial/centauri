@@ -23,7 +23,8 @@ use std/value
 (** A kind that a search finds, and how. fields, the searchable fields (Text(search = "fr")) to search, each a field
     or a [field, weight] pair as data.Match takes them ([Note.Title, 2], Note.Text); all the kind's searchable fields
     by default, never a secret one. title, the name of the field that names a hit: app.Kind's title, else the kind's
-    first field of text. label, how a page names the kind ("Invoice"), its name by default. role, the role whose users
+    first field of text. label, how a page names the kind ("Invoice"), its name as a title by default ("salary" is
+    Salary), said in the language of the request from the app's catalogue (app.Of's messages). role, the role whose users
     find it, besides a super-admin; any user of the search's endpoint by default. where, a function (x, r, v) of the
     thing x, the request r and a list of four free variables, that gives more conditions of Where that each hit meets
     (the notes of their author only: [[x, Note.Author, r.User.Id]]). path, a function of a hit's id that gives the
@@ -32,6 +33,20 @@ use std/value
       Searchable(Kind("note", {Text: data.Text(search = "en")}), path = id -> "/notes/$id").Path(7) --> "/notes/7" *)
 Searchable(kind, fields = missing, title = missing, label = missing, role = missing, where = missing, path = missing) = {Searchable: true,
   Kind: kind, Fields: fields, Title: title, Label: label, Role: role, Where: where, Path: path}
+
+defn labelOf(name)
+  (** A kind's name as a page names it: its words apart, the first in capitals.
+
+        labelOf("invoice") --> "Invoice"
+        labelOf("centauri_user") --> "Centauri user" *)
+  words = [w for w in text.Split(" ", text.Replace("_", " ", text.Replace("-", " ", name))) if w != ""]
+  if value.IsEmpty(words)
+    return name
+  end
+  first = words[1]
+  words[1] = "$(text.Upper(text.Slice(1, 1, first)))$(if value.Len(first) > 1 text.Slice(2, value.Len(first), first) else "" end)"
+  text.Join(" ", words)
+end
 
 (* The highest id, for a cursor's place before every thing of a kind of the same score. *)
 lastId = 4611686018427387903
@@ -85,7 +100,7 @@ defn searchEntry(x)
     title = if value.IsMissing(first) pairs[1][1] else first.Key end
   end
   {Name: name, Kind: k, Match: [[k[p[1]], p[2]] for p in pairs], Names: [p[1] for p in pairs], Langs: [fields[p[1]].Search for p in pairs],
-    Title: title, Label: if value.IsText(s.Label) s.Label else name end, Role: s.Role, Where: s.Where, Path: s.Path, Tenant: dict.Has("Tenant", fields)}
+    Title: title, Label: if value.IsText(s.Label) s.Label else labelOf(name) end, Role: s.Role, Where: s.Where, Path: s.Path, Tenant: dict.Has("Tenant", fields)}
 end
 
 defn Search(kinds, endpoint = api.Search)
@@ -210,7 +225,7 @@ defn hitOf(e, h, q, r, admin)
       end
     end
   end
-  hit = {Kind: e.Name, Label: e.Label, Id: h.I, Title: title, Snippet: if value.IsMissing(best) {Text: "", Marks: []} else best end, Score: h.S}
+  hit = {Kind: e.Name, Label: Say(r, e.Label, {}), Id: h.I, Title: title, Snippet: if value.IsMissing(best) {Text: "", Marks: []} else best end, Score: h.S}
   path = if admin "/data/$(e.Name)/$(h.I)" else if value.IsFunction(e.Path) e.Path(h.I) else missing end
   if value.IsText(path)
     hit.Path = path
@@ -269,7 +284,21 @@ end
 
 defn adminSearch(r, x)
   (** GET /admin/search: every kind of the app that has a searchable field, across tenants (of x.Tenant when given),
-      each hit with the path of its page in the admin (/data/kind/id). *)
-  entries = [searchEntry(k) for k in r.Env.App.Kinds if value.Len(searchedFields(k)) > 0]
+      each hit with the path of its page in the admin (/data/kind/id), and the label the app's search gives its kind
+      (app.Searchable's), else its name as a title, in the super-admin's language. *)
+  labels = dict.Dict()
+  for m in r.Env.App.Modules
+    for e in dict.GetOr("Searched", [], m)
+      labels[e.Name] = e.Label
+    end
+  end
+  entries = []
+  for k in r.Env.App.Kinds
+    if value.Len(searchedFields(k)) > 0
+      e = searchEntry(k)
+      e.Label = dict.GetOr(e.Name, e.Label, labels)
+      entries = list.Append(e, entries)
+    end
+  end
   Searched(r, x, entries, across = true, tenant = dict.Get("Tenant", x), admin = true)
 end

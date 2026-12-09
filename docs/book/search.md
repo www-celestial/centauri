@@ -72,7 +72,9 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flag
   admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings)
 ```
 
-`label` names the kind in a page; `path` gives the address of a hit's page; `role` the role whose users find the kind:
+`label` names the kind in a page (its name as a title by default: `Salary` for `salary`), in the user's language when
+the app's catalogue has it (`app.Of`'s `messages`: *Facture* for `Invoice` in French, as the invoices say); `path`
+gives the address of a hit's page; `role` the role whose users find the kind:
 an admin of the office, who reads the clients (`GET /clients` is his), while an accountant finds the invoices only.
 `title` is the field that names a hit: the kind's `title` by default (an invoice's `Number`, shown as its digits), else
 its first field of text (a client's `Name`). `fields` chooses the fields searched, each with a weight
@@ -163,7 +165,8 @@ server of Cepheus carries it in its `cepheus` command. Without the plugin, a sea
 
 `GET /admin/search` (`api.AdminSearch`) is the super-admin's: every kind of the app that has a searchable field, across
 the tenants (`Tenant` keeps one), 50 hits a page, a hit's `Path` the page of the thing in the admin pages
-(`/data/invoice/65539`). The page *Data* of the admin has its search box over the list of kinds; `/` takes the focus to
+(`/data/invoice/65539`), its `Label` the one the app's search gives its kind (else the kind's name as a title), in the
+super-admin's language. The page *Data* of the admin has its search box over the list of kinds; `/` takes the focus to
 it. The invoices' own admin page, *Unpaid*, has one for the invoices alone, by `Kinds`, a hit opened in the data
 browser ([The admin pages](admin.md)):
 

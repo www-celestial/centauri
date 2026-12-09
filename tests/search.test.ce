@@ -8,10 +8,12 @@ use src/api
 use src/app
 use src/apptest
 use src/auth
+use src/i18n
 use std/bug
 use std/check
 use std/dict
 use std/fiber
+use std/json
 use std/list
 use std/result
 use std/text
@@ -141,6 +143,27 @@ end
 
 defn isLimitedOnBoth()
   list.All([isLimited(s) for s in backends])
+end
+
+defn isLabelledInTheLanguageOfItsUser()
+  (** A hit's label is its Searchable's, else its kind's name as a title, in the language of the request from the app's
+      catalogue: in the app's search and in the admin's, which takes the label the app's search gives. *)
+  words = i18n.Catalog("fr", [["Note", "Remarque"], ["Salary", "Salaire"]])
+  a = app.Of([auth.Module(), Books, app.Search(Kinds, endpoint = Find)], name = "books", roles = Roles, messages = words)
+  t = apptest.Start(a, settings = {Langs: "en,fr"})?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
+  ana.Call(AddNote, {Title: "Late invoice", Body: "late"})?
+  ana.Call(AddSalary, {Who: "Late shift"})?
+  ana.Call(AddMemo, {Text: "late memo"})?
+  labels = rows -> list.Sort(["$(h.Kind):$(h.Label)" for h in rows])
+  english = labels(pages(ana, "late")?.Rows)
+  bug.Assert(value.Equal(english, ["memo:Memo", "note:Note", "salary:Salary"]), "in English: $english")
+  (* this search gives 2 hits a page: the two kinds whose labels the catalogue has *)
+  french = json.Parse(ana.Raw("GET", "/find?Q=late&Kinds=note,salary", headers = [{Name: "accept-language", Value: "fr"}]).Body)!
+  bug.Assert(value.Equal(labels(french.Rows), ["note:Remarque", "salary:Salaire"]), "in French: $french")
+  boss = t.Super()?
+  admin = json.Parse(boss.Raw("GET", "/admin/search?Q=late", headers = [{Name: "accept-language", Value: "fr"}]).Body)!
+  value.Equal(labels(admin.Rows), ["memo:Memo", "note:Remarque", "salary:Salaire"])
 end
 
 defn isSearchCheckedAtTheStart()

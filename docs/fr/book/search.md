@@ -72,7 +72,9 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flag
   admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings)
 ```
 
-`label` nomme le kind dans une page ; `path` donne l'adresse de la page d'un résultat ; `role` le rôle dont les
+`label` nomme le kind dans une page (son nom en titre par défaut : `Salary` pour `salary`), dans la langue de
+l'utilisateur quand le catalogue de l'app l'a (les `messages` d'`app.Of` : *Facture* pour `Invoice` en français, comme
+le disent les factures) ; `path` donne l'adresse de la page d'un résultat ; `role` le rôle dont les
 utilisateurs trouvent le kind : un admin du cabinet, qui lit les clients (`GET /clients` est à lui), tandis qu'un
 comptable ne trouve que les factures. `title` est le champ qui nomme un résultat : le `title` du kind par défaut (le
 `Number` d'une facture, montré en chiffres), sinon son premier champ de texte (le `Name` d'un client). `fields` choisit
@@ -168,7 +170,8 @@ jamais une réponse vide en silence ; `Prefix` trouve toujours par le début d'u
 
 `GET /admin/search` (`api.AdminSearch`) est celle du super-admin : chaque kind de l'app qui a un champ cherché, à travers
 les tenants (`Tenant` en garde un), 50 résultats par page, le `Path` d'un résultat étant la page de la chose dans les
-pages d'admin (`/data/invoice/65539`). La page *Données* de l'admin a son champ de recherche au-dessus de la liste des
+pages d'admin (`/data/invoice/65539`), son `Label` celui que la recherche de l'app donne à son kind (sinon le nom du
+kind en titre), dans la langue du super-admin. La page *Données* de l'admin a son champ de recherche au-dessus de la liste des
 kinds ; `/` y amène le focus. La page d'admin des factures elles-mêmes, *Impayées*, en a un pour les factures seules,
 par `Kinds`, un résultat ouvert dans le navigateur de données ([Les pages d'admin](admin.md)) :
 
