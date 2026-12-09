@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (unreleased)
+
+The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
+install` brings them with Cepheus's engine; `tools/deps.sh`, which copied them from checkouts, is gone. Its number
+follows the milestones below, 0.1.0 to 0.4.0, which were never tagged. Centauri needs Cesia 1.3, Cepheus 0.1 and Ceres
+0.1. Versions below v1.0.0 are experimental: an API may still change with what real apps teach.
 
 Search: an app finds its things by their words, on every backend, through one endpoint; the chapter Search says it all.
 Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps its arguments and answers.
@@ -186,13 +191,6 @@ breaks: each is a new setting or parameter whose default is as before, but the c
   per kind on every backend, a 403 past them); on Cepheus, `APP_ROLE_TOKENS` gives the role its own token, required in
   prod, the start naming the `cepheus token add` that makes it. On SQL the check is Centauri's (a database user per
   role with GRANTs is the counterpart, not made by Centauri).
-
-## 0.5.0 (2026-12-03)
-
-The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
-install` brings them with Cepheus's engine; `tools/deps.sh`, which copied them from checkouts, is gone. Its number
-follows the milestones below, 0.1.0 to 0.4.0, which were never tagged. Centauri needs Cesia 1.3, Cepheus 0.1 and Ceres
-0.1. Versions below v1.0.0 are experimental: an API may still change with what real apps teach.
 
 Images: a photo uploaded, its variants for `srcset` made by a job, served at signed addresses, its placeholder,
 replaced and deleted with its variants. Nothing breaks: a new module (`images.Module`, package `src/images`, its
