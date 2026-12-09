@@ -1,7 +1,9 @@
 (* The data browser, as Django's admin has one: the kinds of the app, the things of one kind page after page in a table
    (its columns as the app chose them with pages.Kind, else its first fields), and the thing chosen, its fields changed
    in place, each read by the server through the shape of its type and checked by Cepheus; a secret field is shown
-   "(secret)" and never changed. The app's actions on a thing (pages.Action) are buttons beside it. *)
+   "(secret)" and never changed. The app's actions on a thing (pages.Action) are buttons beside it. A search box over
+   the kinds finds the things of every tenant by their words (GET /admin/search, api.AdminSearch), a hit opens the
+   thing. *)
 use deps/www-celestial/ceres/src/web
 use src/api
 use std/date
@@ -22,7 +24,8 @@ defn Data(p)
   end
   kinds = Call(api.AdminKinds, {}, p)
   web.Stack([
-    web.Header(Say("Data"), summary = Say("Each kind of the database that app.Kind declares, by the module that declares it.")),
+    web.Header(Say("Data"), summary = Say("Each kind of the database that app.Kind declares, by the module that declares it."),
+      actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name), label = Say("Search the data"), placeholder = Say("Search the data"), width = 320, hint = "/")]),
     Replied(kinds, ks -> web.Table(ks, [web.Column(Say("Kind"), k -> web.Text(kindTitle(k.Name, p), font = "strong"), sort = "Name", width = 200),
       web.Column(Say("Module"), k -> web.Text(k.Module, color = gray), sort = "Module", width = 140),
       web.Column(Say("Fields"), k -> text.Join(", ", [if f.Secret == true Say("{Field} (secret)", {Field: f.Name}) else f.Name end for f in k.Fields]))],

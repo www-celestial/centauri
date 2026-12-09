@@ -37,7 +37,8 @@ elsewhere = ["Nothing here", "No page of this app is at {Path}.", "first field",
   "Signed out — sign in again", "{N} actions kept", "Connecting…", "{Name} was refused: {Message}", "it changed meanwhile",
   "seen {Value}", "now {Value}", "yours {Value}", "Keep mine", "Take theirs", "This action was asked by another account: it is not sent.",
   "Too many actions wait to be sent: {N}.", "This action waited too long to be sent: it was not sent.",
-  "No reply came in time: the action may have run or not."]
+  "No reply came in time: the action may have run or not.", "choose a hit", "open it", "close the list, clear", "Searching",
+  "Search failed", "No results", "No results for", "result", "results", "of"]
 
 defn isEveryTextOfTheAdminInFrench()
   wrong = apptest.Untranslated(["src/admin/pages"], pages.Words, "fr")

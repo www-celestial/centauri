@@ -345,6 +345,18 @@ Words = i18n.Of([i18n.Catalog("fr", [
   ["open", "ouvrir"],
   ["previous tab, next", "onglet précédent, suivant"],
   ["open or close", "ouvrir ou fermer"],
+  (* Ceres's search box (web.SearchBox): its band of keys, its list, its status *)
+  ["choose a hit", "choisir un résultat"],
+  ["open it", "l'ouvrir"],
+  ["close the list, clear", "fermer la liste, vider"],
+  ["Searching", "Recherche"],
+  ["Search failed", "La recherche a échoué"],
+  ["No results", "Aucun résultat"],
+  ["No results for", "Aucun résultat pour"],
+  ["result", "résultat"],
+  ["results", "résultats"],
+  ["of", "sur"],
+  ["Search the data", "Chercher dans les données"],
   (* the layout of a web app (Ceres's web.Shell) and the pages in it *)
   ["Actions", "Actions"],
   ["A key for a program", "Une clé pour un programme"],
