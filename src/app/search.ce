@@ -181,8 +181,9 @@ defn merged(lists, most)
 end
 
 defn marked(t, q, lang, db, width)
-  (** A text with the words of a search marked, at most width bytes: {Text, Marks}. *)
-  data.Highlight(if value.IsText(t) t else "" end, q, lang, db, width = width)
+  (** A text with the words of a search marked, at most width bytes: {Text, Marks}; a number (an invoice's title, its
+      Number) as its digits. *)
+  data.Highlight(if value.IsText(t) t else if value.IsNumber(t) value.Text(t) else "" end, q, lang, db, width = width)
 end
 
 defn hitOf(e, h, q, r, admin)
