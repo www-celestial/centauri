@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+Services by name, and routes and commands declared by annotation (the chapter Services, routes and commands by
+annotation, and `examples/tasks`). It needs the Cesia that ships annotations and `std/inject`. Nothing breaks: a handler
+of today, which takes `r`, or `r` and its input, is called as before, and an app without commands serves whatever its
+command line says.
+
+- A parameter of a handler after `r` and its input, without a default, gets the service of its name, bound once at the
+  start: routes, live screens (after `s, args`), jobs (after `job, env`) and commands (after `args, env`). Services come
+  from `provide` on `app.Module`, `app.Of` and `apptest.Start` (the last winning), and from the `@Service` and `@Maker`
+  of `std/inject` in the app's packages (`app.Of(from = [...])` keeps some). A function under `New` and a capital makes
+  a service (`NewPayments` makes `payments`); Centauri gives `settings`, and `env` without `Db` and `ReadDb`. The start
+  stops on every problem at once, one line each: a name that nothing gives, with the near one; two modules that provide
+  one name; a cycle of makers; a maker's `Err`.
+- `@Get`, `@Post`, `@Put`, `@Patch` and `@Delete` above a handler declare its route, with the options of `api.Get` and
+  the others; `app.Serve` is now an annotation too, `@Serve(e.Pay)`, and stays the call `app.Serve(e.Pay, pay)` of a
+  module's `serve`, which gives a value with the same `Endpoint` and `Handler`. `app.Module(from = ["src/tasks"])` takes
+  the routes and commands labelled in those packages.
+- Commands of an app's program: `@Command("seed", Help = "...")` above `seed(args, env)`, or `app.Command(...)` in a
+  module's or the app's `commands`. `app.Run` runs the one its command line names after the same start, prints what it
+  gives and ends; `help` lists them; `app.RunCommand(env, args)` and the test's `t.Command(name, args)` run one.
+
 Databases: an app runs on Cepheus, PostgreSQL, MySQL or MariaDB, or SQLite, chosen by one URL (`APP_DATABASE_URL`),
 and is set up in a browser at its first launch. Nothing breaks for an app on Cepheus: `APP_CEPHEUS_URL` and its token
 work as before, an app that calls `cepheus.*` keeps working on Cepheus, and the package `data` ships inside `src/app`,

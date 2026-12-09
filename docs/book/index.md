@@ -69,7 +69,11 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
     enlarged, without the phone's place), served at signed addresses cached for a year, a BlurHash while it loads,
     replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`), with
     Rails' Active Storage and Next.js beside.
-25. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
+25. [Services, routes and commands by annotation](services.md): a handler's parameters that get the services of their
+    names, bound once at the start (`provide`, `@Service`, `@Maker`), routes declared above their handlers (`@Get`,
+    `@Post`, `@Serve`), commands of the app's program (`@Command`), every problem of the start at once, a fake in a test
+    in one line, with Spring Boot beside.
+26. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
     (`APP_DATABASE_URL`); what each backend gives; the setup page of the first launch and its one-time code; all the
     data moved to another database (`data`, `data.Move`), with Spring Boot's datasource beside.
 

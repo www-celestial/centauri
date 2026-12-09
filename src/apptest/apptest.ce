@@ -31,14 +31,17 @@ testDatabase = missing
 (** The time a test starts at: 2026-11-13 00:00 UTC, the same at every run. *)
 Epoch = 1794528000
 
-defn Start(a, settings = {}, now = Epoch)
+defn Start(a, settings = {}, now = Epoch, provide = {})
   (** An app in memory: an Ok of its test t, with t.Db its fork, t.Env what its requests share, and t.SignUp(x),
       t.SignIn(email, password), t.Anyone(), t.Super(), t.As(u, roles), t.Make(u, kind, fields), t.Advance(seconds),
       t.Raw(method, path), t.RunJobs() (the background jobs due on its clock, one after the other: an Ok of how many
       ran) and t.Jobs(state) (the jobs of a state, "dead" unless given), t.Mails() (the mails sent, the oldest first: {From, To,
       Subject, Text, Html, Id, Raw}), t.Code(email) (the code of the last link mailed to an address), t.SetUp(err) (a
-      second factor set up, when the settings stopped a sign-in at one: SetUp). settings are given as the environment would give them, over the profile test, proof of work
-      off and generous limits, which a test of them sets back. *)
+      second factor set up, when the settings stopped a sign-in at one: SetUp), t.Command(name, args) (a command of the
+      app run as its command line would, app.RunCommand). settings are given as the environment would give them, over the profile test, proof of work
+      off and generous limits, which a test of them sets back; DatabaseUrl among them, "sqlite" or a postgres:// or
+      mysql:// URL, runs the app on a database of the test's own there instead of a fork of Cepheus. provide, services
+      by name that win over the app's, as fakes: apptest.Start(App, provide = {tell: (type, data, r) -> app.Fail(503, "The bus is down.")}). *)
   url = dict.GetOr("DatabaseUrl", testDatabase, settings)
   base = {Profile: "test", Origin: "http://app.test", Pow: "off", LimitIp: 1000000, LimitUser: 1000000, LimitTenant: 1000000,
     SignInPerIp: 100000, SignUpPerIp: 100000, TenantsPerHour: 1000000}
@@ -57,7 +60,7 @@ defn Start(a, settings = {}, now = Epoch)
   if result.IsErr(s)
     return result.Err({Kind: "apptest", Message: text.Join("; ", s.Error)})
   end
-  env = app.Start(a, s.Value, db, clock = now)?
+  env = app.Start(a, s.Value, db, clock = now, provide = provide)?
   wrong = []
   for m in a.Modules
     if not value.IsMissing(dict.Get("Verify", m))
@@ -106,6 +109,7 @@ defn made(t)
   out.Mails = () -> app.Mails(t.Env.State)
   out.Code = email -> CodeOf(t, email)
   out.SetUp = failed -> SetUp(t, failed)
+  out.Command = (name, args = []) -> app.RunCommand(t.Env, list.Concat([name], args))
   result.Ok(out)
 end
 

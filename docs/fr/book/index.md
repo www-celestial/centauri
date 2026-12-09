@@ -99,7 +99,11 @@ et finit sur des tests qui passent. L'app entière est dans
     JPEG, redressées, jamais agrandies, sans l'endroit où le téléphone était), servies à des adresses signées gardées en
     cache un an, un BlurHash pendant qu'elle charge, remplacée et supprimée avec ses variantes (`images.Kind`,
     `images.Store`, `images.Picture`, `APP_IMAGE_*`), avec Active Storage de Rails et Next.js à côté.
-25. [Bases de données](databases.md) : les factures sur PostgreSQL, MySQL ou MariaDB, ou SQLite au lieu de Cepheus,
+25. [Services, routes et commandes par annotation](services.md) : les paramètres d'un handler qui reçoivent les services
+    de leurs noms, liés une fois au démarrage (`provide`, `@Service`, `@Maker`), des routes déclarées au-dessus de leurs
+    handlers (`@Get`, `@Post`, `@Serve`), les commandes du programme de l'app (`@Command`), tous les problèmes du
+    démarrage à la fois, une imitation dans un test en une ligne, avec Spring Boot à côté.
+26. [Bases de données](databases.md) : les factures sur PostgreSQL, MySQL ou MariaDB, ou SQLite au lieu de Cepheus,
     par une seule URL (`APP_DATABASE_URL`) ; ce que donne chaque moteur ; la page d'installation du premier lancement et
     son code à usage unique ; toutes les données déplacées vers une autre base (`data`, `data.Move`), avec la datasource
     de Spring Boot à côté.
