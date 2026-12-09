@@ -1,0 +1,44 @@
+(* The contracts of search: a page asks the things of its tenant that hold some words, ranked, each with its words
+   marked, a page at a time; a super-admin asks across the kinds and tenants of the app. The shape of the answers
+   follows Elasticsearch's: the hits ranked by their score, each with its highlight (a fragment of the field that
+   matched and where its words are), the total of hits, and search_after's cursor for the next page, here sealed by
+   the server as every page of Centauri is. *)
+use std/check
+use std/dict
+
+(** A text with its words that a search matched, as data.Snippet gives them: Marks, each [start, stop], byte offsets
+    in Text from 0, stop excluded, to show those bytes in bold. Field, for a snippet, the field it comes from. *)
+Marked = check.Record({Text: check.Text(0, 2000), Marks: check.List(check.List(check.Int(0, 100000), 2, 2), 0, 200),
+  Field: check.Text(0, 100, optional = true)})
+
+(** A hit of a search: its kind and the label the app gave it, its id, its title (the field that names it) and a
+    snippet of the field whose words matched the most, both marked, its score (the higher the better: BM25 on Cepheus
+    and SQLite, ts_rank_cd on PostgreSQL, MySQL's relevance), and Path, the address of its page in the app when the
+    app gives one. *)
+SearchHit = check.Record({Kind: check.Text(1, 100), Label: check.Text(0, 100), Id: check.Id(), Title: Marked, Snippet: Marked,
+  Score: check.Float(-1e15, 1e15), Path: check.Text(0, 2000, optional = true)})
+
+(** The query of a search: Q, the words, as data.Match reads them (words, all of which must match; "a phrase"; a OR
+    b; -word; word* for a word typed so far); Kinds, the kinds to search, their names with commas ("invoice,client"),
+    every kind of the search when absent; After, the cursor of the page before, to have the next. *)
+SearchQuery = check.Record({Q: check.Text(0, 200), Kinds: check.Text(0, 1000, optional = true), After: check.Text(0, 4096, optional = true)})
+
+(** A page of hits, the best first: Rows, at most size of them; Total, on the first page, how many hits the search
+    has in all (those the user may read only); After, the cursor of the next page, absent on the last. *)
+SearchPage(size = 20) = check.Record({Rows: check.List(SearchHit, 0, size), Total: check.Int(0, optional = true),
+  After: check.Text(0, 4096, optional = true)}) then dict.Put("Hits", size)
+
+(** The contract of a search at a path, for a role, size hits a page, at most limit calls a minute by one caller: what
+    app.Search serves. A page calls it by its name as any other endpoint (web.Searching in Ceres).
+
+      SearchOf(path = "/find").Name --> "GET /find" *)
+SearchOf(path = "/search", role = Signed, size = 20, limit = 120) = Get(path, query = SearchQuery, out = SearchPage(size), role = role, limit = limit,
+  about = "The things that hold these words, the best first, each with its words marked.")
+
+(** The search of an app's things, at GET /search, for anyone signed in, 20 hits a page: app.Search's own. *)
+Search = SearchOf()
+
+(** The search of the administration, across the kinds of the app that have searchable fields and across tenants
+    (Tenant, one of them), 50 hits a page. *)
+AdminSearch = Get("/admin/search", query = check.Record({Q: check.Text(0, 200), Kinds: check.Text(0, 1000, optional = true), Tenant: check.Id(optional = true),
+  After: check.Text(0, 4096, optional = true)}), out = SearchPage(50), role = Super, limit = 600, about = "The things of every kind that hold these words.")

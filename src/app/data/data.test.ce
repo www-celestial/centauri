@@ -137,3 +137,17 @@ defn isSearchUnavailableSaidHowToTurnOn()
   other = searching(result.Err({Kind: "cepheus", Code: "invalid", Message: "Title is not a field"}))
   got.Error.Code == "unavailable" and text.Contains("cesia pkg install", got.Error.Message) and other.Error.Code == "invalid" and searching(result.Ok(1)).Value == 1
 end
+
+defn isSnippetCutBetweenWords()
+  (** A snippet of a long text in French: its window cut between characters (never inside an é) and between words,
+      its words marked at their places. *)
+  t = "Les échéances réglées après l'été, à côté des factures payées en retard: la facture d'été arrivée très tard, réglée."
+  oks = []
+  for w in [20, 31, 40, 57]
+    s = Snippet(t, "retard", "fr", width = w)
+    marks = [text.ByteSlice(m[1] + 1, m[2], s.Text) for m in s.Marks]
+    first = text.ByteSlice(1, 1, s.Text)
+    oks = list.Append(text.IsUtf8(s.Text) and value.Equal(marks, ["retard"]) and text.ByteLength(s.Text) <= w and first != " ", oks)
+  end
+  list.All(oks)
+end

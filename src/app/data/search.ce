@@ -4,8 +4,10 @@
    triggers as its documentation's external content tables show (sqlite.org/fts5.html, 4.4.3), ranked by bm25. The
    query keeps Cepheus's language: words, all of which must match, in any of the fields; "a phrase"; a OR b; -word;
    word* (a prefix); word~ is read as the word (SQL has no edit distance here). *)
+use deps/www-celestial/cepheus/cesia/cepheus
 use std/dict
 use std/list
+use std/math
 use std/result
 use std/sql
 use std/text
@@ -283,9 +285,59 @@ defn Snippet(t, query, language, width = 160)
       best = m[1]
     end
   end
-  start = list.Max([0, list.Min([best - 20, n - width])])
+  (* the words before the first marked, at most 20 bytes, and a third of what the window has room for besides it *)
+  m0 = list.FindFirst(x -> x[1] == best, found)
+  lead = list.Min([20, math.Div(list.Max([0, width - (if value.IsSome(m0) m0[2] - m0[1] else 0 end)]), 3)])
+  start = list.Max([0, list.Min([best - lead, n - width])])
   stop = list.Min([n, start + width])
+  (* the window cut between characters, never inside one (a byte 10xxxxxx of UTF-8 goes on a character), and between
+     words when a space is near, as the boundary scanner of Elasticsearch's highlighters cuts *)
+  while start > 0 and start < n and isInside(bytes[start + 1])
+    start += 1
+  end
+  while stop < n and stop > start and isInside(bytes[stop + 1])
+    stop -= 1
+  end
+  if start > 0
+    first = list.Min(list.Concat([stop], [x[1] for x in found if x[1] >= start]))
+    k = start + 1
+    while k <= list.Min([first, start + 20]) and bytes[k] != 32
+      k += 1
+    end
+    if k <= list.Min([first, start + 20])
+      start = k
+    end
+  end
+  if stop < n
+    last = list.Max(list.Concat([start], [x[2] for x in found if x[2] <= stop]))
+    k = stop
+    while k > list.Max([last, stop - 20, start]) and bytes[k] != 32
+      k -= 1
+    end
+    if k > list.Max([last, stop - 20, start])
+      stop = k - 1
+    end
+  end
   {Text: text.ByteSlice(start + 1, stop, t), Marks: [[x[1] - start, x[2] - start] for x in found if x[1] >= start and x[2] <= stop]}
+end
+
+isInside(b) = b >= 128 and b < 192   (* A byte inside a character of UTF-8, after its first. *)
+
+defn Highlight(t, query, language, db, width = 160)
+  (** The words of a text that a search matches, in its window of at most width bytes, as Snippet gives them, {Text,
+      Marks}, but on Cepheus by Cepheus's own analyzer of the language (its plugin cepheus_search), which marks the
+      other forms of a word too ("factures" for "facture"), as Elasticsearch's highlighter uses the field's analyzer;
+      Snippet on SQL, or when the plugin is not there.
+
+        Highlight("The invoice is late.", "late", "en", Open("sqlite::memory:", [])!).Marks --> [[15, 19]] *)
+  inner = if isRestricted(db) db.Inner else db end
+  if not isSql(inner) and value.IsText(t)
+    got = cepheus.Snippet(t, query, language, width = width)
+    if result.IsOk(got) and value.IsDict(got.Value)
+      return got.Value
+    end
+  end
+  Snippet(if value.IsText(t) t else "" end, query, language, width = width)
 end
 
 isWordByte(b) = b >= 128 or (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)   (* A byte of a word. *)

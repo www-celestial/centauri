@@ -1,0 +1,274 @@
+(* Search of an app, its things found by their words: one endpoint (api.Search, GET /search) over the kinds the app
+   names, each searched with data.Match (Cepheus's BM25F, PostgreSQL's tsvector, MySQL's FULLTEXT, SQLite's FTS5), the
+   hits of every kind ranked together by their score, each with its title and the snippet of its best field, their
+   words marked, a page at a time by a sealed cursor. Built on Elasticsearch's search API (several indices in one
+   query, hits by _score, highlight with the field's analyzer, track_total_hits, search_after: the next page after the
+   sort values of the last hit, the ties broken by the index and the id) and on Django's contrib.postgres.search
+   (SearchVector over weighted fields, SearchRank, SearchHeadline).
+
+   The walls of the app hold here as at any route: a hit is found among its user's tenant's things only (the kind's
+   field Tenant), of a kind his role may search (Searchable's role) and read (app.Of's rights: the role's database,
+   r.Db, reads only those kinds), and of those its where keeps; a hit he may not read is never shown, nor counted in
+   Total, nor known by its cursor, which the server seals for this endpoint and tenant (serve.ce) with the query in
+   it. The endpoint's limit (a minute, a caller) bounds what typing in a search box asks. *)
+use src/app/data
+use src/api
+use std/bug
+use std/dict
+use std/list
+use std/result
+use std/text
+use std/value
+
+(** A kind that a search finds, and how. fields, the searchable fields (Text(search = "fr")) to search, each a field
+    or a [field, weight] pair as data.Match takes them ([Note.Title, 2], Note.Text); all the kind's searchable fields
+    by default, never a secret one. title, the name of the field that names a hit: app.Kind's title, else the kind's
+    first field of text. label, how a page names the kind ("Invoice"), its name by default. role, the role whose users
+    find it, besides a super-admin; any user of the search's endpoint by default. where, a function (x, r, v) of the
+    thing x, the request r and a list of four free variables, that gives more conditions of Where that each hit meets
+    (the notes of their author only: [[x, Note.Author, r.User.Id]]). path, a function of a hit's id that gives the
+    address of its page, which a search box opens.
+
+      Searchable(Kind("note", {Text: data.Text(search = "en")}), path = id -> "/notes/$id").Path(7) --> "/notes/7" *)
+Searchable(kind, fields = missing, title = missing, label = missing, role = missing, where = missing, path = missing) = {Searchable: true,
+  Kind: kind, Fields: fields, Title: title, Label: label, Role: role, Where: where, Path: path}
+
+(* The highest id, for a cursor's place before every thing of a kind of the same score. *)
+lastId = 4611686018427387903
+
+defn searchedFields(k)
+  (** The names of a kind's searchable fields, in the order of its fields: Text(search = ...), one value, not secret. *)
+  secret = dict.GetOr("secret", [], k)
+  fields = dict.GetOr("fields", {}, k)
+  [name for name in dict.Keys(fields) if value.IsText(dict.Get("Search", fields[name])) and dict.Get("Many", fields[name]) != true and not (name in secret)]
+end
+
+defn fieldName(k, prop)
+  (** The name of a kind's field of a property (k.Title), or the text itself when it is one. *)
+  if value.IsText(prop)
+    return prop
+  end
+  for name in dict.Keys(dict.GetOr("fields", {}, k))
+    if value.Text(k[name]) == value.Text(prop)
+      return name
+    end
+  end
+  missing
+end
+
+defn searchEntry(x)
+  (** A kind of a search made once, from a kind or a Searchable: {Name, Kind, Match, Names, Langs, Title, Label, Role,
+      Where, Path, Tenant}, Match what data.Match takes, Names the fields searched, Langs their languages. A kind
+      without a searchable field, a field of no search or a secret one stops the app here. *)
+  s = if value.IsDict(x) and dict.Get("Searchable", x) == true x else Searchable(x) end
+  k = s.Kind
+  name = dict.Get("name", k)
+  bug.Assert(value.IsText(name), "app.Search takes kinds of app.Kind or data.Kind, or app.Searchable of one.")
+  fields = dict.GetOr("fields", {}, k)
+  secret = dict.GetOr("secret", [], k)
+  pairs = []
+  if value.IsMissing(s.Fields)
+    pairs = [[f, 1] for f in searchedFields(k)]
+  else
+    for f in s.Fields
+      pair = value.IsArray(f)
+      n = fieldName(k, if pair f[1] else f end)
+      bug.Assert(value.IsText(n) and dict.Has(n, fields) and value.IsText(dict.Get("Search", fields[n])) and not (n in secret),
+        "app.Searchable($name): $(if value.IsText(n) n else value.Text(if pair f[1] else f end) end) is no searchable field of it: make it Text(search = \"en\") or another language, never a secret one.")
+      pairs = list.Append([n, if pair f[2] else 1 end], pairs)
+    end
+  end
+  bug.Assert(value.Len(pairs) > 0, "app.Search: the kind $name has no searchable field: make one Text(search = \"en\") or another language.")
+  title = if value.IsText(s.Title) s.Title else dict.Get("title", k) end
+  if not value.IsText(title)
+    first = list.FindFirst(p -> dict.Get("Type", p.Value) == "text" and not (p.Key in secret), dict.Pairs(fields))
+    title = if value.IsMissing(first) pairs[1][1] else first.Key end
+  end
+  {Name: name, Kind: k, Match: [[k[p[1]], p[2]] for p in pairs], Names: [p[1] for p in pairs], Langs: [fields[p[1]].Search for p in pairs],
+    Title: title, Label: if value.IsText(s.Label) s.Label else name end, Role: s.Role, Where: s.Where, Path: s.Path, Tenant: dict.Has("Tenant", fields)}
+end
+
+defn Search(kinds, endpoint = api.Search)
+  (** The module of an app's search: endpoint, api.Search (GET /search, for anyone signed in, 20 hits a page, 120 calls
+      a minute) or one of api.SearchOf, over these kinds, each a kind of app.Kind or a Searchable. A page asks it as any
+      endpoint, by its name (web.Searching in Ceres); the admin's search (api.AdminSearch) is Centauri's own.
+
+        Search([Kind("note", {Tenant: data.Link(), Text: data.Text(search = "en")})]).Name --> "search" *)
+  entries = [searchEntry(k) for k in kinds]
+  names = [e.Name for e in entries]
+  bug.Assert(value.Len(list.Unique(names)) == value.Len(names), "app.Search: a kind is named twice: $names")
+  Module("search", serve = [Serve(endpoint, (r, x) -> Searched(r, x, entries))]) then dict.Put("Searched", entries)
+end
+
+defn mayFind(e, r, across)
+  (** May the user of a request find the things of a kind of a search: its role, the rights of his role (app.Of's
+      rights: a kind his role does not read is never searched, so that none of its hits is shown or counted), and a
+      tenant to find them in, for a kind of tenants. *)
+  u = r.User
+  if not value.IsDict(u)
+    return false
+  end
+  super = dict.GetOr("Super", false, u) == true
+  if not super and value.IsText(e.Role) and not (e.Role in dict.GetOr("Roles", [], u))
+    return false
+  end
+  rr = restrictionOf(u, r.Env)
+  if value.IsSome(rr) and not dict.Has(e.Name, rr.Rights.Read)
+    return false
+  end
+  across or not e.Tenant or value.IsSome(dict.Get("Tenant", u))
+end
+
+defn whereOf(e, q, r, tenant, x, s, more)
+  (** The Where of the hits of a kind: the search first (Cepheus wants it at the top), the tenant's things, the
+      kind's own conditions (Searchable's where, with four variables more). *)
+  w = [data.Match(x, e.Match, q, s)]
+  if e.Tenant and value.IsSome(tenant)
+    w = list.Append([x, e.Kind.Tenant, tenant], w)
+  end
+  if value.IsFunction(e.Where) list.Concat(w, e.Where(x, r, more)) else w end
+end
+
+defn foundOf(e, q, r, tenant, after, limit)
+  (** The hits of a kind, the best first, at most limit of them after a cursor's place: an Ok of [{S, N, I}]. *)
+  question = defn (x, s, a, b, c, d)
+    got = {Where: whereOf(e, q, r, tenant, x, s, [a, b, c, d]), Give: {Id: x, S: s}, Sort: [data.Desc(s), x], Limit: limit}
+    if value.IsSome(after)
+      got.After = after
+    end
+    got
+  end
+  rows = data.Find(6, question, r.Db)?
+  result.Ok([{S: x.S, N: e.Name, I: x.Id} for x in rows])
+end
+
+defn foundCount(e, q, r, tenant)
+  (** How many hits a kind has: an Ok of a whole number. *)
+  rows = data.Find(6, (x, s, a, b, c, d) -> {Where: whereOf(e, q, r, tenant, x, s, [a, b, c, d]), Give: {C: data.Count()}}, r.Db)?
+  result.Ok(if value.Len(rows) == 0 0 else rows[1].C end)
+end
+
+defn afterOf(e, c)
+  (** Where the hits of a kind start after a cursor's hit, {S, N, I}: in the order of score down, then of the kinds'
+      names, then of ids (search_after's sort values, its ties broken), past it for its kind, from its score on for a
+      kind after it, below its score for a kind before it. *)
+  if value.IsMissing(c)
+    return missing
+  end
+  {Id: if e.Name == c.N c.I else if e.Name > c.N 0 else lastId end, S: c.S}
+end
+
+better(a, b) = a.S > b.S or (a.S == b.S and (a.N < b.N or (a.N == b.N and a.I < b.I)))   (* Does hit a come before b. *)
+
+defn merged(lists, most)
+  (** The hits of several kinds, each list the best first, ranked together: at most most of them. *)
+  heads = [1 for l in lists]
+  out = []
+  while value.Len(out) < most
+    pick = 0
+    for i in 1..value.Len(lists)
+      if heads[i] <= value.Len(lists[i]) and (pick == 0 or better(lists[i][heads[i]], lists[pick][heads[pick]]))
+        pick = i
+      end
+    end
+    if pick == 0
+      return out
+    end
+    out = list.Append(lists[pick][heads[pick]], out)
+    heads[pick] = heads[pick] + 1
+  end
+  out
+end
+
+defn marked(t, q, lang, db, width)
+  (** A text with the words of a search marked, at most width bytes: {Text, Marks}. *)
+  data.Highlight(if value.IsText(t) t else "" end, q, lang, db, width = width)
+end
+
+defn hitOf(e, h, q, r, admin)
+  (** The hit that a page shows: the thing read, its title and the snippet of the field that holds the most words of
+      the search (as Elasticsearch's highlight orders its fragments by score), both marked; an Ok of it, or of missing
+      when the thing went meanwhile. *)
+  thing = data.Get(e.Kind, h.I, r.Db)?
+  if value.IsMissing(thing)
+    return result.Ok(missing)
+  end
+  at = list.FindFirst(i -> e.Names[i] == e.Title, 1..value.Len(e.Names))
+  title = marked(dict.Get(e.Title, thing), q, if value.IsSome(at) e.Langs[at] else e.Langs[1] end, r.Db, 200)
+  if title.Text == ""
+    title = {Text: "#$(h.I)", Marks: []}
+  end
+  best = missing
+  for i in 1..value.Len(e.Names)
+    v = dict.Get(e.Names[i], thing)
+    if value.IsText(v) and v != "" and (e.Names[i] != e.Title or value.Len(e.Names) == 1)
+      m = marked(v, q, e.Langs[i], r.Db, 160)
+      m.Field = e.Names[i]
+      if value.IsMissing(best) or value.Len(m.Marks) > value.Len(best.Marks)
+        best = m
+      end
+    end
+  end
+  hit = {Kind: e.Name, Label: e.Label, Id: h.I, Title: title, Snippet: if value.IsMissing(best) {Text: "", Marks: []} else best end, Score: h.S}
+  path = if admin "/data/$(e.Name)/$(h.I)" else if value.IsFunction(e.Path) e.Path(h.I) else missing end
+  if value.IsText(path)
+    hit.Path = path
+  end
+  result.Ok(hit)
+end
+
+defn Searched(r, x, entries, across = false, tenant = missing, admin = false)
+  (** A page of a search for a request: x its query (api.SearchQuery), entries the kinds (searchEntry), the tenant of its
+      user (across: of tenant, or of every tenant when it is missing, for the admin). An Ok of {Rows, Total, After}, or
+      the Err of a cursor that is not one of this search (400) or of the database. *)
+  q = text.Trim(x.Q)
+  kinds = if value.IsText(dict.Get("Kinds", x)) [text.Trim(k) for k in text.Split(",", x.Kinds) if text.Trim(k) != ""] else [] end
+  if q == ""
+    return result.Ok({Rows: [], Total: 0})
+  end
+  e0 = {Name: r.Route}
+  c = missing
+  if value.IsText(dict.Get("After", x)) and x.After != ""
+    c = opened(x.After, e0, r.User, r.Env)?
+    if dict.Get("Q", c) != q or not value.Equal(dict.Get("K", c), kinds) or not value.IsNumber(dict.Get("S", c)) or not value.IsText(dict.Get("N", c)) or not value.IsInt(dict.Get("I", c))
+      return Fail(400, "This cursor is not one of this search: ask its first page again.")
+    end
+  end
+  t = if across tenant else dict.Get("Tenant", r.User) end
+  found = [e for e in entries if (value.Len(kinds) == 0 or e.Name in kinds) and mayFind(e, r, across)]
+  served = list.FindFirst(b -> b.Endpoint.Name == r.Route, r.Env.Served)
+  size = if value.IsSome(served) and value.IsDict(served.Endpoint.Out) dict.GetOr("Hits", 20, served.Endpoint.Out) else 20 end
+  lists = []
+  for e in found
+    lists = list.Append(foundOf(e, q, r, t, afterOf(e, c), size + 1)?, lists)
+  end
+  hits = merged(lists, size + 1)
+  rows = []
+  for h in list.Take(size, hits)
+    e = list.FindFirst(y -> y.Name == h.N, found)
+    hit = hitOf(e, h, q, r, admin)?
+    if value.IsSome(hit)
+      rows = list.Append(hit, rows)
+    end
+  end
+  out = {Rows: rows}
+  if value.IsMissing(c)
+    total = 0
+    for e in found
+      total += foundCount(e, q, r, t)?
+    end
+    out.Total = total
+  end
+  if value.Len(hits) > size
+    last = hits[size]
+    out.After = seal({Q: q, K: kinds, S: last.S, N: last.N, I: last.I}, e0, r.User, r.Env)
+  end
+  result.Ok(out)
+end
+
+defn adminSearch(r, x)
+  (** GET /admin/search: every kind of the app that has a searchable field, across tenants (of x.Tenant when given),
+      each hit with the path of its page in the admin (/data/kind/id). *)
+  entries = [searchEntry(k) for k in r.Env.App.Kinds if value.Len(searchedFields(k)) > 0]
+  Searched(r, x, entries, across = true, tenant = dict.Get("Tenant", x), admin = true)
+end

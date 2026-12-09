@@ -1,6 +1,7 @@
 (* The app's part of the administration of the platform, for its super-admins: the app and its modules, its
    settings (secrets masked), the last lines of its log, its endpoints, its metrics, the events of its history, its
-   kinds and their things. Each is an endpoint of package api (AdminOfApp), which the admin pages read. *)
+   kinds and their things, and a search across them (search.ce). Each is an endpoint of package api (AdminOfApp), which
+   the admin pages read. *)
 use src/app/data
 use src/api
 use std/check
@@ -22,7 +23,7 @@ defn adminOfApp()
    {Endpoint: api.AdminEdit, Handler: adminEdit, Module: "centauri"}, {Endpoint: api.AdminFacets, Handler: adminFacets, Module: "centauri"},
    {Endpoint: api.AdminThingHistory, Handler: adminThingHistory, Module: "centauri"}, {Endpoint: api.AdminCreate, Handler: adminCreate, Module: "centauri"},
    {Endpoint: api.AdminDelete, Handler: adminDelete, Module: "centauri"}, {Endpoint: api.AdminDatabase, Handler: adminDatabase, Module: "centauri"},
-   {Endpoint: api.AdminMove, Handler: adminMove, Module: "centauri"}]
+   {Endpoint: api.AdminMove, Handler: adminMove, Module: "centauri"}, {Endpoint: api.AdminSearch, Handler: adminSearch, Module: "centauri"}]
 end
 
 adminDatabase(r) = {Backend: data.Backend(r.Env.Db), Kinds: value.Len(r.Env.App.Kinds)}

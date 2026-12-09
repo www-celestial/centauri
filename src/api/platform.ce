@@ -256,7 +256,7 @@ AdminShows = [AdminSeries, AdminTail, AdminLogTail]
 
 (** The endpoints of the app's part of the administration, served by package app. *)
 AdminOfApp = [AdminApp, AdminSettings, AdminLogs, AdminEndpoints, AdminMetrics, AdminEvents, AdminKinds, AdminData, AdminEdit, AdminFacets,
-  AdminThingHistory, AdminCreate, AdminDelete, AdminDatabase, AdminMove]
+  AdminThingHistory, AdminCreate, AdminDelete, AdminDatabase, AdminMove, AdminSearch]
 
 (** The endpoints of the accounts' part, served by package auth. *)
 AdminOfAccounts = [AdminStats, AdminUsers, AdminUser, AdminDisable, AdminEnable, AdminSignOut, AdminSuper, AdminTenants, AdminTenant, AdminRoles,

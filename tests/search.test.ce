@@ -1,0 +1,152 @@
+(** An app's search (app.Search, GET /search) on a fork of Cepheus (its plugin cepheus_search) and on SQLite: a user
+    finds his tenant's things only; a role of rights (app.Of's rights) never sees, nor counts, the hits of a kind it
+    does not read, nor those that a kind's where keeps from him; the hits come ranked, a page at a time by a sealed
+    cursor that is good for its search, its tenant and its endpoint only; the endpoint's limit holds; the admin's
+    search (api.AdminSearch) finds across tenants. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/check
+use std/dict
+use std/fiber
+use std/list
+use std/result
+use std/text
+use std/value
+
+Note = app.Kind("note", {Tenant: data.Link(), Title: data.Text(search = "en"), Body: data.Text(search = "en")}, title = "Title")
+Salary = app.Kind("salary", {Tenant: data.Link(), Who: data.Text(search = "en"), Amount: data.Int()})
+Memo = app.Kind("memo", {Tenant: data.Link(), Author: data.Link(), Text: data.Text(search = "en")})
+
+(* a search of 2 hits a page, at most 8 calls a minute by one caller *)
+Find = api.SearchOf(path = "/find", size = 2, limit = 8)
+
+AddNote = api.Post("/notes", body = check.Record({Title: check.Text(1, 100), Body: check.Text(0, 1000)}), out = check.Record({Id: check.Id()}), role = "member")
+AddSalary = api.Post("/salaries", body = check.Record({Who: check.Text(1, 100)}), out = check.Record({Id: check.Id()}), role = "admin")
+AddMemo = api.Post("/memos", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id()}), role = "member")
+
+made(r, kind, fields) = data.Insert(kind, dict.Merge(fields, {Tenant: r.User.Tenant}), r.Db, by = r.User.Id, why = r.Why) then result.MapOk(id -> {Id: id})
+
+Books = app.Module("books", kinds = [Note, Salary, Memo], serve = [app.Serve(AddNote, (r, x) -> made(r, Note, x)), app.Serve(AddSalary, (r, x) -> made(r, Salary, x)),
+  app.Serve(AddMemo, (r, x) -> made(r, Memo, {Text: x.Text, Author: r.User.Id}))])
+
+Kinds = [app.Searchable(Note, label = "Note", path = id -> "/notes/$id"), app.Searchable(Salary, role = "admin"),
+  app.Searchable(Memo, where = (x, r, v) -> [[x, Memo.Author, r.User.Id]])]
+
+Roles = {owner: ["admin"], admin: ["member", "accountant"], member: [], accountant: []}
+
+App = app.Of([auth.Module(), Books, app.Search(Kinds, endpoint = Find)], name = "books", roles = Roles,
+  rights = {accountant: app.Rights(read = [Note])})
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+defn pages(c, q, kinds = missing)
+  (** Every page of a search, in order: their rows, joined, and the first page's Total. *)
+  first = c.Call(Find, {Q: q, Kinds: kinds})?
+  rows = first.Rows
+  after = dict.Get("After", first)
+  while value.IsText(after)
+    next = c.Call(Find, {Q: q, Kinds: kinds, After: after})?
+    bug.Assert(value.IsMissing(dict.Get("Total", next)), "Total on the first page only")
+    rows = list.Concat(rows, next.Rows)
+    after = dict.Get("After", next)
+  end
+  result.Ok({Rows: rows, Total: first.Total})
+end
+
+defn isFoundWithinItsWalls(s)
+  t = apptest.Start(App, settings = s)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
+  bo = t.SignUp({Email: "bo@example.com", Password: "another long secret", Name: "Bo", Tenant: "Bo Ltd"})?
+  cy = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy", Invite: ana.Call(api.Invite, {Email: "cy@example.com", Roles: ["accountant"]})?.Code})?
+  dee = t.SignUp({Email: "dee@example.com", Password: "a fourth long secret", Name: "Dee", Invite: ana.Call(api.Invite, {Email: "dee@example.com", Roles: ["member"]})?.Code})?
+  ana.Call(AddNote, {Title: "Late invoice", Body: "The invoice of March is late, very late: call them."})?
+  ana.Call(AddNote, {Title: "Paid", Body: "Paid early, no late fee."})?
+  ana.Call(AddNote, {Title: "Garden", Body: "Roses and tulips"})?
+  ana.Call(AddSalary, {Who: "Late shift of Ana"})?
+  ana.Call(AddMemo, {Text: "late memo of Ana"})?
+  dee.Call(AddMemo, {Text: "late memo of Dee"})?
+  bo.Call(AddNote, {Title: "Late too", Body: "Bo's late note"})?
+  mine = pages(ana, "late")?
+  bug.Assert(mine.Total == 4 and value.Equal(list.Sort([h.Kind for h in mine.Rows]), ["memo", "note", "note", "salary"]), "Ana: her tenant's, her memo, the salary: $mine")
+  bug.Assert(mine.Rows[1].Kind == "note" and mine.Rows[1].Title.Text == "Late invoice", "the best first: $(mine.Rows[1])")
+  scores = [h.Score for h in mine.Rows]
+  bug.Assert(list.All([scores[k] >= scores[k + 1] for k in 1..(value.Len(scores) - 1)]), "ranked by score: $scores")
+  top = mine.Rows[1]
+  bug.Assert(top.Path == "/notes/$(top.Id)" and top.Label == "Note" and value.Equal(top.Title.Marks, [[0, 4]]), "title marked, path, label: $top")
+  bug.Assert(top.Snippet.Field == "Body" and value.Len(top.Snippet.Marks) == 2, "the snippet of the body, its two words marked: $(top.Snippet)")
+  theirs = pages(bo, "late")?
+  bug.Assert(theirs.Total == 1 and theirs.Rows[1].Title.Text == "Late too", "Bo: his tenant's only: $theirs")
+  accountant = pages(cy, "late")?
+  bug.Assert(accountant.Total == 2 and list.All([h.Kind == "note" for h in accountant.Rows]), "a role of rights: the notes only, the rest not counted: $accountant")
+  asked = pages(cy, "late", kinds = "salary,memo")?
+  bug.Assert(asked.Total == 0 and value.Len(asked.Rows) == 0, "a kind not read, asked by name: nothing, not even counted: $asked")
+  member = pages(dee, "late")?
+  bug.Assert(member.Total == 3 and value.Equal(list.Sort([h.Kind for h in member.Rows]), ["memo", "note", "note"]) and
+    list.All([h.Kind != "memo" or h.Snippet.Text == "late memo of Dee" for h in member.Rows]), "a member: no salary (role), his own memo only (where): $member")
+  boss = t.Super()?
+  admin = boss.Call(api.AdminSearch, {Q: "late"})?
+  bug.Assert(admin.Total == 6 and list.Any([h.Path == "/data/salary/$(h.Id)" for h in admin.Rows]), "the admin: every tenant: $admin")
+  one = boss.Call(api.AdminSearch, {Q: "late", Tenant: bo.Tenant})?
+  bug.Assert(one.Total == 1, "the admin, one tenant: $one")
+  nobody = t.Anyone().Call(Find, {Q: "late"})
+  status(nobody) == 401
+end
+
+defn isPagedBySealedCursor(s)
+  t = apptest.Start(App, settings = s)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
+  bo = t.SignUp({Email: "bo@example.com", Password: "another long secret", Name: "Bo", Tenant: "Bo Ltd"})?
+  for k in 1..5
+    ana.Call(AddNote, {Title: "Invoice $k", Body: text.Join(" ", ["late" for i in 1..k])})?
+  end
+  bo.Call(AddNote, {Title: "Invoice of Bo", Body: "late"})?
+  first = ana.Call(Find, {Q: "late"})?
+  bug.Assert(value.Len(first.Rows) == 2 and first.Total == 5 and value.IsText(first.After), "the first page: $first")
+  all = pages(ana, "late")?
+  ids = [h.Id for h in all.Rows]
+  bug.Assert(value.Len(ids) == 5 and value.Len(list.Unique(ids)) == 5, "every hit once over the pages: $ids")
+  bug.Assert(value.Equal([h.Title.Text for h in all.Rows], ["Invoice 5", "Invoice 4", "Invoice 3", "Invoice 2", "Invoice 1"]), "in their order: $all")
+  other = ana.Call(Find, {Q: "invoice", After: first.After})
+  bug.Assert(status(other) == 400, "a cursor of another search: $other")
+  stolen = bo.Call(Find, {Q: "late", After: first.After})
+  bug.Assert(status(stolen) == 400, "a cursor of another tenant: $stolen")
+  forged = ana.Call(Find, {Q: "late", After: "AAAA$(text.ByteSlice(5, text.ByteLength(first.After), first.After))"})
+  bug.Assert(status(forged) == 400, "a cursor changed: $forged")
+  admin = t.Super()?.Call(api.AdminSearch, {Q: "late", After: first.After})
+  status(admin) == 400   (* nor in another endpoint *)
+end
+
+defn isLimited(s)
+  t = apptest.Start(App, settings = s)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
+  oks = [status(ana.Call(Find, {Q: "w$k"})) for k in 1..8]
+  bug.Assert(list.All([x == 200 for x in oks]), "8 calls a minute: $oks")
+  status(ana.Call(Find, {Q: "w9"})) == 429
+end
+
+defn isFoundWithinItsWallsOnBoth()
+  list.All([isFoundWithinItsWalls(s) for s in backends])
+end
+
+defn isPagedBySealedCursorOnBoth()
+  list.All([isPagedBySealedCursor(s) for s in backends])
+end
+
+defn isLimitedOnBoth()
+  list.All([isLimited(s) for s in backends])
+end
+
+defn isSearchCheckedAtTheStart()
+  (** A kind without a searchable field, or a field searched that is not searchable, stops the app at Of. *)
+  plain = app.Kind("plain", {Tenant: data.Link(), Name: data.Text()})
+  none = fiber.Wait(fiber.Spawn(() -> app.Search([plain])))
+  wrong = fiber.Wait(fiber.Spawn(() -> app.Search([app.Searchable(Salary, fields = [Salary.Amount])])))
+  result.IsErr(none) and text.Contains("no searchable field", value.Text(none.Error)) and result.IsErr(wrong) and text.Contains("Amount", value.Text(wrong.Error))
+end
