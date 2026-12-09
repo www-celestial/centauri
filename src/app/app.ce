@@ -1,8 +1,10 @@
 (** Centauri's core: an app is a list of modules, each a record of its kinds, its rules and its routes; a route is an
-    endpoint of a contract (package api) and the function that answers it. No class, no annotation, no container of
-    dependencies: what a handler uses comes in its request r, as r.User (who asks: Id, Tenant, Roles, Super), r.Db
-    (the database), r.Why (what writes, for the history), r.Params, r.Settings. Run reads the settings, connects to
-    Cepheus and serves; apptest.Start runs the same app in memory.
+    endpoint of a contract (package api) and the function that answers it. No class: what a handler uses comes in its
+    request r, as r.User (who asks: Id, Tenant, Roles, Super), r.Db (the database), r.Why (what writes, for the
+    history), r.Params, r.Settings, and in the parameters after r and its input, each the service of its name (provide,
+    std/inject), bound once at the start. A route may be a label above its handler, @Get("/hello", ...) or @Serve(e.X),
+    taken from the packages of a module's from; a command of the program, @Command. Run reads the settings, connects to
+    Cepheus and serves, or runs the command its command line names; apptest.Start runs the same app in memory.
 
       Hello = api.Get("/hello", out = check.Record({Text: check.Text()}), role = api.Public)
       hello(r) = {Text: "Hello!"}

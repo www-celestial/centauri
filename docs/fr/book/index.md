@@ -99,6 +99,10 @@ et finit sur des tests qui passent. L'app entière est dans
     JPEG, redressées, jamais agrandies, sans l'endroit où le téléphone était), servies à des adresses signées gardées en
     cache un an, un BlurHash pendant qu'elle charge, remplacée et supprimée avec ses variantes (`images.Kind`,
     `images.Store`, `images.Picture`, `APP_IMAGE_*`), avec Active Storage de Rails et Next.js à côté.
+25. [Services, routes et commandes par annotation](services.md) : les paramètres d'un handler qui reçoivent les services
+    de leurs noms, liés une fois au démarrage (`provide`, `@Service`, `@Maker`), des routes déclarées au-dessus de leurs
+    handlers (`@Get`, `@Post`, `@Serve`), les commandes du programme de l'app (`@Command`), tous les problèmes du
+    démarrage à la fois, une imitation dans un test en une ligne, avec Spring Boot à côté.
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

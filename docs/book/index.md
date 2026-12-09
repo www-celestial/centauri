@@ -69,5 +69,9 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
     enlarged, without the phone's place), served at signed addresses cached for a year, a BlurHash while it loads,
     replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`), with
     Rails' Active Storage and Next.js beside.
+25. [Services, routes and commands by annotation](services.md): a handler's parameters that get the services of their
+    names, bound once at the start (`provide`, `@Service`, `@Maker`), routes declared above their handlers (`@Get`,
+    `@Post`, `@Serve`), commands of the app's program (`@Command`), every problem of the start at once, a fake in a test
+    in one line, with Spring Boot beside.
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).
