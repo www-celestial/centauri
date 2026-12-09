@@ -85,9 +85,9 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), Modu
 
 - Five fields of cron (minute, hour, day, month, weekday; `*`, numbers, ranges, lists, steps, names), or `@daily`,
   `@hourly`... When both the day of the month and the day of the week are given, a day matches either, as Vixie cron.
-- The zone is read from the system's zones (tzdata, `/usr/share/zoneinfo`, RFC 9636), its changes as they were and as
-  its rule says they will be, up to 2100; `UTC` needs no file. An app in a container without tzdata stops at its start
-  and says so.
+- The zone is read from the system's zones (tzdata, `/usr/share/zoneinfo`, RFC 9636) by Cesia's `date.Zone`, its
+  changes as they were and as its rule says they will be, every year after; `UTC` needs no file. An app in a container
+  without tzdata stops at its start and says so.
 - **One run a slot.** Each process computes the next slot and writes its job under the key `report@2026-11-26T06:00+01:00`,
   unique: on 4 processes or 3 servers one writes it, the others are refused, with no leader to elect
   (`isOneRunASlotWhateverTheProcesses`).

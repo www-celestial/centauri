@@ -535,21 +535,12 @@ end
 
 defn Matches(header, tag)
   (** Does an If-None-Match header name this entity tag: "*", or one of its tags, weak or strong (RFC 9110 13.1.2
-      compares them weakly).
+      compares them weakly; std/http's Precondition reads the header).
 
         Matches("\"a\", W/\"b\"", "\"b\"") --> true
         Matches("*", "\"b\"") --> true
         Matches("\"a\"", "\"b\"") --> false *)
-  if not value.IsText(header)
-    return false
-  end
-  for one in text.Split(",", header)
-    t = text.Trim(one)
-    if t == "*" or t == tag or (text.StartsWith("W/", t) and text.ByteSlice(3, text.ByteLength(t), t) == tag)
-      return true
-    end
-  end
-  false
+  value.IsText(header) and http.Precondition({Method: "GET", Headers: [{Name: "if-none-match", Value: header}]}, etag = tag) == 304
 end
 
 partIds(f) = [text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", f)) if x != ""]   (* The ids of a file's parts, in order. *)

@@ -29,14 +29,15 @@ use std/value
       Reply({Id: 7}, headers = [{Name: "set-cookie", Value: "sid=; Max-Age=0"}]).Headers[1].Name --> "set-cookie" *)
 Reply(v, headers = [], status = missing) = {CentauriReply: true, Value: v, Headers: headers, Status: status}
 
-defn page(folder, rest)
+defn page(folder, rest, req = missing)
   (** A file of the pages of the app (its dist/ folder), index.html for the paths that name no file: a page of the
-      front shows each of its addresses itself. *)
+      front shows each of its addresses itself. Given the request, it has its ETag and Last-Modified, and a browser that
+      holds it already gets a 304 (std/http's FileResponse). *)
   if ".." in text.Split("/", rest)
     return http.NotFound()
   end
-  out = http.FileResponse("$folder/$(if rest == "" "index.html" else rest end)")
-  if out.Status == 404 and not text.Contains(".", rest) http.FileResponse("$folder/index.html") else out end
+  out = http.FileResponse("$folder/$(if rest == "" "index.html" else rest end)", request = req)
+  if out.Status == 404 and not text.Contains(".", rest) http.FileResponse("$folder/index.html", request = req) else out end
 end
 
 defn json200(body, status = 200)

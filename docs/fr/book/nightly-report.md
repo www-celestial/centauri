@@ -98,8 +98,9 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), Modu
 - Cinq champs de cron (minute, heure, jour, mois, jour de la semaine ; `*`, nombres, intervalles, listes, pas, noms),
   ou `@daily`, `@hourly`... Quand le jour du mois et le jour de la semaine sont donnés tous les deux, un jour convient
   s'il correspond à l'un ou à l'autre, comme dans Vixie cron.
-- Le fuseau est lu dans les fuseaux du système (tzdata, `/usr/share/zoneinfo`, RFC 9636) : ses changements tels qu'ils
-  ont été, et tels que sa règle dit qu'ils seront, jusqu'en 2100 ; `UTC` n'a besoin d'aucun fichier. Une app dans un
+- Le fuseau est lu dans les fuseaux du système (tzdata, `/usr/share/zoneinfo`, RFC 9636) par le `date.Zone` de Cesia :
+  ses changements tels qu'ils ont été, et tels que sa règle dit qu'ils seront, chaque année après ; `UTC` n'a besoin
+  d'aucun fichier. Une app dans un
   container (un environnement isolé où tourne l'app, comme avec Docker) sans tzdata s'arrête à son démarrage, et le
   dit.
 - **Une exécution par créneau.** Chaque processus calcule le prochain créneau et écrit son job sous la clé

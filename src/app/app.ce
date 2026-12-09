@@ -298,7 +298,7 @@ defn App(env)
     end
   end
   if env.Profile.OpenApi
-    routes = http.Get("/openapi.json", req -> openapi(env), routes)
+    routes = http.Get("/openapi.json", req -> openapi(env, req), routes)
   end
   if value.Len(env.App.Lives) > 0
     handle = http.Handler(routes then doorOf(env))
@@ -311,7 +311,7 @@ defn App(env)
     end
   end
   if not value.IsMissing(env.Pages)
-    routes = http.Get("/*", req -> page(env.Pages, req.Params["*"]), routes)
+    routes = http.Get("/*", req -> page(env.Pages, req.Params["*"], req = req), routes)
   end
   routes then doorOf(env)
 end
@@ -331,17 +331,19 @@ end
 (** The function of a request that the app is: what http.Serve calls, and what a test calls without the network. *)
 Handler(env) = http.Handler(App(env))
 
-defn openapi(env)
+defn openapi(env, req)
   (** /openapi.json, in the profiles dev and test: the description of every route, written at the first request for
       it and kept for the process in env.Own (app.openapi), so that a start writes none (15 million instructions for
-      the 85 routes of an app with accounts), and prod, which never serves it, never does. *)
+      the 85 routes of an app with accounts), and prod, which never serves it, never does. Its ETag is of its bytes: a
+      tool that asks again gets a 304 (std/http's Cached). *)
   body = fiber.Recall("app.openapi", 0, env.Own)
   if value.IsMissing(body)
     body = json.Text(api.OpenApi([if b.Accounts dict.Put("NoKey", true, b.Endpoint) else b.Endpoint end for b in env.Served],
       title = env.App.Name, version = env.App.Version))
     fiber.Remember("app.openapi", body, 1e300, env.Own)
   end
-  out = {Status: 200, Body: body, Headers: [{Name: "content-type", Value: "application/json"}]}
+  out = http.Cached(req, {Status: 200, Body: body, Headers: [{Name: "content-type", Value: "application/json"}, {Name: "etag", Value: http.ETag(body)},
+    {Name: "cache-control", Value: http.CacheControl(noCache = true)}]})
   out.Done = true
   out
 end

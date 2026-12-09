@@ -331,7 +331,8 @@ Dans les profils dev et test, `/openapi.json` est la description OpenAPI 3.2 de 
 contrats : les chemins, les paramètres, les corps et les réponses en JSON Schema (le format standard qui dit ce qu'un
 JSON doit être), le curseur des pages, le rôle (`x-role`) et le cookie (un petit texte que le navigateur garde et
 renvoie à chaque requête) de la session. Un programme d'un autre langage en tire son client ; nos pages n'en ont pas
-besoin, elles lisent le contrat lui-même. Elle disparaît en prod, avec les détails des erreurs.
+besoin, elles lisent le contrat lui-même. Son `ETag` est celui de ses octets : un outil qui redemande avec
+`If-None-Match` reçoit un `304`, sans la description. Elle disparaît en prod, avec les détails des erreurs.
 
 ```cesia
 use deps/www-celestial/centauri/src/api

@@ -50,23 +50,22 @@ end
 
 defn Shelved(shelf, name, req)
   (** The response of a file of a shelf to a GET: a 304 when the browser holds it already, its brotli bytes when the
-      browser takes them, a 404 for a name the shelf hasn't. *)
+      browser takes them, a 404 for a name the shelf hasn't. The brotli bytes are another representation of the file:
+      their ETag is the file's with -br, and a cache keys both on Accept-Encoding (Vary). The conditions are std/http's
+      (Cached): If-None-Match as RFC 9110 compares it, a list of tags or *. *)
   f = dict.Get(name, shelf)
   if value.IsMissing(f)
     return {Status: 404, Body: "", Headers: []}
   end
-  headers = [{Name: "content-type", Value: f.Type}, {Name: "etag", Value: f.Etag}, {Name: "cache-control", Value: "no-cache"}]
+  headers = [{Name: "content-type", Value: f.Type}, {Name: "cache-control", Value: http.CacheControl(noCache = true)}]
   if not value.IsMissing(f.Br)
     headers = list.Append({Name: "vary", Value: "accept-encoding"}, headers)
   end
-  if http.HeaderValue("if-none-match", req.Headers) == f.Etag
-    return {Status: 304, Body: "", Headers: headers}
+  if not value.IsMissing(f.Br) and http.PickEncoding(req, ["br"]) == "br"
+    tag = "$(text.ByteSlice(1, text.ByteLength(f.Etag) - 1, f.Etag))-br\""
+    return http.Cached(req, {Status: 200, Body: f.Br, Headers: list.Append({Name: "content-encoding", Value: "br"}, list.Append({Name: "etag", Value: tag}, headers))})
   end
-  accepts = http.HeaderValue("accept-encoding", req.Headers)
-  if not value.IsMissing(f.Br) and value.IsText(accepts) and text.Contains("br", accepts)
-    return {Status: 200, Body: f.Br, Headers: list.Append({Name: "content-encoding", Value: "br"}, headers)}
-  end
-  {Status: 200, Body: f.Body, Headers: headers}
+  http.Cached(req, {Status: 200, Body: f.Body, Headers: list.Append({Name: "etag", Value: f.Etag}, headers)})
 end
 
 defn Mount(path, shelf, routes)

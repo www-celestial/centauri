@@ -299,7 +299,8 @@ $ curl -s localhost:8080/clients
 In the profiles dev and test, `/openapi.json` is the OpenAPI 3.2 description of every endpoint, made from the
 contracts: paths, parameters, bodies and answers as JSON Schema, the cursor of the pages, the role (`x-role`) and the
 cookie of the session. A program of another language gets its client from it; our pages need none, they read the
-contract itself. It is gone in prod, with the details of errors.
+contract itself. Its `ETag` is that of its bytes: a tool that asks again with `If-None-Match` gets a `304`, without the
+description. It is gone in prod, with the details of errors.
 
 ```cesia
 use deps/www-celestial/centauri/src/api
