@@ -74,6 +74,18 @@ so the `take` of an app's `cesia.toml` needs no change. The book's chapter Datab
 - Tests: `apptest.Start(a, settings = {DatabaseUrl: "sqlite"})` (or a `postgres://`, `mysql://` URL) runs on a database
   of the test's own; `tools/suite-on.sh` runs the whole suite on one.
 
+Time zones and HTTP caching from Cesia's std (`std/date` and `std/http` of Cesia 1.3). Nothing breaks: `jobs.Zone`,
+`jobs.Offset`, `jobs.Instant` and `jobs.Posix` keep their names and results.
+
+- The zone of a schedule is read by `date.Zone` of `std/date`, which took Centauri's reader of TZif files: `jobs.Zone`
+  and the others are now a few lines over it, and a zone's rule holds for every year after its last change, where it
+  stopped at 2100. A slot the clock skips still runs at the first minute after it.
+- `/openapi.json` has the `ETag` of its bytes and `Cache-Control: no-cache`, and answers a tool that holds it with a
+  `304`. The shelved files (the admin's) take their conditions from `http.Cached`, `If-None-Match` as RFC 9110 reads
+  it, a list of tags or `*`, and their brotli bytes have an `ETag` of their own (`"...-br"`), so that a cache never
+  gives the brotli bytes for the plain ones. The pages of the app (its `dist/`) have `ETag` and `Last-Modified`, and a
+  `304` for a browser that holds them, by `http.FileResponse`.
+
 ## 0.5.0 (2026-12-03)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
