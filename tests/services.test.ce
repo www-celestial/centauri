@@ -1,0 +1,98 @@
+(** Services by name: what a module, the app or a test provides, and the @Service and @Maker of std/inject, given to
+    the routes, live screens, jobs and commands that name them as parameters, bound once at the start; routes and
+    commands declared by labels (@Get, @Post, @Serve, @Command), read from the packages of a module's from. *)
+use src/api
+use src/app {Command, Get, Post, Serve}
+use src/apptest
+use src/jobs
+use std/check
+use std/fiber
+use std/inject {Maker}
+use std/list
+use std/result
+use std/text
+use std/value
+
+(* The package of this file, as program.Packages names it, for from. *)
+here = "tests/services.test"
+
+Ping = api.Get("/ping", out = check.Record({Text: check.Text()}), role = api.Public)
+Echo = api.Post("/echo", body = check.Record({Text: check.Text()}), out = check.Record({Text: check.Text()}), role = api.Public)
+
+(** GET /stamp: the stamp the maker below made, from the settings Centauri gives. *)
+@Get("/stamp", Out = check.Record({Text: check.Text()}), Role = api.Public)
+stamp(r, stamper) = {Text: stamper()}
+
+(** POST /shout: its input, then a service. *)
+@Post("/shout", Body = check.Record({Text: check.Text()}), Out = check.Record({Text: check.Text()}), Role = api.Public)
+shout(r, x, loud) = {Text: loud(x.Text)}
+
+(** GET /ping, through a contract of its own package. *)
+@Serve(Ping)
+ping(r, tell) = {Text: tell("pong")}
+
+(** The stamper: made once, from the settings. *)
+@Maker
+NewStamper(settings) = () -> "made for $(settings.Origin)"
+
+(** say WORD: a command of the program, with a service. *)
+@Command("say", Help = "Says a word, loud.")
+say(args, env, loud) = loud(args[1])
+
+module(provide = {}) = app.Module("labelled", provide = provide, from = [here])
+loud = {loud: t -> text.Upper(t)}
+
+defn isAModuleProvides()
+  t = apptest.Start(app.Of([module(provide = {tell: w -> "told $(w)", loud: loud.loud})]))?
+  t.Anyone().Call(Ping)?.Text == "told pong" and t.Anyone().Call(list.FindFirst(e -> e.Name == "POST /shout", t.App.Endpoints), {Text: "hi"})?.Text == "HI"
+end
+
+isAMakerMadeFromSettings() = apptest.Start(app.Of([module(provide = {tell: w -> w, loud: loud.loud})]))?.Raw("GET", "/stamp").Body == "{\"Text\":\"made for http://app.test\"}"
+
+defn isTheAppOverItsModulesAndTheTestOverAll()
+  a = app.Of([module(provide = {tell: w -> "module", loud: loud.loud})], provide = {tell: w -> "app"})
+  byApp = apptest.Start(a)?.Anyone().Call(Ping)?.Text
+  byTest = apptest.Start(a, provide = {tell: w -> "test"})?.Anyone().Call(Ping)?.Text
+  byApp == "app" and byTest == "test"
+end
+
+defn isTwoModulesOfOneNameStopped()
+  a = app.Of([module(provide = {tell: w -> w, loud: loud.loud}), app.Module("other", provide = {tell: w -> w})])
+  value.Equal(apptest.Start(a).Error.Lines, ["tell is provided by the module labelled and by the module other: choose one with provide = {tell: ...}."])
+end
+
+defn isEveryMissingNameSaidAtOnce()
+  a = app.Of([module(provide = {tel: w -> w})])
+  (* stamper is there: the @Maker NewStamper of this file makes it *)
+  value.Equal(apptest.Start(a).Error.Lines, ["POST /shout (shout) asks for loud, and nothing gives it.",
+    "GET /ping (ping) asks for tell, and nothing gives it (did you mean tel?).", "the command say asks for loud, and nothing gives it."])
+end
+
+defn isAMakerWithoutTheDatabase()
+  a = app.Of([module(provide = {loud: loud.loud, NewTell: env -> (w -> if value.IsMissing(env.Db) and value.IsMissing(env.ReadDb) "no db" else "db" end)})])
+  apptest.Start(a)?.Anyone().Call(Ping)?.Text == "no db"
+end
+
+defn isAHandlerThatAsksNothingKept()
+  echo = (r, x) -> {Text: x.Text}
+  t = apptest.Start(app.Of([app.Module("plain", serve = [Serve(Echo, echo)])]))?
+  list.FindFirst(b -> b.Endpoint.Name == "POST /echo", t.Env.Served).Handler == echo and t.Anyone().Call(Echo, {Text: "a"})?.Text == "a"
+end
+
+defn isACommandByItsLabelAndPlain()
+  plain = Command("twice", Help = "Says a word twice.", Run = (args, env, loud) -> "$(loud(args[1])) $(loud(args[1]))")
+  t = apptest.Start(app.Of([module(provide = {tell: w -> w, loud: loud.loud})], commands = [plain]))?
+  t.Command("say", ["hey"]) == "HEY" and t.Command("twice", ["ho"]) == "HO HO" and t.Command("none").Error.Message == "There is no command none." and
+    text.Contains("say    Says a word, loud.", app.Help(t.App))
+end
+
+defn isAJobAsksAService()
+  kind = jobs.Kind("note", check.Record({}), (job, env, tell) -> tell("job"))
+  t = apptest.Start(app.Of([module(provide = {tell: w -> "told $(w)", loud: loud.loud}), jobs.Module(jobs = [kind])]))?
+  list.FindFirst(k -> k.Name == "note", t.Env.App.Jobs).Run({}, t.Env) == "told job"
+end
+
+defn isTwoCommandsOfOneNameRefused()
+  one = Command("x", Run = (args, env) -> 1)
+  result.IsErr(fiber.Wait(fiber.Spawn(() -> app.Of([app.Module("a", commands = [one]), app.Module("b", commands = [one])]))))
+end

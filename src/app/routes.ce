@@ -1,0 +1,286 @@
+(* Routes, commands and services declared where they are written: the labels @Get, @Post, @Put, @Patch, @Delete (and
+   @Serve, in app.ce), @Command, and the services by name of std/inject, bound once at the start. Spring's
+   @GetMapping and component scanning, FastAPI's route decorators and Depends (MIT), Go's uber-go/fx and google/wire
+   (MIT, Apache-2.0): here the labels are read by program.Collected when a module asks, the packages being the
+   program's own uses, so nothing is scanned, and a request calls a handler that already holds its services. *)
+use src/api
+use std/dict
+use std/inject
+use std/io
+use std/list
+use std/program
+use std/result
+use std/sys
+use std/text
+use std/value
+
+annotation Get on [defn] many
+  (** GET path, answered by the function under it: api.Get and Serve in one label, for an app whose pages don't read
+      its contracts (those keep them in their own package, and label @Serve(e.Notes)). The options are those of
+      api.Get, with a capital: @Get("/notes/:id", Out = Note, Role = "member"). The module whose from names the
+      package serves it.
+
+        @Get("/hello", Role = api.Public)
+        hello(r) = {Text: "Hello!"}
+
+        Get("/hello").Role --> api.Signed *)
+  Path Text
+  Query = missing
+  Out = missing
+  Role = api.Signed
+  Name = missing
+  Limit = missing
+  About = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: api.Get(label.Path, query = label.Query, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+annotation Post on [defn] many
+  (** POST path, answered by the function under it, handler(r, x) when it has a Body: api.Post and Serve in one label,
+      as Get. *)
+  Path Text
+  Body = missing
+  Out = missing
+  Role = api.Signed
+  Name = missing
+  Limit = missing
+  About = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: api.Post(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+annotation Put on [defn] many
+  (** PUT path, answered by the function under it: api.Put and Serve in one label, as Post. *)
+  Path Text
+  Body = missing
+  Out = missing
+  Role = api.Signed
+  Name = missing
+  Limit = missing
+  About = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: api.Put(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+annotation Patch on [defn] many
+  (** PATCH path, answered by the function under it: api.Patch and Serve in one label, as Post. *)
+  Path Text
+  Body = missing
+  Out = missing
+  Role = api.Signed
+  Name = missing
+  Limit = missing
+  About = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: api.Patch(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+annotation Delete on [defn] many
+  (** DELETE path, answered by the function under it: api.Delete and Serve in one label, as Get. *)
+  Path Text
+  Out = missing
+  Role = api.Signed
+  Name = missing
+  Limit = missing
+  About = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: api.Delete(label.Path, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+annotation Command on [defn] many
+  (** A command of the app's program, run instead of serving when the command line names it: cesia run src/main.ce seed
+      3 runs seed(["3"], env) after the same start as a serve (settings, database, migrations), then ends. Its function
+      is run(args, env), args the words after its name and env what the requests share; each parameter after those,
+      without a default, gets the service of its name. It gives a value, printed unless missing, or an Err, which ends
+      the program with 1; help lists the commands. Written in a module's or the app's commands, Command("seed", Help =
+      "...", Run = seed), or as a label above the function, @Command("seed", Help = "..."), which the module whose from
+      names the package takes. Rails' tasks, Django's manage.py commands and Spring Boot's CommandLineRunner, by name.
+
+        Command("seed", Help = "Fills the database.", Run = (args, env) -> missing).Help --> "Fills the database." *)
+  Name Text
+  Help Text = ""
+  Run = missing
+
+  defn Collect(label, f, at)
+    {Name: label.Name, Help: label.Help, Run: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
+
+defn labelled(lists, from)
+  (** The entries of these lists whose package is in from, in the order of from, then of their files and lines: the
+      order they are written in. *)
+  if value.Len(from) == 0
+    return []
+  end
+  found = [x for x in list.Flatten(lists) if x.Package in from]
+  list.SortBy(x -> "$(text.PadLeft(6, "0", value.Text(list.IndexOf(x.Package, from)))) $(x.File) $(text.PadLeft(9, "0", value.Text(x.Line)))", found)
+end
+
+(** The routes labelled in these packages: @Serve and each verb's. *)
+routesOf(from) = labelled(if value.Len(from) == 0 [] else [program.Collected(Serve), program.Collected(Get), program.Collected(Post),
+  program.Collected(Put), program.Collected(Patch), program.Collected(Delete)] end, from)
+
+(** The commands labelled in these packages. *)
+commandsOf(from) = labelled(if value.Len(from) == 0 [] else [program.Collected(Command)] end, from)
+
+defn Help(a)
+  (** The help of an app's commands: one a line, its name, then its Help. *)
+  width = list.Max(list.Append(0, [value.Len(c.Name) for c in a.Commands]))
+  text.Join("\n", ["  $(text.PadRight(width + 2, " ", c.Name))$(c.Help)" for c in a.Commands])
+end
+
+defn chosen(a, args)
+  (** Whether the command line names a command of the app: never for an app without commands, nor without a command
+      line, which serves as before. help prints the commands and ends; a word that is no command stops the start. *)
+  if value.Len(a.Commands) == 0 or value.Len(args) == 0
+    return false
+  end
+  if args[1] in ["help", "--help", "-h"]
+    io.Print("The commands of $(a.Name):\n$(Help(a))")
+    sys.Exit(0)
+  end
+  if not (args[1] in [c.Name for c in a.Commands])
+    io.PrintError("centauri: $(args[1]) is no command of $(a.Name). The commands:\n$(Help(a))")
+    sys.Exit(2)
+  end
+  true
+end
+
+defn RunCommand(env, args)
+  (** Runs the command of the app that args[1] names, with the rest of args, as Run does from the command line: what
+      it gives, or an Err when there is no such command. A test runs one with t.Command("seed", ["3"]). *)
+  c = list.FindFirst(c -> c.Name == args[1], env.App.Commands)
+  if value.IsMissing(c)
+    return result.Err({Kind: "api", Message: "There is no command $(args[1])."})
+  end
+  c.Run(list.Skip(1, args), env)
+end
+
+defn commanded(env, args)
+  (** Runs the command of the command line, prints what it gives, and ends the program: 0, or 1 for an Err. *)
+  got = RunCommand(env, args)
+  if result.IsErr(got)
+    io.PrintError("centauri: $(args[1]): $(if value.IsDict(got.Error) dict.GetOr("Message", value.Text(got.Error), got.Error) else value.Text(got.Error) end)")
+    sys.Exit(1)
+  end
+  v = if result.IsOk(got) got.Value else got end
+  if not value.IsMissing(v)
+    io.Print(v)
+  end
+  sys.Exit(0)
+end
+
+defn who(name, f)
+  (** Who asks, for a message of the start: the route and its handler's name, GET /notes (list). *)
+  shown = value.Text(f)
+  n = if text.StartsWith("function ", shown) text.Slice(10, value.Len(shown), shown) else "<anonymous>" end
+  if n == "<anonymous>" name else "$(name) ($(n))" end
+end
+
+defn bound(b)
+  (** A function with its services, as inject.Bind gives it: a function of its fixed arguments that passes them after
+      those, read once; the function itself when it asks none, so that a route of today keeps its handler as it is. *)
+  f = b.Of
+  a = b.Args
+  n = value.Len(a)
+  if n == 0
+    return f
+  end
+  if b.Fixed == 1 and n <= 3
+    s1 = a[1]
+    s2 = if n > 1 a[2] else missing end
+    s3 = if n > 2 a[3] else missing end
+    if n == 1
+      return r -> f(r, s1)
+    end
+    if n == 2
+      return r -> f(r, s1, s2)
+    end
+    return r -> f(r, s1, s2, s3)
+  end
+  if b.Fixed == 2 and n <= 3
+    s1 = a[1]
+    s2 = if n > 1 a[2] else missing end
+    s3 = if n > 2 a[3] else missing end
+    if n == 1
+      return (x, y) -> f(x, y, s1)
+    end
+    if n == 2
+      return (x, y) -> f(x, y, s1, s2)
+    end
+    return (x, y) -> f(x, y, s1, s2, s3)
+  end
+  if b.Fixed == 1 (r -> inject.Call(b, r)) else ((x, y) -> inject.Call(b, x, y)) end
+end
+
+defn wire(env, provide)
+  (** The services of an app, made once at its start, and each route, live screen, job and command with those it asks
+      bound beside it: an Ok of env with them, or an Err whose Lines say every problem, one each. The services: the
+      @Service and @Maker of the packages of the app's from (std/inject), each module's provide, the app's provide over
+      those, and provide, a test's, over all; Centauri gives env and settings. A maker gets env without Db and ReadDb:
+      a service reaches the database through the request it is given, per call, so that a GET keeps its read-only
+      token. An app none of whose functions asks a service makes no container, and keeps its functions as they are. *)
+  a = env.App
+  fixed = b -> if b.Takes or b.Upload 2 else 1 end
+  asking = list.Concat(list.Concat(list.Concat(
+    [{By: who(b.Endpoint.Name, b.Handler), Asks: inject.Asks(b.Handler, fixed = fixed(b))} for b in env.Served],
+    [{By: who(b.Endpoint.Name, b.Handler), Asks: inject.Asks(b.Handler, fixed = 2)} for b in a.Lives]),
+    [{By: "the job $(k.Name)", Asks: inject.Asks(k.Run, fixed = 2)} for k in a.Jobs]),
+    [{By: "the command $(c.Name)", Asks: inject.Asks(c.Run, fixed = 2)} for c in a.Commands])
+  asking = [x for x in asking if value.Len(x.Asks) > 0]
+  if value.Len(asking) == 0
+    return result.Ok(env)
+  end
+  safe = env
+  safe.Db = missing
+  safe.ReadDb = missing
+  given = list.Append({At: "Centauri", Services: {env: safe, settings: env.Settings}},
+    [{At: "the module $(m.Name)", Services: dict.GetOr("Provide", {}, m)} for m in a.Modules])
+  c = inject.Of(from = dict.Get("From", a), given = given, replace = [{At: "app.Of", Services: dict.GetOr("Provide", {}, a)}, {At: "apptest.Start", Services: provide}],
+    asked = asking, choose = "provide")
+  if result.IsErr(c)
+    return result.Err({Kind: "start", Message: c.Error, Lines: text.Split("\n", c.Error)})
+  end
+  tie = (f, n) -> bound(inject.Bind(c.Value, f, fixed = n)!)
+  served = []
+  for b in env.Served
+    b.Handler = tie(b.Handler, fixed(b))
+    served = list.Append(b, served)
+  end
+  lives = []
+  for b in a.Lives
+    b.Handler = tie(b.Handler, 2)
+    lives = list.Append(b, lives)
+  end
+  kinds = []
+  for k in a.Jobs
+    k.Run = tie(k.Run, 2)
+    kinds = list.Append(k, kinds)
+  end
+  commands = []
+  for d in a.Commands
+    d.Run = tie(d.Run, 2)
+    commands = list.Append(d, commands)
+  end
+  a.Lives = lives
+  a.Jobs = kinds
+  a.Commands = commands
+  env.App = a
+  env.Served = served
+  result.Ok(env)
+end

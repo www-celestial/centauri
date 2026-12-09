@@ -31,14 +31,24 @@ use std/text
 use std/tls
 use std/value
 
-(** A route: an endpoint of a contract and its handler. The handler is handler(r) for an endpoint that takes nothing,
-    handler(r, x) for one with a body or a query, x read through its shape. It gives a value, which leaves through the
-    endpoint's out (only the fields it declares), or an Err (Fail, or one of Cepheus, passed on by ?). A page endpoint
-    (out = api.Page) gives its rows, at most r.Limit of them after r.After, as cepheus.Find gives them with Limit:
-    r.Limit, After: r.After; Centauri makes the page and its cursor.
+annotation Serve on [defn] many
+  (** A route: an endpoint of a contract and its handler. The handler is handler(r) for an endpoint that takes nothing,
+      handler(r, x) for one with a body or a query, x read through its shape; each parameter after those, without a
+      default, gets the service of its name (std/inject), bound once at the start. It gives a value, which leaves
+      through the endpoint's out (only the fields it declares), or an Err (Fail, or one of Cepheus, passed on by ?). A
+      page endpoint (out = api.Page) gives its rows, at most r.Limit of them after r.After, as cepheus.Find gives them
+      with Limit: r.Limit, After: r.After; Centauri makes the page and its cursor. Written in a module's serve, or as a
+      label above the handler, @Serve(e.Pay), which the module whose from names the package serves: Spring's
+      @RequestMapping, with the contract kept in its own package.
 
-      Serve(api.Get("/ping", role = api.Public), r -> missing).Endpoint.Path --> "/ping" *)
-Serve(endpoint, handler) = {Endpoint: endpoint, Handler: handler}
+        Serve(api.Get("/ping", role = api.Public), r -> missing).Endpoint.Path --> "/ping" *)
+  Endpoint
+  Handler = missing
+
+  defn Collect(label, f, at)
+    {Endpoint: label.Endpoint, Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+  end
+end
 
 (** A kind of Cepheus that keeps its name and fields for the administration, which lists the kinds and their things:
     cepheus.Kind, and keys more, in small letters so that they meet no field. secret names the fields that hold a
@@ -63,12 +73,16 @@ Kind(name, fields, secret = [], title = missing) = cepheus.Kind(name, fields) th
     as a time zone that can't be read), migrations (app.Migration, run once each, in order, before the app
     serves), pages, a function of env that gives the pages the module serves, {Path, Folder}, a folder of files
     built beforehand served at a path a setting chooses (Pages), or missing for none, and messages, the catalogue of
-    its words in other languages (i18n.Catalog).
+    its words in other languages (i18n.Catalog); commands, the commands of its program (Command); provide, its
+    services by name, as {tell: Later}, a function under New and a capital making one, NewMailer makes mailer
+    (std/inject); and from, the packages whose labels it takes, as program.Packages names them ("src/notes"): their
+    routes (@Serve, @Get, @Post, @Put, @Patch, @Delete) after serve, and their commands (@Command) after commands.
 
       Module("notes", serve = []).Name --> "notes" *)
 Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
-  migrations = [], ends = missing, pages = missing, messages = missing) = {Name: name, Kinds: kinds, Rules: rules, Serve: serve, Who: who, Settings: settings, Start: start, Key: key,
-  Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends, Pages: pages, Messages: messages}
+  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = []) = {Name: name, Kinds: kinds, Rules: rules,
+  Serve: list.Concat(serve, routesOf(from)), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends,
+  Pages: pages, Messages: messages, Commands: list.Concat(commands, commandsOf(from)), Provide: provide}
 
 (** The roles of an app unless it names its own: each role with the roles it includes. owner and admin manage the
     members of their tenant (the endpoints of auth need admin); member is the role of every user who signs up. *)
@@ -100,13 +114,18 @@ defn RolesOf(roles, env)
   list.Unique(list.Flatten([dict.GetOr(r, [r], env.Expanded) for r in roles]))
 end
 
-defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name = "app", version = "0.1.0", pages = missing, messages = missing)
+defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name = "app", version = "0.1.0", pages = missing, messages = missing,
+  commands = [], provide = {}, from = missing)
   (** An app: its modules, in order, then its own settings (a check.Record, or a map of names to shapes), its roles,
       the defaults of its settings (values of their types, which the environment overrides: an app that is single-
       tenant says defaults = {Tenancy: "single"}), its name and version (for OpenAPI and the admin), and pages, the
       folder of its front (dist/), served for the paths that no route takes, and messages, the catalogue of its words
-      in other languages (i18n.Catalog, or several joined by i18n.Of), which the setting Langs turns on. An endpoint whose role is no role of the
-      table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route. *)
+      in other languages (i18n.Catalog, or several joined by i18n.Of), which the setting Langs turns on; commands, the
+      commands of its program beside its modules' (Command); provide, services by name that win over its modules' and
+      its packages' (@Service, @Maker of std/inject); from, the packages whose @Service and @Maker it takes, as
+      program.Packages names them, or missing for every package loaded. An endpoint whose role is no role of the
+      table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route; so do two
+      commands of one name. *)
   modules = withRunner(modules)
   fields = Core
   kinds = Kinds
@@ -141,8 +160,13 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
     bug.Assert(b.Endpoint.Role in known, "$(b.Endpoint.Name): the role $(b.Endpoint.Role) is no role of the app ($(text.Join(", ", dict.Keys(roles)))).")
   end
   bug.Assert(value.Len(jobs) == 0 or "jobs" in [m.Name for m in modules], "The modules of this app have jobs ($(text.Join(", ", [j.Name for j in jobs]))), and no module runs them: add jobs.Module() to app.Of.")
+  commands = list.Concat(commands, list.Flatten([dict.GetOr("Commands", [], m) for m in modules]))
+  for c in commands
+    bug.Assert(value.Len([d for d in commands if d.Name == c.Name]) == 1, "Two commands are named $(c.Name): each command has a name of its own.")
+  end
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
-    Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages}
+    Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
+    Commands: commands, Provide: provide, From: from}
 end
 
 defn withRunner(modules)
@@ -161,13 +185,16 @@ defn withRunner(modules)
   modules
 end
 
-defn Start(a, s, db, readDb = missing, clock = missing)
+defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   (** What every request of an app shares, env: its settings s (as Read gives them), its database, the database of a
       token that reads only (for GetDb = "read"), the state of the process (with its telemetry: Otel, the tracer of
       std/otel or missing, Browser, the tracer of the pages' telemetry, Geo, the database of addresses, SpanBase, the
       attributes of every request's span), the keys of libsodium, the time (the clock
       of a test, when given), and Own, a fiber.Table of what a module keeps for as long as the process runs, one key of
-      its name each (the admin's sampler of the dashboard: "admin.series"). An Ok of env; Handler(env) serves it. *)
+      its name each (the admin's sampler of the dashboard: "admin.series"). The services are made here, once, and
+      each route, live screen, job and command gets those it asks bound beside it (wire); provide wins over the app's
+      and the modules' (a test's fakes, as apptest.Start gives them). An Ok of env, which Handler(env) serves, or an
+      Err whose Lines say every problem of the services, one each. *)
   keys = crypto.Open()?
   hashSlots = dict.GetOr("HashSlots", 2, s)
   rates = {Ip: ipRate(s.LimitIp), User: ipRate(s.LimitUser), Tenant: ipRate(s.LimitTenant)}
@@ -216,7 +243,7 @@ defn Start(a, s, db, readDb = missing, clock = missing)
     JsonHeaders: list.Concat([{Name: "content-type", Value: "application/json"}], guards),
     KeyRate: keyRate, Cross: dict.Dict([{Key: b.Endpoint.Path, Value: true} for b in served if dict.Get("Cross", b.Endpoint) == true]), Words: words,
     Own: fiber.Table(64)}
-  result.Ok(env)
+  wire(env, provide)
 end
 
 defn tracerOf(a, s, browser = false)
@@ -363,10 +390,13 @@ end
 defn Run(a)
   (** Serves an app until a stop signal: reads its settings from the environment (each from APP_ and its name; a
       wrong or missing one stops the start, with all of them named), connects to Cepheus with the kinds of every
-      module (Cepheus declares those it lacks: adding a field needs no migration), defines the rules, starts the
-      modules' keepers, and serves, with TLS when Cert and Key are given, and /metrics on 127.0.0.1:AdminPort when it
-      is given. Without APP_CEPHEUS_URL in dev, the database is a fork in memory, which keeps nothing. *)
+      module (Cepheus declares those it lacks: adding a field needs no migration), defines the rules, makes its
+      services, starts the modules' keepers, and serves, with TLS when Cert and Key are given, and /metrics on
+      127.0.0.1:AdminPort when it is given. Without APP_CEPHEUS_URL in dev, the database is a fork in memory, which
+      keeps nothing. An app with commands (Command) and a command line runs the command it names instead, after the
+      same start, and ends: cesia run src/main.ce seed 3; help lists them. *)
   started = sys.Now()
+  command = chosen(a, sys.Args)
   got = Load(a.Fields, defaults = a.Defaults)
   if result.IsErr(got)
     stop(got.Error)
@@ -390,7 +420,11 @@ defn Run(a)
   if value.Len(a.Rules) > 0
     ready("rules", cepheus.Define(a.Rules, db))
   end
-  env = ready("start", Start(a, s, db, readDb = readDb))
+  begun = Start(a, s, db, readDb = readDb)
+  if result.IsErr(begun) and value.IsDict(begun.Error) and dict.Has("Lines", begun.Error)
+    stop(begun.Error.Lines)
+  end
+  env = ready("start", begun)
   wrong = []
   for m in a.Modules
     if not value.IsMissing(dict.Get("Verify", m))
@@ -410,6 +444,9 @@ defn Run(a)
   ran = ready("migrations", Migrate(a, env))
   if value.Len(ran) > 0
     log.Info("migrations", {Ran: ran})
+  end
+  if command
+    commanded(env, sys.Args)
   end
   for m in a.Modules
     if not value.IsMissing(m.Start)

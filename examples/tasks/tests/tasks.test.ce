@@ -1,0 +1,30 @@
+(** The tasks, through the routes, services and commands their labels declare, and the three tests Centauri makes of
+    any app. *)
+use deps/www-celestial/centauri/src/apptest
+use src/tasks
+use std/list
+use std/result
+use std/value
+
+(* The contract of a route the labels declared, by its name. *)
+route(name) = list.FindFirst(e -> e.Name == name, tasks.App.Endpoints)
+
+defn isServedByItsLabels()
+  t = apptest.Start(tasks.App)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  made = ana.Call(route("POST /tasks"), {Title: "  buy milk"})?
+  made.Title == "Buy milk" and value.Len(ana.Call(route("GET /tasks"))?.Rows) == 1 and t.Anyone().Call(route("GET /tasks")).Error.Status == 401
+end
+
+isAServiceMadeOnce() = apptest.Start(tasks.App)?.Anyone().Call(route("GET /hello"))?.Text == "Hello, world, from http://app.test!"
+isAServiceSwapped() = apptest.Start(tasks.App, provide = {greeting: name -> "hi $(name)"})?.Anyone().Call(route("GET /hello"))?.Text == "hi world"
+
+defn isACommandRun()
+  t = apptest.Start(tasks.App)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  ana.Call(route("POST /tasks"), {Title: "a"})?
+  t.Command("greet", ["Ada"]) == "Hello, Ada, from http://app.test!" and t.Command("count") == "1 tasks" and result.IsErr(t.Command("nope"))
+end
+
+isIsolated() = apptest.Isolated(tasks.App)?
+isFuzzed() = apptest.Fuzz(tasks.App, cases = 2)?
