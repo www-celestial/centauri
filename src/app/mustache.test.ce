@@ -1,0 +1,88 @@
+(* Mustache (mustache.ce) against cases of the spec (github.com/mustache/spec, MIT): interpolation, sections, inverted sections,
+   comments, partials and delimiters, with their lines that stand alone; then the escaping of std/http's Template by the
+   place where a value lands, and the parts of a page by id. *)
+use std/bug
+use std/result
+use std/text
+use std/value
+
+filledOf(source, data, partials = {}) = Render(Mustache(source, partials = partials)?, data)
+
+defn sameAs(got, want, what)
+  bug.Assert(value.Equal(got, want), "$what: got $(value.Text(got)) instead of $(value.Text(want))")
+  true
+end
+
+defn isInterpolated()
+  sameAs(filledOf("Hello, {{subject}}!", {subject: "world"}), "Hello, world!", "basic")
+  sameAs(filledOf("{{a.b.c}} {{a.x}} {{none}}|", {a: {b: {c: 7}}}), "7  |", "dotted, missing")
+  sameAs(filledOf("{{&html}} {{{html}}} {{html}}", {html: "<b>&</b>"}), "<b>&</b> <b>&</b> &lt;b&gt;&amp;&lt;/b&gt;", "raw and escaped")
+  sameAs(filledOf("| {{ string }} |", {string: "---"}), "| --- |", "spaces in the tag")
+  sameAs(filledOf("{{#a}}{{b.c}}{{/a}}", {a: {b: {}}, b: {c: "ERROR"}}), "", "a dotted name is resolved in its first part's value only")
+  true
+end
+
+defn isSectioned()
+  sameAs(filledOf("{{#list}}{{n}},{{/list}}", {list: [{n: 1}, {n: 2}, {n: 3}]}), "1,2,3,", "a list")
+  sameAs(filledOf("{{#list}}({{.}}){{/list}}", {list: ["a", "b"]}), "(a)(b)", "the implicit iterator")
+  sameAs(filledOf("{{#t}}yes{{/t}}{{#f}}no{{/f}}{{#e}}empty{{/e}}{{#s}}blank{{/s}}", {t: true, f: false, e: [], s: ""}), "yes", "truthiness")
+  sameAs(filledOf("{{#a}}{{one}}{{#b}}{{one}}{{two}}{{/b}}{{/a}}", {a: {one: 1}, b: {two: 2}}), "112", "the stack")
+  sameAs(filledOf("{{^f}}none{{/f}}{{^t}}x{{/t}}", {f: [], t: 1}), "none", "inverted")
+  sameAs(filledOf("| A {{#bool}}B {{#bool}}C{{/bool}} D{{/bool}} E |", {bool: true}), "| A B C D E |", "nested")
+  bad = Mustache("{{#a}}{{/b}}")
+  sameAs(if result.IsErr(bad) bad.Error.Message else "cut" end, "line 1: {{/b}} closes the section a, opened on line 1.", "closed by another")
+  true
+end
+
+defn isStandalone()
+  sameAs(filledOf("| This Is\n{{#boolean}}\n|\n{{/boolean}}\n| A Line\n", {boolean: true}), "| This Is\n|\n| A Line\n", "standalone lines")
+  sameAs(filledOf("| This Is\n  {{#boolean}}\n|\n  {{/boolean}}\n| A Line\n", {boolean: true}), "| This Is\n|\n| A Line\n", "indented standalone lines")
+  sameAs(filledOf("|\r\n{{#boolean}}\r\n{{/boolean}}\r\n|", {boolean: true}), "|\r\n|", "standalone line endings")
+  sameAs(filledOf("  {{#boolean}}\n#{{/boolean}}\n/", {boolean: true}), "#\n/", "standalone without a previous line")
+  sameAs(filledOf(" | {{#boolean}} {{! Important Whitespace }}\n {{/boolean}} | \n", {boolean: true}), " |  \n  | \n", "not standalone")
+  sameAs(filledOf("Begin.\n{{! Comment Block! }}\nEnd.\n", {}), "Begin.\nEnd.\n", "a standalone comment")
+  sameAs(filledOf("12345{{! Comment\n  Block! }}67890", {}), "1234567890", "a multiline comment")
+  true
+end
+
+defn isPartial()
+  sameAs(filledOf("\"{{>text}}\"", {}, partials = {text: "from partial"}), "\"from partial\"", "a partial")
+  sameAs(filledOf("\\\n {{>partial}}\n/\n", {content: "<\n->"}, partials = {partial: "|\n{{{content}}}\n|\n"}), "\\\n |\n <\n->\n |\n/\n", "a standalone partial is indented")
+  sameAs(filledOf("{{>node}}", {content: "X", nodes: [{content: "Y", nodes: []}]}, partials = {node: "{{content}}[{{#nodes}}{{>node}}{{/nodes}}]"}), "X[Y[]]", "recursion")
+  none = Mustache("{{>nowhere}}")
+  sameAs(if result.IsErr(none) none.Error.Message else "cut" end, "the partial nowhere is no template here.", "a partial missing stops the cut")
+  true
+end
+
+defn isDelimited()
+  sameAs(filledOf("{{=<% %>=}}(<%text%>)", {text: "Hey!"}), "(Hey!)", "new delimiters")
+  sameAs(filledOf("[\n{{#section}}\n  {{data}}\n  |data|\n{{/section}}\n{{= | | =}}\n|#section|\n  {{data}}\n  |data|\n|/section|\n]\n", {section: true, data: "I got interpolated."}),
+    "[\n  I got interpolated.\n  |data|\n  {{data}}\n  I got interpolated.\n]\n", "sections with new delimiters")
+  sameAs(filledOf("{{=<% %>=}}{{x}} <%y%>", {y: "<"}), "{{x}} &lt;", "a text of {{ left as it is")
+  braced = Mustache("{{=<% %>=}}a{<%y%>}")
+  sameAs(if result.IsErr(braced) braced.Error.Message else "cut" end, "line 1: a value right after a {: write a space between them.", "a value right after a {")
+  sameAs(filledOf("{{>open}}{{y}}}", {y: "<"}, partials = {open: "a{"}), "a{}", "a value after a { of a partial is written as nothing")
+  true
+end
+
+defn isEscapedByPlace()
+  sameAs(filledOf("<a href=\"{{u}}\" title='{{t}}'>{{t}}</a>", {u: "javascript:alert(1)", t: "it's <b>"}),
+    "<a href=\"about:invalid#zCesiaz\" title='it&#39;s &lt;b&gt;'>it&#39;s &lt;b&gt;</a>", "a URL, an attribute, a text")
+  sameAs(filledOf("<a href=\"/invoices/{{Id}}?q={{Q}}\">x</a>", {Id: "7/../8", Q: "a b&c"}), "<a href=\"/invoices/7/../8?q=a%20b%26c\">x</a>", "the parts of a URL")
+  js = filledOf("<script>var who = {{Who}};</script>", {Who: "</script><script>alert(1)"})
+  sameAs(text.Contains("</script><script>", js), false, "a script holds its value as JSON")
+  true
+end
+
+defn isCutInParts()
+  t = Mustache("<h1>{{Title}}</h1>\n<table><tbody id=\"rows\">\n{{#Rows}}\n<tr id=\"r-{{Id}}\"><td>{{Name}}</td></tr>\n{{/Rows}}\n</tbody></table>\n<div id=\"empty\"></div><input id=\"q\"><script id=\"s\">x</script>")?
+  data = {Title: "People", Rows: [{Id: 1, Name: "Ana"}, {Id: 2, Name: "<Bo>"}]}
+  sameAs(RenderPart(t, "rows", data), "\n<tr id=\"r-1\"><td>Ana</td></tr>\n<tr id=\"r-2\"><td>&lt;Bo&gt;</td></tr>\n", "the content of #rows")
+  sameAs(RenderPart(t, "empty", data), "", "an empty element")
+  sameAs([RenderPart(t, id, data) for id in ["q", "s", "r-1", "nowhere"]], [missing, missing, missing, missing], "no part of a void element, a script, an id of a value, an unknown id")
+  sameAs(text.StartsWith("<h1>People</h1>\n<table><tbody id=\"rows\">\n<tr id=\"r-1\">", Render(t, data)), true, "the whole page still fills")
+  nested = Mustache("<div id=\"a\"><div>in</div>{{#More}}<div id=\"b\">{{X}}</div>{{/More}}</div><p>after</p>")?
+  sameAs(RenderPart(nested, "a", {More: true, X: 1}), "<div>in</div><div id=\"b\">1</div>", "nested elements of the same name")
+  sameAs(RenderPart(nested, "b", {More: [{X: 1}, {X: 2}]}), "12", "a part inside a section")
+  true
+end

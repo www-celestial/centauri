@@ -1,0 +1,203 @@
+(** The fronts of an app (app.Ceres, app.Static, app.Spa, app.Templates): one small app of notes served by each, its
+    folders in tests/fronts. A browser that goes to a page gets HTML, a program the JSON of the same endpoint; htmx
+    gets the part of its target; a plain form is read as JSON is, and answered by Post/Redirect/Get; a page that needs
+    a session sends to the sign-in page; a single-page app and Ceres get their page for any path that names no file;
+    robots.txt, sitemap.xml and the tags of search engines and shared links; and a page of templates that is no
+    endpoint's stops the start. In memory (apptest). *)
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/check
+use std/http
+use std/json
+use std/list
+use std/result
+use std/text
+use std/value
+
+NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
+List = api.Get("/notes", query = check.Record({Starts: check.Text(0, 20, optional = true)}), out = api.Page(NoteOut, 20), role = api.Public,
+  about = "The notes of the office, the newest first.")
+One = api.Get("/notes/:id", out = NoteOut, role = api.Public)
+Add = api.Post("/notes", body = check.Record({Text: check.Text(1, 100), Pinned: check.Bool(), Tags: check.List(check.Text(), 0, 5, optional = true)}), out = NoteOut, role = api.Public)
+Home = api.Get("/", out = check.Record({Title: check.Text()}), role = api.Public)
+Secret = api.Get("/secret", out = NoteOut, role = "member")
+
+rows = [{Id: 1, Text: "milk", Tenant: 9}, {Id: 2, Text: "<eggs>", Tenant: 9}]
+notes(r, q) = list.Take(r.Limit, [n for n in rows if value.IsMissing(q.Starts) or text.StartsWith(q.Starts, n.Text)])
+one(r) = if r.Params.id == "1" rows[1] else app.Missing() end
+add(r, x) = {Id: 3, Text: "$(x.Text)$(if x.Pinned " (pinned)" else "" end)$(if value.IsArray(x.Tags) " $(text.Join(",", x.Tags))" else "" end)"}
+
+Notes = app.Module("notes", serve = [app.Serve(List, notes), app.Serve(One, one, Page = "note.html"), app.Serve(Add, add), app.Serve(Home, r -> {Title: "Welcome"}),
+  app.Serve(Secret, r -> rows[1])])
+appOf(pages, sitemap = missing) = app.Of([Notes], name = "notes", pages = pages, sitemap = sitemap)
+templates = app.Templates("tests/fronts/pages", files = "tests/fronts/public")
+
+browser = [{Name: "sec-fetch-dest", Value: "document"}, {Name: "sec-fetch-mode", Value: "navigate"}, {Name: "accept", Value: "text/html,application/xhtml+xml,*/*;q=0.8"}]
+header(name, out) = http.HeaderValue(name, out.Headers)
+
+defn same(got, want, what)
+  bug.Assert(value.Equal(got, want), "$what: got $(value.Text(got)) instead of $(value.Text(want))")
+  true
+end
+
+defn isTemplatesPageForABrowserJsonForAProgram()
+  t = apptest.Start(appOf(templates))?
+  page = t.Raw("GET", "/notes", headers = browser)
+  same(page.Status, 200, "a page")
+  same(header("content-type", page), "text/html; charset=utf-8", "its type")
+  bug.Assert(text.Contains("<td><a href=\"/notes/2\">&lt;eggs&gt;</a></td>", page.Body) and text.Contains("<h1>The notes</h1>", page.Body), "its rows escaped, its partial: $(page.Body)")
+  bug.Assert(text.Contains("<meta name=\"description\" content=\"The notes of the office, the newest first.\">", page.Body), "the description of its endpoint")
+  bug.Assert(text.Contains("<meta property=\"og:title\" content=\"Notes\">", page.Body) and text.Contains("<meta property=\"og:url\" content=\"http://app.test/notes\">", page.Body), "Open Graph")
+  bug.Assert(text.Contains("<meta name=\"robots\" content=\"noindex\">", page.Body), "the profile test keeps it from search engines")
+  bug.Assert(text.Contains("hx-request", header("vary", page)) and value.IsText(header("content-security-policy", page)), "vary, and the headers of security")
+  program = t.Raw("GET", "/notes")
+  same(json.Parse(program.Body).Value.Rows[2].Text, "<eggs>", "a program gets JSON")
+  same(text.Contains("Tenant", page.Body) or text.Contains("Tenant", program.Body), false, "the output shape kept its fields only")
+  one = t.Raw("GET", "/notes/1", headers = browser)
+  bug.Assert(one.Status == 200 and text.Contains("<p id=\"text\">milk</p>", one.Body) and text.Contains("<title>Note 1</title>", one.Body), "a page named by its route: $(one.Body)")
+  same(value.Len(text.Split("name=\"description\"", one.Body)), 2, "a page's own description stays the only one")
+  gone = t.Raw("GET", "/notes/7", headers = browser)
+  bug.Assert(gone.Status == 404 and text.Contains("<title>404 Not Found</title>", gone.Body), "error.html for its 404: $(gone.Body)")
+  home = t.Raw("GET", "/", headers = browser)
+  same(text.Contains("<h1>Welcome</h1>", home.Body), true, "index.html is GET /'s")
+  css = t.Raw("GET", "/app.css")
+  bug.Assert(css.Status == 200 and text.StartsWith("text/css", header("content-type", css)) and value.IsText(header("etag", css)), "a file of public")
+  same(t.Raw("GET", "/nowhere.css").Status, 404, "no such file")
+  true
+end
+
+defn isHtmxGivenThePartOfItsTarget()
+  t = apptest.Start(appOf(templates))?
+  part = t.Raw("GET", "/notes?Starts=m", headers = [{Name: "hx-request", Value: "true"}, {Name: "hx-target", Value: "rows"}])
+  same(part.Status, 200, "a part")
+  same(text.Trim(part.Body), "<tr id=\"note-1\"><td><a href=\"/notes/1\">milk</a></td></tr>", "the content of #rows, for the query")
+  none = t.Raw("GET", "/notes?Starts=z", headers = [{Name: "hx-request", Value: "true"}, {Name: "hx-target", Value: "rows"}])
+  same(text.Trim(none.Body), "<tr><td>No notes.</td></tr>", "an inverted section")
+  boosted = t.Raw("GET", "/notes", headers = [{Name: "hx-request", Value: "true"}, {Name: "hx-target", Value: "rows"}, {Name: "hx-boosted", Value: "true"}])
+  same(text.StartsWith("<!doctype html>", boosted.Body), true, "a boosted link gets the whole page")
+  unknown = t.Raw("GET", "/notes", headers = [{Name: "hx-request", Value: "true"}, {Name: "hx-target", Value: "nowhere"}])
+  same(text.StartsWith("<!doctype html>", unknown.Body), true, "a target the page hasn't: the whole page")
+  true
+end
+
+form = [{Name: "content-type", Value: "application/x-www-form-urlencoded"}, {Name: "origin", Value: "http://app.test"}, {Name: "referer", Value: "http://app.test/notes?Starts=m"}]
+
+defn isFormReadAndRedirected()
+  t = apptest.Start(appOf(templates))?
+  sent = t.Raw("POST", "/notes", body = "Text=eggs+%26+ham&Pinned=on&Tags=a&Tags=b", headers = list.Concat(form, browser))
+  same(sent.Status, 303, "Post/Redirect/Get")
+  same(header("location", sent), "/notes?Starts=m", "back to the page of the form")
+  program = t.Raw("POST", "/notes", body = "Text=eggs&Tags=a", headers = form)
+  same(apptest.Answer(program)?, {Id: 3, Text: "eggs a"}, "a form read by the shape: a box not checked is false, a list of one")
+  wrong = t.Raw("POST", "/notes", body = "Text=", headers = list.Concat(form, browser))
+  bug.Assert(wrong.Status == 422 and text.Contains("<li>Text: Required.</li>", wrong.Body), "the page of the error, its fields: $(wrong.Body)")
+  json422 = t.Raw("POST", "/notes", body = "Text=", headers = form)
+  same(apptest.Answer(json422).Error.Fields.Text, "Required.", "a program's 422 stays Problem Details")
+  edge = "----cesia7"
+  body = "--$edge\r\nContent-Disposition: form-data; name=\"Text\"\r\n\r\nfrom a form\r\n--$edge\r\nContent-Disposition: form-data; name=\"Pinned\"\r\n\r\ntrue\r\n--$edge--\r\n"
+  multipart = t.Raw("POST", "/notes", body = body, headers = [{Name: "content-type", Value: "multipart/form-data; boundary=$edge"}])
+  same(apptest.Answer(multipart)?, {Id: 3, Text: "from a form (pinned)"}, "multipart/form-data")
+  away = t.Raw("POST", "/notes", body = "Text=x", headers = list.Concat([{Name: "content-type", Value: "application/x-www-form-urlencoded"}, {Name: "referer", Value: "https://evil.test//evil.test"}], browser))
+  same(header("location", away), "/", "a Referer that leaves the app is never followed")
+  cross = t.Raw("POST", "/notes", body = "Text=x", headers = list.Concat([{Name: "content-type", Value: "application/x-www-form-urlencoded"}, {Name: "sec-fetch-site", Value: "cross-site"}, {Name: "origin", Value: "https://evil.test"}], browser))
+  same(cross.Status, 403, "a form of another site is refused at the door (CSRF)")
+  true
+end
+
+defn isSignInAsked()
+  t = apptest.Start(appOf(templates), settings = {SignInPage: "/signin"})?
+  page = t.Raw("GET", "/secret?x=1", headers = browser)
+  same([page.Status, header("location", page)], [303, "/signin?next=%2Fsecret%3Fx%3D1"], "a page that needs a session")
+  hx = t.Raw("GET", "/secret", headers = [{Name: "hx-request", Value: "true"}])
+  same(header("hx-redirect", hx), "/signin?next=%2Fsecret", "htmx is told where to go")
+  same(t.Raw("GET", "/secret").Status, 401, "a program gets its 401")
+  true
+end
+
+defn isAStrayPageStoppingTheStart()
+  got = apptest.Start(appOf(app.Templates("tests/fronts/stray")))
+  bug.Assert(result.IsErr(got) and text.Contains("tests/fronts/stray/about.html is the page of no endpoint", got.Error.Message), "a page of no endpoint: $got")
+  missingPage = apptest.Start(app.Of([app.Module("x", serve = [app.Serve(One, one, Page = "gone.html")])], pages = app.Templates("tests/fronts/pages")))
+  same(result.IsErr(missingPage) and text.Contains("names the page tests/fronts/pages/gone.html, which isn't there", missingPage.Error.Message), true, "a page named and not there")
+  true
+end
+
+defn isSpaGivenItsPageForEachPath()
+  for pages in [app.Spa("tests/fronts/dist"), "tests/fronts/dist"]
+    t = apptest.Start(appOf(pages))?
+    deep = t.Raw("GET", "/invoices/42", headers = browser)
+    bug.Assert(deep.Status == 200 and text.Contains("<div id=\"root\"></div>", deep.Body) and text.Contains("og:url\" content=\"http://app.test/invoices/42\"", deep.Body), "a client route: $(deep.Body)")
+    asset = t.Raw("GET", "/assets/app.js")
+    bug.Assert(asset.Status == 200 and text.StartsWith("text/javascript", header("content-type", asset)), "a file of the build")
+    same(t.Raw("GET", "/assets/gone.js").Status, 404, "a file that isn't there")
+    shell = t.Raw("GET", "/notes", headers = browser)
+    bug.Assert(text.Contains("<div id=\"root\"></div>", shell.Body) and text.Contains("The notes of the office", shell.Body), "an endpoint's path, for a browser: the page, with its description")
+    same(json.Parse(t.Raw("GET", "/notes").Body).Value.Rows[1].Text, "milk", "the same path for a program: JSON")
+    fetched = t.Raw("GET", "/unknown", headers = [{Name: "sec-fetch-dest", Value: "empty"}, {Name: "accept", Value: "application/json"}])
+    same(fetched.Status, 404, "a script's fetch of no route gets no page")
+  end
+  true
+end
+
+defn isStaticServedByPrettyAddresses()
+  t = apptest.Start(appOf(app.Static("tests/fronts/plain"), sitemap = env -> ["/notes/1", {Path: "/notes/2", Changed: 1794528000}]), settings = {Robots: "allow", SiteName: "Office", SiteImage: "/cover.png"})?
+  about = t.Raw("GET", "/about", headers = browser)
+  bug.Assert(about.Status == 200 and text.Contains("<h1>About</h1>", about.Body) and text.Contains("og:image\" content=\"http://app.test/cover.png\"", about.Body) and
+    text.Contains("<meta property=\"og:site_name\" content=\"Office\">", about.Body) and text.Contains("<link rel=\"canonical\" href=\"http://app.test/about\">", about.Body), "about.html at /about, its tags: $(about.Body)")
+  bug.Assert(text.Contains("<meta property=\"og:description\" content=\"Who we are &amp; what we do.\">", about.Body), "og:description is the page's own description")
+  same(text.Contains("<h1>Docs</h1>", t.Raw("GET", "/docs/", headers = browser).Body), true, "docs/index.html at /docs/")
+  lost = t.Raw("GET", "/nowhere", headers = browser)
+  bug.Assert(lost.Status == 404 and text.Contains("Nothing here", lost.Body), "404.html: $(lost.Status)")
+  robots = t.Raw("GET", "/robots.txt")
+  same(robots.Body, "User-agent: *\nAllow: /\n\nSitemap: http://app.test/sitemap.xml\n", "robots.txt")
+  map = t.Raw("GET", "/sitemap.xml")
+  same(map.Body, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n  <url><loc>http://app.test/about</loc></url>\n  <url><loc>http://app.test/docs/</loc></url>\n  <url><loc>http://app.test/</loc></url>\n  <url><loc>http://app.test/notes/1</loc></url>\n  <url><loc>http://app.test/notes/2</loc><lastmod>2026-11-13</lastmod></url>\n</urlset>\n", "sitemap.xml")
+  shut = apptest.Start(appOf(app.Static("tests/fronts/plain")))?
+  same(shut.Raw("GET", "/robots.txt").Body, "User-agent: *\nDisallow: /\n", "robots.txt keeps dev and test from search engines")
+  true
+end
+
+defn isCeresServedAtRealPaths()
+  t = apptest.Start(appOf(app.Ceres("tests/fronts/web", title = "Notes")))?
+  page = t.Raw("GET", "/notes/1", headers = browser)
+  bug.Assert(page.Status == 200 and text.Contains("<canvas data-path=\"/\" data-base=\"\"></canvas>", page.Body) and text.Contains("<script type=\"module\" src=\"/page.js\"></script>", page.Body) and
+    text.Contains("<title>Notes</title>", page.Body), "the page of Ceres at a real path: $(page.Body)")
+  deep = t.Raw("GET", "/invoices/42", headers = browser)
+  same(text.Contains("data-base=\"\"", deep.Body), true, "any path that names no file")
+  same(t.Raw("GET", "/page.wasm").Status, 200, "the module")
+  same(t.Raw("GET", "/page.ce").Status, 404, "never the page's source")
+  same(text.Contains("height: 100%", t.Raw("GET", "/ceres.css").Body), true, "its style")
+  true
+end
+
+defn isAnAppWithoutFrontUnchanged()
+  t = apptest.Start(app.Of([Notes], name = "notes"))?
+  same([t.Raw("GET", "/robots.txt").Status, t.Raw("GET", "/anything", headers = browser).Status], [404, 404], "no front: no robots.txt, no page")
+  same(text.StartsWith("{", t.Raw("GET", "/notes", headers = browser).Body), true, "its endpoints answer JSON to a browser, as before")
+  true
+end
+
+Scans = app.Files("scan")
+Scan = api.Upload("/scans", ["application/pdf"], most = 100000, out = check.Record({Id: check.Id(), Size: check.Int(0), Name: check.Text()}), role = "member")
+
+defn isAFileSentByAPlainForm()
+  (** <input type="file"> in a form of multipart/form-data: the upload endpoint gets the file alone, its type checked by
+      its bytes as ever; a form without a file is a 400. *)
+  scans = app.Module("scans", kinds = [Scans], serve = [app.Serve(Scan, (r, file) -> {Id: app.Store(Scans, file, r)?, Size: file.Size, Name: file.Name})])
+  t = apptest.Start(app.Of([auth.Module(), scans], name = "scans"))?
+  a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  edge = "----cesia9"
+  pdf = "%PDF-1.7\nhello"
+  form(part) = "--$edge\r\nContent-Disposition: form-data; name=\"Note\"\r\n\r\nmine\r\n--$edge\r\n$part--$edge--\r\n"
+  kind = [{Name: "content-type", Value: "multipart/form-data; boundary=$edge"}]
+  sent = a.Raw("POST", "/scans", body = form("Content-Disposition: form-data; name=\"File\"; filename=\"scan.pdf\"\r\nContent-Type: application/pdf\r\n\r\n$pdf\r\n"), headers = kind)
+  got = apptest.Answer(sent)?
+  same([got.Size, got.Name], [text.ByteLength(pdf), "scan.pdf"], "the file of the form, alone")
+  lying = a.Raw("POST", "/scans", body = form("Content-Disposition: form-data; name=\"File\"; filename=\"x.pdf\"\r\nContent-Type: application/pdf\r\n\r\n<html>\r\n"), headers = kind)
+  none = a.Raw("POST", "/scans", body = form(""), headers = kind)
+  same([lying.Status, none.Status], [415, 400], "its type by its bytes; a form without a file")
+  true
+end

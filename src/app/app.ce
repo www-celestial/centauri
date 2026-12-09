@@ -41,14 +41,17 @@ annotation Serve on [defn] many
       page endpoint (out = api.Page) gives its rows, at most r.Limit of them after r.After, as data.Find gives them
       with Limit: r.Limit, After: r.After; Centauri makes the page and its cursor. Written in a module's serve, or as a
       label above the handler, @Serve(e.Pay), which the module whose from names the package serves: Spring's
-      @RequestMapping, with the contract kept in its own package.
+      @RequestMapping, with the contract kept in its own package. Page names the template of the route in a front of
+      templates (app.Templates), "list.html", for an endpoint whose path doesn't name it (pages/x.html is GET /x's).
 
-        Serve(api.Get("/ping", role = api.Public), r -> missing).Endpoint.Path --> "/ping" *)
+        Serve(api.Get("/ping", role = api.Public), r -> missing).Endpoint.Path --> "/ping"
+        Serve(api.Get("/invoices"), r -> [], Page = "list.html").Page --> "list.html" *)
   Endpoint
   Handler = missing
+  Page = missing
 
   defn Collect(label, f, at)
-    {Endpoint: label.Endpoint, Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+    {Endpoint: label.Endpoint, Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 
@@ -117,19 +120,22 @@ defn RolesOf(roles, env)
 end
 
 defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name = "app", version = "0.1.0", pages = missing, messages = missing,
-  commands = [], provide = {}, from = missing)
+  commands = [], provide = {}, from = missing, sitemap = missing)
   (** An app: its modules, in order, then its own settings (a check.Record, or a map of names to shapes), its roles,
       the defaults of its settings (values of their types, which the environment overrides: an app that is single-
-      tenant says defaults = {Tenancy: "single"}), its name and version (for OpenAPI and the admin), and pages, the
-      folder of its front (dist/), served for the paths that no route takes, and messages, the catalogue of its words
-      in other languages (i18n.Catalog, or several joined by i18n.Of), which the setting Langs turns on; commands, the
+      tenant says defaults = {Tenancy: "single"}), its name and version (for OpenAPI and the admin), and pages, its
+      front: Ceres("web"), Static("public"), Spa("dist"), Templates("pages", files = "public"), or a folder's name,
+      the build of a single-page app as Spa takes it (fronts.ce); sitemap, a function of env that gives the paths of
+      its pages that sitemap.xml lists beside those of its public routes (as /invoices/7, or {Path, Changed}); and
+      messages, the catalogue of its words in other languages (i18n.Catalog, or several joined by i18n.Of), which the
+      setting Langs turns on; commands, the
       commands of its program beside its modules' (Command); provide, services by name that win over its modules' and
       its packages' (@Service, @Maker of std/inject); from, the packages whose @Service and @Maker it takes, as
       program.Packages names them, or missing for every package loaded. An endpoint whose role is no role of the
       table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route; so do two
       commands of one name. *)
   modules = withRunner(modules)
-  fields = Core
+  fields = dict.Merge(Core, FrontSettings)
   kinds = Kinds
   rules = []
   served = []
@@ -148,7 +154,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
     end
     for b in m.Serve
       if b.Endpoint.Method != "LIVE"
-        served = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name}, served)
+        served = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name, Page: if value.IsDict(b) dict.Get("Page", b) else b.Page end}, served)
       else
         lives = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name}, lives)
       end
@@ -170,7 +176,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   changes = list.Flatten([[mi.Change for mi in dict.GetOr("Migrations", [], m) if not value.IsMissing(dict.Get("Change", mi))] for m in modules])
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
-    Commands: commands, Provide: provide, From: from, Changes: changes}
+    Commands: commands, Provide: provide, From: from, Changes: changes, Sitemap: sitemap}
 end
 
 defn withRunner(modules)
@@ -230,6 +236,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   tracer = if s.Otel == "on" tracerOf(a, s)? else missing end
   browser = if value.IsSome(tracer) and s.TelemetryClient == "on" tracerOf(a, s, browser = true)? else missing end
   geo = if s.TelemetryGeo != "off" and value.IsText(dict.Get("TelemetryGeoFile", s)) OpenGeo(s.TelemetryGeoFile)? else missing end
+  front = OpenFront(a, s, keys, served)?   (* the files and pages of its front, read once (fronts.ce) *)
   origin = http.ParseUrl(s.Origin)
   (* in the state of the process, not in env: env keeps its 31 fields, which a record holds in one block, and every
      request reads them at the cost of before *)
@@ -238,7 +245,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {})
   state.Geo = geo
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
   env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
-    Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: a.Pages,
+    Served: served, Cors: cors, Https: text.StartsWith("https://", s.Origin), Profile: Profiles[s.Profile], Pages: front,
     Started: sys.Now(), Prefix: "$(encode.Hex(crypto.Random(3, keys)))-", Guards: guards,
     Expanded: dict.Dict([{Key: r, Value: Expand([r], a.Roles)} for r in dict.Keys(a.Roles)]),
     Now: if value.IsMissing(clock) (() -> sys.Now()) else (() -> Now(state)) end,
@@ -285,14 +292,25 @@ defn rated(b, whoModule)
   status = api.Done(e)
   {Endpoint: e, Handler: b.Handler, Module: b.Module, Accounts: b.Module == whoModule, WhyHead: "$(e.Name) #", Rate: if value.IsMissing(e.Limit) missing else dict.Put("Name", e.Name, rateOf(e.Limit, 60, e.Limit)) end,
     Size: if value.IsDict(e.Out) dict.Get("Size", e.Out) else missing end, Status: status, Labels: {route: e.Name, status: status},
-    Takes: not value.IsMissing(e.In) or not value.IsMissing(e.Query), Upload: dict.Has("Types", e), Out: if value.IsDict(e.Out) and dict.Get("Kind", e.Out) != "file" outOf(e.Out) else missing end}
+    Takes: not value.IsMissing(e.In) or not value.IsMissing(e.Query), Upload: dict.Has("Types", e), Out: if value.IsDict(e.Out) and dict.Get("Kind", e.Out) != "file" outOf(e.Out) else missing end,
+    Page: dict.Get("Page", b)}
 end
 
 defn App(env)
-  (** The app as std/http serves it: its routes behind Centauri's door, its live screens at /live. *)
+  (** The app as std/http serves it: its routes behind Centauri's door, its live screens at /live, its front after them
+      (fronts.ce). *)
   routes = http.App()
+  mounts = []
+  for m in env.App.Modules
+    at = if value.IsMissing(dict.Get("Pages", m)) missing else m.Pages(env) end
+    if not value.IsMissing(at) and at.Path != ""
+      mounts = list.Append({Path: at.Path, Shelf: Shelf(at.Folder, env, files = dict.GetOr("Files", {}, at))}, mounts)
+    end
+  end
   for b in env.Served
-    routes = http.Route(b.Endpoint.Method, b.Endpoint.Path, if env.Words.Translating (req -> answerIn(b, req, env)) else (req -> answer(b, req, env)) end, routes,
+    h = if env.Words.Translating (req -> answerIn(b, req, env)) else (req -> answer(b, req, env)) end
+    paged = pageOfMount(b.Endpoint, h, mounts)
+    routes = http.Route(b.Endpoint.Method, b.Endpoint.Path, if value.IsSome(paged) paged else Fronted(b, h, env) end, routes,
       stream = dict.Get("Most", b.Endpoint))
     if b.Upload
       (* HEAD of an upload: the bytes the server holds of one cut short, through the same door *)
@@ -306,16 +324,25 @@ defn App(env)
     handle = http.Handler(routes then doorOf(env))
     routes = mounted(routes, env, handle)
   end
-  for m in env.App.Modules
-    at = if value.IsMissing(dict.Get("Pages", m)) missing else m.Pages(env) end
-    if not value.IsMissing(at) and at.Path != ""
-      routes = Mount(at.Path, Shelf(at.Folder, env, files = dict.GetOr("Files", {}, at)), routes)
+  for at in mounts
+    routes = Mount(at.Path, at.Shelf, routes)
+  end
+  Mounted(env, routes) then doorOf(env)
+end
+
+defn pageOfMount(e, h, mounts)
+  (** The handler of a GET endpoint whose path is under the pages of a module, as the admin's /admin/users is under
+      /admin, where the page shows its route of that path: the page for a browser that goes to the address (a
+      navigation), the endpoint's JSON for a program. Missing for any other endpoint. *)
+  if e.Method != "GET"
+    return missing
+  end
+  for at in mounts
+    if text.StartsWith("$(at.Path)/", e.Path)
+      return req -> if Navigation(req) withVary(Shelved(at.Shelf, "index.html", req)) else withVary(h(req)) end
     end
   end
-  if not value.IsMissing(env.Pages)
-    routes = http.Get("/*", req -> page(env.Pages, req.Params["*"], req = req), routes)
-  end
-  routes then doorOf(env)
+  missing
 end
 
 defn doorOf(env, routes)

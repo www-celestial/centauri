@@ -29,17 +29,6 @@ use std/value
       Reply({Id: 7}, headers = [{Name: "set-cookie", Value: "sid=; Max-Age=0"}]).Headers[1].Name --> "set-cookie" *)
 Reply(v, headers = [], status = missing) = {CentauriReply: true, Value: v, Headers: headers, Status: status}
 
-defn page(folder, rest, req = missing)
-  (** A file of the pages of the app (its dist/ folder), index.html for the paths that name no file: a page of the
-      front shows each of its addresses itself. Given the request, it has its ETag and Last-Modified, and a browser that
-      holds it already gets a 304 (std/http's FileResponse). *)
-  if ".." in text.Split("/", rest)
-    return http.NotFound()
-  end
-  out = http.FileResponse("$folder/$(if rest == "" "index.html" else rest end)", request = req)
-  if out.Status == 404 and not text.Contains(".", rest) http.FileResponse("$folder/index.html", request = req) else out end
-end
-
 defn json200(body, status = 200)
   (** A JSON response of Centauri's own. *)
   out = http.Json(body, status = status)
@@ -116,7 +105,7 @@ defn front(base, req, env)
     refused = limited(door(ip, env.State, missing, missing, missing, missing, 0), env, ip, req.Method, rid)
     if not value.IsMissing(refused)
       out = refused
-    else if out.Status >= 400
+    else if out.Status >= 400 and not dict.Has("Html", out)   (* a page of the front's own, as 404.html, stays *)
       out = refuse(out.Status, if out.Status == 404 "There is no such address." else http.Reason(out.Status) end, rid, env)
     end
   end
@@ -287,11 +276,20 @@ defn input(e, req)
   if value.IsMissing(e.In)
     return result.Ok(missing)
   end
+  kind = http.HeaderValue("content-type", req.Headers)
+  form = FormBody(e.In, kind, req.Body)
+  if not value.IsMissing(form)
+    (* a plain HTML form or htmx: its fields are texts, read as a query's (forms.ce) *)
+    if result.IsErr(form)
+      return form
+    end
+    x = check.Read(e.In, form.Value, texts = true)
+    return if result.IsOk(x) x else Fail(422, "Check the fields.", fields = x.Error) end
+  end
   body = if req.Body == "" result.Ok({}) else missing end
   if value.IsMissing(body)
-    kind = http.HeaderValue("content-type", req.Headers)
     if not (value.IsText(kind) and text.StartsWith("application/json", text.Lower(text.Trim(kind))))
-      return Fail(415, "The body is JSON: send it with Content-Type: application/json.")
+      return Fail(415, "The body is JSON or a form: send it with Content-Type: application/json, application/x-www-form-urlencoded or multipart/form-data.")
     end
     body = json.Parse(req.Body)
     if result.IsErr(body)

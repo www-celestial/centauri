@@ -1,0 +1,531 @@
+(* Mustache templates, the core of the language as mustache(5) and the spec of github.com/mustache/spec (MIT) write
+    it: {{Name}} a value, {{{Name}}} and {{& Name}} a value written as it is, {{#Rows}}...{{/Rows}} a section (once for
+    a value that is there, once for each item of a list, the item then the first place where a name is looked up),
+    {{^Rows}}...{{/Rows}} an inverted section (when the value is missing, false, "" or an empty list), {{! ...}} a
+    comment, {{> name}} a partial (another template, cut with this one), {{=<% %>=}} other delimiters; dotted names
+    (Invoice.Total), and {{.}} for the value of the section itself. A line that holds only a section's tag, a comment, a
+    partial or a change of delimiters is left out, its indentation given to each line of a partial, as the spec says. No
+    code runs in a page: a value is data, never a function (the spec's lambdas are left out).
+
+    A source is cut once (Mustache) into a tree. Render gives a page from a tree and a value: the tree's texts with a slot for
+    each value, which std/http's Template then fills, each value escaped for the place where it lands, as Go's
+    html/template does (a text of the page, an attribute, a URL, a script, a style): escaping knows the page, not the
+    template. RenderPart gives only the content of the element of an id, as htmx asks for its target. The pages of
+   app.Templates are cut so, once at the start. *)
+use std/dict
+use std/http
+use std/list
+use std/result
+use std/text
+use std/value
+
+(* The kinds of tag by the byte after the opening delimiter. *)
+kinds = {"#": "open", "^": "inverted", "/": "close", "!": "comment", ">": "partial", "=": "delims", "&": "raw", "{": "raw"}
+
+(* The tags that may stand alone on their line, which the line then loses. *)
+alone = {open: true, inverted: true, close: true, comment: true, partial: true, delims: true}
+
+(* The elements whose content isn't HTML: a part of one would be escaped as HTML, so none is given. *)
+rawText = {script: true, style: true, textarea: true, title: true, xmp: true, plaintext: true}
+
+(* The elements that have no content, so no part. *)
+void = {area: true, base: true, br: true, col: true, embed: true, hr: true, img: true, input: true, link: true, meta: true, source: true, track: true, wbr: true}
+
+defn lineOf(source, at)
+  (** The line, from 1, of a byte of a source. *)
+  n = 1
+  p = text.ByteFind("\n", 1, source)
+  while value.IsSome(p) and p < at
+    n += 1
+    p = text.ByteFind("\n", p + 1, source)
+  end
+  n
+end
+
+wrong(source, at, message) = result.Err({Kind: "mustache", Message: "line $(lineOf(source, at)): $message", Line: lineOf(source, at)})
+
+defn blank(source, from, to)
+  (** Are the bytes from from to to (included) only spaces and tabs? True when there are none. *)
+  if from > to
+    return true
+  end
+  p = text.ByteFindAny(" \t", from, source, not = true)
+  value.IsMissing(p) or p > to
+end
+
+defn lineStart(source, from, at)
+  (** Where the line of byte at starts, when the text before it since from (where the text after the last tag starts)
+      holds the start of that line: the byte after its last line end, or from itself at the start of the source or of a
+      line (after a tag that took its line); missing when a tag stands before it on its line. *)
+  last = missing
+  p = text.ByteFind("\n", from, source)
+  while value.IsSome(p) and p < at
+    last = p
+    p = text.ByteFind("\n", p + 1, source)
+  end
+  if value.IsSome(last) last + 1 else if from == 1 or text.ByteSlice(from - 1, from - 1, source) == "\n" from else missing end
+end
+
+defn lineEnd(source, after)
+  (** Where the text after a tag goes on when the rest of its line is blank: the byte after its line end (or after the
+      end of the source); missing when something stands after the tag on its line. *)
+  n = text.ByteLength(source)
+  p = text.ByteFindAny(" \t", after, source, not = true)
+  if value.IsMissing(p)
+    return n + 1
+  end
+  b = text.ByteSlice(p, p, source)
+  if b == "\n"
+    return p + 1
+  end
+  if b == "\r" and p < n and text.ByteSlice(p + 1, p + 1, source) == "\n"
+    return p + 2
+  end
+  missing
+end
+
+defn tokens(source)
+  (** The tokens of a source, in order: {T: "text", From, To}, the bytes of a text, and the tags, {T, Name, From, To},
+      T one of var, raw, open, inverted, close, comment, partial and delims, From and To the bytes of the tag; a tag
+      alone on its line takes its line with it, and a partial's Indent is the indentation it had. An Ok, or an Err of
+      a tag left open or empty. *)
+  open = "{{"
+  close = "}}"
+  out = []
+  at = 1        (* where the text after the last tag starts *)
+  n = text.ByteLength(source)
+  while at <= n
+    start = text.ByteFind(open, at, source)
+    if value.IsMissing(start)
+      break
+    end
+    inner = start + text.ByteLength(open)
+    c = text.ByteSlice(inner, inner, source)
+    kind = dict.GetOr(c, "var", kinds)
+    ending = if c == "{" "}$close" else if c == "=" "=$close" else close end
+    stop = text.ByteFind(ending, if kind == "var" inner else inner + 1 end, source)
+    if value.IsMissing(stop)
+      return wrong(source, start, "$open opened here is never closed by $ending.")
+    end
+    from = if kind == "var" inner else inner + 1 end
+    name = if stop > from text.Trim(text.ByteSlice(from, stop - 1, source)) else "" end
+    after = stop + text.ByteLength(ending)
+    if name == "" and kind != "comment"
+      return wrong(source, start, "an empty tag.")
+    end
+    textTo = start - 1
+    indent = ""
+    if dict.Has(kind, alone)
+      first = lineStart(source, at, start)
+      if value.IsSome(first) and blank(source, first, start - 1)
+        next = lineEnd(source, after)
+        if value.IsSome(next)
+          textTo = first - 1
+          indent = if first <= start - 1 text.ByteSlice(first, start - 1, source) else "" end
+          after = next
+        end
+      end
+    end
+    if textTo >= at
+      out = list.Append({T: "text", From: at, To: textTo}, out)
+    end
+    out = list.Append({T: kind, Name: name, From: start, To: stop + text.ByteLength(ending) - 1, Indent: indent}, out)
+    if kind == "delims"
+      pair = [w for w in text.Split(" ", text.Replace("\t", " ", name)) if w != ""]
+      if value.Len(pair) != 2 or text.Contains("=", pair[1]) or text.Contains("=", pair[2])
+        return wrong(source, start, "new delimiters are two, as {{=<% %>=}}.")
+      end
+      open = pair[1]
+      close = pair[2]
+    end
+    at = after
+  end
+  if at <= n
+    out = list.Append({T: "text", From: at, To: n}, out)
+  end
+  result.Ok(out)
+end
+
+pathOf(name) = if name == "." ["."] else text.Split(".", name) end   (* The parts of a dotted name. *)
+
+defn braced(source, toks)
+  (** An Err of a value written right after a { of the template, as {{{Name}} with other delimiters: Template would
+      read its slot as a text, so the value goes in no place; an Ok otherwise. *)
+  for k in 2..value.Len(toks)
+    before = toks[k - 1]
+    if (toks[k].T == "var" or toks[k].T == "raw") and before.T == "text" and text.ByteSlice(before.To, before.To, source) == "{"
+      return wrong(source, toks[k].From, "a value right after a {: write a space between them.")
+    end
+  end
+  result.Ok(toks)
+end
+
+defn tree(source, toks)
+  (** The tree of the tokens of a source: texts, values, sections with their content, partials; an Ok of its list of
+      nodes, or an Err of a section closed by another name or left open. *)
+  stack = [{Name: missing, Kids: [], From: 1}]
+  for k in toks
+    if k.T == "text"
+      top = stack[value.Len(stack)]
+      top.Kids = list.Append({T: "text", From: k.From, To: k.To, Text: text.ByteSlice(k.From, k.To, source)}, top.Kids)
+      stack[value.Len(stack)] = top
+    else if k.T == "var" or k.T == "raw"
+      top = stack[value.Len(stack)]
+      top.Kids = list.Append({T: "var", Path: pathOf(k.Name), Raw: k.T == "raw", At: k.From}, top.Kids)
+      stack[value.Len(stack)] = top
+    else if k.T == "partial"
+      top = stack[value.Len(stack)]
+      top.Kids = list.Append({T: "partial", Name: k.Name, Indent: k.Indent, At: k.From}, top.Kids)
+      stack[value.Len(stack)] = top
+    else if k.T == "open" or k.T == "inverted"
+      stack = list.Append({Name: k.Name, Inverted: k.T == "inverted", Kids: [], From: k.From}, stack)
+    else if k.T == "close"
+      top = stack[value.Len(stack)]
+      if value.Len(stack) == 1 or top.Name != k.Name
+        return wrong(source, k.From, if value.Len(stack) == 1 "{{/$(k.Name)}} closes no section." else "{{/$(k.Name)}} closes the section $(top.Name), opened on line $(lineOf(source, top.From))." end)
+      end
+      stack = list.Take(value.Len(stack) - 1, stack)
+      parent = stack[value.Len(stack)]
+      parent.Kids = list.Append({T: "section", Name: top.Name, Path: pathOf(top.Name), Inverted: top.Inverted, Kids: top.Kids, From: top.From, To: k.To}, parent.Kids)
+      stack[value.Len(stack)] = parent
+    end
+  end
+  if value.Len(stack) > 1
+    top = stack[value.Len(stack)]
+    return wrong(source, top.From, "the section $(top.Name) is never closed.")
+  end
+  result.Ok(stack[1].Kids)
+end
+
+defn indented(source, indent)
+  (** A partial's source with indent before each of its lines, as a standalone partial is written in its place. *)
+  if indent == ""
+    return source
+  end
+  lines = text.Split("\n", source)
+  last = value.Len(lines)
+  text.Join("\n", [if k < last or lines[k] != "" "$indent$(lines[k])" else lines[k] end for k in 1..last])
+end
+
+defn partialsOf(nodes)
+  (** The partials that nodes name, at any depth: {Name, Indent}. *)
+  out = []
+  for n in nodes
+    if n.T == "partial"
+      out = list.Append({Name: n.Name, Indent: n.Indent}, out)
+    else if n.T == "section"
+      out = list.Concat(out, partialsOf(n.Kids))
+    end
+  end
+  out
+end
+
+defn texts(nodes)
+  (** The texts of nodes, at any depth. *)
+  out = []
+  for n in nodes
+    if n.T == "text"
+      out = list.Append(n.Text, out)
+    else if n.T == "section"
+      out = list.Concat(out, texts(n.Kids))
+    end
+  end
+  out
+end
+
+defn Mustache(source, partials = {})
+  (** A template cut once from its source: an Ok of it, or an Err {Kind: "mustache", Message, Line} of a tag left open,
+      a section closed by another name or never closed, or a partial that partials (a map of names to sources) hasn't.
+      Each partial is cut with it, once for each indentation it is written with. Parts holds the elements of the page
+      whose id is written in full, as id="rows", each with the bytes of its content (RenderPart).
+
+        Mustache("{{#a}}x").Error.Message --> "line 1: the section a is never closed." *)
+  toks = tokens(source) then result.AndThen(ts -> braced(source, ts))?
+  nodes = tree(source, toks)?
+  cut = {}
+  todo = partialsOf(nodes)
+  all = texts(nodes)
+  while value.Len(todo) > 0
+    p = todo[1]
+    todo = list.Skip(1, todo)
+    key = "$(p.Indent)>$(p.Name)"
+    if not dict.Has(key, cut)
+      given = dict.Get(p.Name, partials)
+      if not value.IsText(given)
+        return result.Err({Kind: "mustache", Message: "the partial $(p.Name) is no template here.", Line: missing})
+      end
+      src = indented(given, p.Indent)
+      got = tokens(src) then result.AndThen(ts -> braced(src, ts)) then result.AndThen(ts -> tree(src, ts))
+      if result.IsErr(got)
+        return result.Err({Kind: "mustache", Message: "in the partial $(p.Name), $(got.Error.Message)", Line: got.Error.Line})
+      end
+      cut[key] = got.Value
+      todo = list.Concat(todo, partialsOf(got.Value))
+      all = list.Concat(all, texts(got.Value))
+    end
+  end
+  (* the slots of a fill are {{_1}}, {{_2}}...: a prefix that no text of the template writes after {{ *)
+  prefix = "_"
+  while list.Any([text.Contains("{{$prefix", t) for t in all])
+    prefix = "$(prefix)0"
+  end
+  result.Ok({Nodes: nodes, Partials: cut, Prefix: prefix, Source: source, Parts: partsOf(source)})
+end
+
+defn lookup(path, stack)
+  (** The value of a dotted name: its first part in the nearest place of the stack that has it, the others inside that
+      value; {{.}} the nearest place itself; missing when none has it. *)
+  top = value.Len(stack)
+  if path[1] == "."
+    return stack[top]
+  end
+  v = missing
+  found = false
+  k = top
+  while k >= 1 and not found
+    c = stack[k]
+    if value.IsDict(c) and dict.Has(path[1], c)
+      v = dict.Get(path[1], c)
+      found = true
+    end
+    k -= 1
+  end
+  for part in list.Skip(1, path)
+    v = if value.IsDict(v) dict.Get(part, v) else missing end
+  end
+  v
+end
+
+falsy(v) = value.IsMissing(v) or (value.IsBool(v) and not v) or (value.IsText(v) and v == "") or (value.IsArray(v) and value.Len(v) == 0)   (* What a section skips. *)
+
+inside(at, window) = value.IsMissing(window) or (at >= window.From and at <= window.To)   (* Is a byte in the window? *)
+
+defn walk(nodes, stack, t, window)
+  (** The pieces of nodes for a stack of values: texts, and {Value, Raw} for each value; only those of the bytes of the
+      window when one is given (a part). *)
+  out = []
+  for n in nodes
+    if n.T == "text"
+      if value.IsMissing(window)
+        out = list.Append(n.Text, out)
+      else if n.To >= window.From and n.From <= window.To
+        from = list.Max([n.From, window.From])
+        to = list.Min([n.To, window.To])
+        out = list.Append(text.ByteSlice(from - n.From + 1, to - n.From + 1, n.Text), out)
+      end
+    else if n.T == "var"
+      if inside(n.At, window)
+        out = list.Append({Value: lookup(n.Path, stack), Raw: n.Raw}, out)
+      end
+    else if n.T == "section"
+      if value.IsMissing(window) or (n.To >= window.From and n.From <= window.To)
+        v = lookup(n.Path, stack)
+        if n.Inverted
+          if falsy(v)
+            out = list.Concat(out, walk(n.Kids, stack, t, window))
+          end
+        else if value.IsArray(v)
+          for item in v
+            out = list.Concat(out, walk(n.Kids, list.Append(item, stack), t, window))
+          end
+        else if not falsy(v)
+          out = list.Concat(out, walk(n.Kids, list.Append(v, stack), t, window))
+        end
+      end
+    else if n.T == "partial"
+      if inside(n.At, window)
+        out = list.Concat(out, walk(t.Partials["$(n.Indent)>$(n.Name)"], stack, t, missing))
+      end
+    end
+  end
+  out
+end
+
+defn slotted(t, pieces)
+  (** The page of pieces: their texts, and each value through std/http's Template, escaped for its place. *)
+  parts = []
+  values = {}
+  k = 0
+  brace = false   (* does the page so far end with a {, which would make {{{ of the next slot? *)
+  for p in pieces
+    if value.IsText(p)
+      parts = list.Append(p, parts)
+      if p != ""
+        brace = text.EndsWith("{", p)
+      end
+    else if not brace
+      (* a value right after a { of the template (across a section or a partial: Mustache refuses it within a text) is
+         written as nothing, never in a place the escaper didn't read: so only a value after another byte is a slot *)
+      k += 1
+      name = "$(t.Prefix)$k"
+      v = p.Value
+      values[name] = if value.IsMissing(v) "" else if p.Raw http.Unsafe(if value.IsText(v) v else value.Text(v) end) else v end
+      parts = list.Append("{{$name}}", parts)
+    end
+  end
+  http.Template(text.Join("", parts), values)
+end
+
+defn Render(t, data)
+  (** The page of a template cut by Mustache, for a value (a map, whose names the template's tags look up): each value
+      escaped for the place where it lands; a value of a {{{Name}}} or {{& Name}} as it is (HTML the app made: never a
+      text from outside). A name the value hasn't is written as nothing.
+
+        Render(Mustache("Hi {{Who.Name}}{{^Who}}stranger{{/Who}}!").Value, {Who: {Name: "Ana"}}) --> "Hi Ana!"
+        Render(Mustache("<ul>{{#Rows}}<li>{{Name}}</li>{{/Rows}}</ul>").Value, {Rows: [{Name: "Ana"}, {Name: "<Bo>"}]}) --> "<ul><li>Ana</li><li>&lt;Bo&gt;</li></ul>"
+        Render(Mustache("<a href=\"{{Url}}\">{{Who}}</a>").Value, {Url: "javascript:alert(1)", Who: "Ana"}) --> "<a href=\"about:invalid#zCesiaz\">Ana</a>" *)
+  slotted(t, walk(t.Nodes, [data], t, missing))
+end
+
+defn RenderPart(t, id, data)
+  (** The content of the element of id of a page, filled for a value as Render fills the whole page: what htmx swaps into
+      that element when it is the target of a request. Missing when the page has no element of that id (written in
+      full, as id="rows": not one of a value, nor one in a script or a style).
+
+        t = Mustache("<h1>{{Title}}</h1><ul id=\"names\">{{#Rows}}<li>{{.}}</li>{{/Rows}}</ul>").Value
+        RenderPart(t, "names", {Title: "Names", Rows: ["Ana", "Bo"]}) --> "<li>Ana</li><li>Bo</li>" *)
+  w = dict.Get(id, t.Parts)
+  if value.IsMissing(w)
+    return missing
+  end
+  slotted(t, walk(t.Nodes, [data], t, w))
+end
+
+(* ---- The elements of a page that have an id: the parts htmx may ask for. *)
+
+slice(s, from, to) = if from > text.ByteLength(s) "" else text.ByteSlice(from, list.Min([to, text.ByteLength(s)]), s) end   (* Bytes of a text, cut at its end. *)
+
+defn nameAt(source, at)
+  (** The name of a tag whose name starts at at, in small letters, and where it ends: {Name, To}; missing when no
+      letter starts it. *)
+  first = text.ByteSlice(at, at, source)
+  if not ((first >= "a" and first <= "z") or (first >= "A" and first <= "Z"))
+    return missing
+  end
+  stop = text.ByteFindAny(" \t\n\r/>", at, source)
+  to = if value.IsMissing(stop) text.ByteLength(source) else stop - 1 end
+  {Name: text.Lower(text.ByteSlice(at, to, source)), To: to}
+end
+
+defn attrsOf(source, at)
+  (** The attributes of a tag from at (after its name) to its >: {Attrs, End}, Attrs a map of names in small letters to
+      their values as written, End the byte of the >; missing when the tag never ends. *)
+  n = text.ByteLength(source)
+  attrs = {}
+  p = at
+  while true
+    p = text.ByteFindAny(" \t\n\r/", p, source, not = true)
+    if value.IsMissing(p)
+      return missing
+    end
+    if text.ByteSlice(p, p, source) == ">"
+      return {Attrs: attrs, End: p}
+    end
+    stop = text.ByteFindAny(" \t\n\r/>=", p, source)
+    if value.IsMissing(stop)
+      return missing
+    end
+    name = text.Lower(text.ByteSlice(p, stop - 1, source))
+    p = stop
+    q = text.ByteFindAny(" \t\n\r", p, source, not = true)
+    if value.IsSome(q) and text.ByteSlice(q, q, source) == "="
+      v = text.ByteFindAny(" \t\n\r", q + 1, source, not = true)
+      if value.IsMissing(v)
+        return missing
+      end
+      quote = text.ByteSlice(v, v, source)
+      if quote == "\"" or quote == "'"
+        e = text.ByteFind(quote, v + 1, source)
+        if value.IsMissing(e)
+          return missing
+        end
+        attrs[name] = if e > v + 1 text.ByteSlice(v + 1, e - 1, source) else "" end
+        p = e + 1
+      else
+        e = text.ByteFindAny(" \t\n\r>", v, source)
+        e = if value.IsMissing(e) n + 1 else e end
+        attrs[name] = text.ByteSlice(v, e - 1, source)
+        p = e
+      end
+    else if value.IsMissing(dict.Get(name, attrs))
+      attrs[name] = ""
+    end
+  end
+end
+
+defn closing(source, name, from)
+  (** The byte of the < of the tag that closes the element name whose content starts at from, the elements of the same
+      name inside counted; missing when it is never closed. *)
+  depth = 1
+  p = from
+  size = text.ByteLength(name)
+  while true
+    lt = text.ByteFind("<", p, source)
+    if value.IsMissing(lt)
+      return missing
+    end
+    if slice(source, lt, lt + 3) == "<!--"
+      e = text.ByteFind("-->", lt + 4, source)
+      if value.IsMissing(e)
+        return missing
+      end
+      p = e + 3
+    else
+      shut = text.ByteSlice(lt + 1, lt + 1, source) == "/"
+      tag = nameAt(source, if shut lt + 2 else lt + 1 end)
+      if value.IsSome(tag) and tag.Name == name
+        if shut
+          depth -= 1
+          if depth == 0
+            return lt
+          end
+        else
+          depth += 1
+        end
+      end
+      p = lt + 1
+    end
+  end
+end
+
+defn partsOf(source)
+  (** The elements of a page with an id written in full, each with the bytes of its content: {id: {From, To}}. An
+      element whose id holds {{, one in a script, a style or a comment, one with no content (a void element, or one
+      opened and closed at once) gives none. *)
+  out = {}
+  p = 1
+  while true
+    lt = text.ByteFind("<", p, source)
+    if value.IsMissing(lt)
+      break
+    end
+    if slice(source, lt, lt + 3) == "<!--"
+      e = text.ByteFind("-->", lt + 4, source)
+      if value.IsMissing(e)
+        break
+      end
+      p = e + 3
+    else
+      tag = nameAt(source, lt + 1)
+      a = if value.IsSome(tag) attrsOf(source, tag.To + 1) else missing end
+      if value.IsMissing(a)
+        p = lt + 1
+      else
+        p = a.End + 1
+        if dict.Has(tag.Name, rawText)
+          e = text.ByteFind("</$(tag.Name)", p, source, fold = true)
+          p = if value.IsMissing(e) text.ByteLength(source) + 1 else e end
+        else
+          id = dict.Get("id", a.Attrs)
+          if value.IsText(id) and id != "" and not text.Contains("{{", id) and not dict.Has(tag.Name, void) and text.ByteSlice(a.End - 1, a.End - 1, source) != "/"
+            e = closing(source, tag.Name, p)
+            if value.IsSome(e) and not dict.Has(id, out)
+              out[id] = {From: p, To: e - 1}
+            end
+          end
+        end
+      end
+    end
+  end
+  out
+end

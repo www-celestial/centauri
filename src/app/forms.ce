@@ -1,0 +1,237 @@
+(* Forms: the bodies that a plain HTML form and htmx send, beside JSON. application/x-www-form-urlencoded as the WHATWG
+   URL standard parses it (each name=value pair split at its first =, + a space, %XX a byte), and multipart/form-data as
+   RFC 7578 writes it (its parts between the lines of its boundary, each with its Content-Disposition, as Go's
+   mime/multipart reads them, BSD). The fields of a form are texts: the endpoint's shape reads them as it reads a query
+   (check.Read with texts = true), so one shape takes JSON and forms, with the same 422. A dotted name, Lines.2.Qty, is
+   the field Qty of the second item of the list Lines, as check names a wrong field; a name given twice is a list; a box
+   that isn't checked sends nothing, which a field true or false reads as false, as Django's BooleanField does. *)
+use std/check
+use std/dict
+use std/encode
+use std/http
+use std/list
+use std/result
+use std/text
+use std/value
+
+defn FormFields(body)
+  (** The fields of a body of application/x-www-form-urlencoded: a map of each name to its text, or to the list of its
+      texts when it is given more than once.
+
+        FormFields("Name=Ana+Lee&Tags=a&Tags=b%2Bc&Empty=") --> {Name: "Ana Lee", Tags: ["a", "b+c"], Empty: ""} *)
+  out = dict.Dict()
+  if body == ""
+    return out
+  end
+  for part in text.Split("&", body)
+    if part != ""
+      at = text.ByteFind("=", 1, part)
+      name = encode.UrlDecode(if value.IsMissing(at) part else if at > 1 text.ByteSlice(1, at - 1, part) else "" end)
+      v = if value.IsMissing(at) or at == text.ByteLength(part) "" else encode.UrlDecode(text.ByteSlice(at + 1, text.ByteLength(part), part)) end
+      out = added(name, v, out)
+    end
+  end
+  out
+end
+
+defn added(name, v, fields)
+  (** The fields with one more value of a name: a second value makes a list. *)
+  if name == ""
+    return fields
+  end
+  had = dict.Get(name, fields)
+  fields[name] = if value.IsMissing(had) v else if value.IsArray(had) list.Append(v, had) else [had, v] end
+  fields
+end
+
+defn param(header, name)
+  (** A parameter of a header's value, as boundary of Content-Type or name of Content-Disposition, its quotes taken
+      off; missing when it hasn't it.
+
+        param("multipart/form-data; boundary=\"a b\"", "boundary") --> "a b" *)
+  for piece in list.Skip(1, text.Split(";", header))
+    at = text.ByteFind("=", 1, piece)
+    if value.IsSome(at) and text.Lower(text.Trim(text.ByteSlice(1, at - 1, piece))) == name
+      v = text.Trim(text.ByteSlice(at + 1, text.ByteLength(piece), piece))
+      if text.ByteLength(v) >= 2 and text.StartsWith("\"", v) and text.EndsWith("\"", v)
+        v = text.Replace("\\\"", "\"", text.Replace("\\\\", "\\", text.ByteSlice(2, text.ByteLength(v) - 1, v)))
+      end
+      return v
+    end
+  end
+  missing
+end
+
+defn Multipart(body, kind)
+  (** The parts of a body of multipart/form-data whose Content-Type is kind: an Ok of a list of {Name, File, Type,
+      Body}, File the name of the file a part sends (missing for a field), Type its media type (text/plain unless it
+      says), or an Err of a body that isn't one. The parameters of Content-Disposition are read as browsers write them
+      (a quote in a name sent as %22).
+
+        parts = Multipart("--x\r\nContent-Disposition: form-data; name=\"Title\"\r\n\r\nHi\r\n--x--\r\n", "multipart/form-data; boundary=x").Value
+        parts[1].Name --> "Title"
+        parts[1].Body --> "Hi" *)
+  boundary = param(kind, "boundary")
+  bad = result.Err({Kind: "api", Status: 400, Message: "The body is no multipart/form-data of its boundary."})
+  if not value.IsText(boundary) or boundary == "" or text.ByteLength(boundary) > 70
+    return bad
+  end
+  edge = "--$boundary"
+  at = text.ByteFind(edge, 1, body)
+  if value.IsMissing(at)
+    return bad
+  end
+  out = []
+  n = text.ByteLength(body)
+  while true
+    p = at + text.ByteLength(edge)
+    if p + 1 > n
+      return bad
+    end
+    if text.ByteSlice(p, p + 1, body) == "--"
+      return result.Ok(out)
+    end
+    head = text.ByteFind("\r\n\r\n", p, body)
+    if value.IsMissing(head)
+      return bad
+    end
+    next = text.ByteFind("\r\n$edge", head + 4, body)
+    if value.IsMissing(next)
+      return bad
+    end
+    headers = {}
+    for line in text.Split("\r\n", if head > p text.ByteSlice(p, head - 1, body) else "" end)
+      colon = text.ByteFind(":", 1, line)
+      if value.IsSome(colon) and colon > 1
+        headers[text.Lower(text.Trim(text.ByteSlice(1, colon - 1, line)))] = text.Trim(text.ByteSlice(colon + 1, text.ByteLength(line), line))
+      end
+    end
+    disposition = dict.GetOr("content-disposition", "", headers)
+    name = param(disposition, "name")
+    if value.IsText(name)
+      out = list.Append({Name: encode.UrlDecode(text.Replace("+", "%2B", name)), File: param(disposition, "filename"), Type: dict.GetOr("content-type", "text/plain", headers),
+        Body: if next > head + 4 text.ByteSlice(head + 4, next - 1, body) else "" end}, out)
+    end
+    at = next + 2
+  end
+end
+
+defn MultipartFields(parts)
+  (** The fields of the parts of a form that aren't files, as FormFields gives them. *)
+  out = dict.Dict()
+  for p in parts
+    if value.IsMissing(p.File)
+      out = added(p.Name, p.Body, out)
+    end
+  end
+  out
+end
+
+defn Formed(shape, fields, prefix = "")
+  (** The fields of a form, a map of dotted names to texts (FormFields), as the value that the shape reads: the fields of
+      a record by their names, a list from a name given more than once or from its numbered items (Lines.1.Qty,
+      Lines.2.Qty), a field true or false that the form didn't send as "false", as a box not checked. check.Read with
+      texts = true then reads it.
+
+        Formed(check.Record({Name: check.Text(), Paid: check.Bool(), Tags: check.List(check.Text())}), {Name: "Ana", Tags: "a"}) --> {Name: "Ana", Paid: "false", Tags: ["a"]}
+        Formed(check.Record({Lines: check.List(check.Record({Qty: check.Int()}))}), {"Lines.1.Qty": "2", "Lines.2.Qty": "5"}) --> {Lines: [{Qty: "2"}, {Qty: "5"}]} *)
+  kind = if value.IsDict(shape) dict.Get("Kind", shape) else missing end
+  if kind == "record"
+    out = {}
+    for p in dict.Pairs(shape.Fields)
+      v = Formed(p.Value, fields, prefix = "$(dottedOf(prefix))$(p.Key)")
+      if not value.IsMissing(v)
+        out[p.Key] = v
+      end
+    end
+    return if prefix == "" or value.Len(out) > 0 out else missing end
+  end
+  if kind == "list"
+    given = dict.Get(prefix, fields)
+    if value.IsArray(given)
+      return given
+    end
+    if not value.IsMissing(given)
+      return [given]
+    end
+    items = []
+    k = 1
+    while formHas("$prefix.$k", fields)
+      items = list.Append(Formed(shape.Of, fields, prefix = "$prefix.$k"), items)
+      k += 1
+    end
+    return if value.Len(items) > 0 items else missing end
+  end
+  v = dict.Get(prefix, fields)
+  if kind == "bool" and value.IsMissing(v)
+    return "false"
+  end
+  v
+end
+
+dottedOf(prefix) = if prefix == "" "" else "$prefix." end   (* The start of the names of a record's fields. *)
+
+(* Did the form send a field of this name, or under it (Lines.2 for Lines.2.Qty)? *)
+formHas(name, fields) = dict.Has(name, fields) or list.Any([text.StartsWith("$name.", k) for k in dict.Keys(fields)])
+
+defn FormBody(shape, kind, body)
+  (** The value that a shape reads of a body that is a form, by its Content-Type kind: an Ok (Formed), an Err of a
+      multipart body that isn't one, or missing when the body is no form (JSON, or nothing said).
+
+        FormBody(check.Record({N: check.Int()}), "application/x-www-form-urlencoded", "N=4") --> result.Ok({N: "4"})
+        FormBody(check.Record({N: check.Int()}), "application/json", "{}") --> missing *)
+  if not value.IsText(kind)
+    return missing
+  end
+  k = text.Lower(text.Trim(kind))
+  if text.StartsWith("application/x-www-form-urlencoded", k)
+    return result.Ok(Formed(shape, FormFields(body)))
+  end
+  if text.StartsWith("multipart/form-data", k)
+    parts = Multipart(body, kind)
+    return if result.IsOk(parts) result.Ok(Formed(shape, MultipartFields(parts.Value))) else parts end
+  end
+  missing
+end
+
+defn FormFile(e, req)
+  (** A request to an upload endpoint (api.Upload) whose body is a form of multipart/form-data, as a browser's
+      <input type="file"> sends it, made the request of its first file: its body the file's bytes, its Content-Type the
+      file's, the file's name in its query (name), as a program sends a file alone. An Ok of it, or an Err: 413 past the
+      endpoint's most, 400 for a form cut short or that sends no file. The form is read whole, the endpoint's most at
+      most: an upload that goes on after a cut (Upload-Offset) is a program's, which sends the file alone. *)
+  kind = http.HeaderValue("content-type", req.Headers)
+  body = req.Body
+  if dict.Has("Read", req)
+    pieces = []
+    size = 0
+    while true
+      p = req.Read()
+      if result.IsErr(p)
+        return Fail(400, "The form was cut short.")
+      end
+      if p.Value == ""
+        break
+      end
+      size += text.ByteLength(p.Value)
+      if size > e.Most + 65536
+        return Fail(413, "This file is larger than $(e.Most) bytes.")
+      end
+      pieces = list.Append(p.Value, pieces)
+    end
+    body = text.Join("", pieces)
+  end
+  parts = Multipart(body, kind)?
+  files = [p for p in parts if value.IsText(p.File)]
+  if value.Len(files) == 0
+    return Fail(400, "This form sends no file.")
+  end
+  f = files[1]
+  q = if value.IsDict(req.Query) req.Query else dict.Dict() end
+  q["name"] = f.File
+  out = dict.Drop("Size", dict.Drop("Read", req))
+  out.Body = f.Body
+  out.Query = q
+  out.Headers = list.Append({Name: "content-type", Value: f.Type}, [h for h in req.Headers if text.Lower(h.Name) != "content-type"])
+  result.Ok(out)
+end

@@ -64,7 +64,15 @@ defn isPagesServedWithTheirHeaders()
   source = t.Raw("GET", "/admin/page.ce")
   outside = t.Raw("GET", "/admin/../cesia.toml")
   users = t.Raw("GET", "/admin/users")
-  source.Status == 404 and outside.Status == 404 and users.Status == 401
+  bug.Assert(text.Contains("data-base=\"/admin\"", index.Body), "its routes are the paths under /admin")
+  browser = [{Name: "sec-fetch-dest", Value: "document"}, {Name: "accept", Value: "text/html"}]
+  shown = t.Raw("GET", "/admin/users", headers = browser)
+  bug.Assert(shown.Status == 200 and shown.Body == index.Body and text.Contains("sec-fetch-dest", http.HeaderValue("vary", shown.Headers)), "a browser at an endpoint's address gets the page: $(shown.Status)")
+  route = t.Raw("GET", "/admin/jobs/7", headers = browser)
+  bug.Assert(route.Status == 200 and route.Body == index.Body, "a route of the page that is no endpoint: $(route.Status)")
+  same = t.Raw("GET", "/admin/users", headers = list.Concat(browser, [{Name: "if-none-match", Value: http.HeaderValue("etag", index.Headers)}]))
+  bug.Assert(same.Status == 304, "the page held already: $(same.Status)")
+  source.Status == 404 and outside.Status == 404 and users.Status == 401 and t.Raw("GET", "/admin/gone.js").Status == 404
 end
 
 defn isTurnedOffBySetting()

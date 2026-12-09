@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+{{> _header}}
+<input type="search" name="Starts" hx-get="/notes" hx-target="#rows" aria-label="Search">
+<table><tbody id="rows">
+  {{#Rows}}
+  <tr id="note-{{Id}}"><td><a href="/notes/{{Id}}">{{Text}}</a></td></tr>
+  {{/Rows}}
+  {{^Rows}}
+  <tr><td>No notes.</td></tr>
+  {{/Rows}}
+</tbody></table>
+</body>
+</html>

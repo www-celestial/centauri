@@ -1,0 +1,923 @@
+(* The front of an app: one value of app.Of's pages, as every front ships and the app chooses one. Ceres("web"), a page
+   of Ceres compiled to WebAssembly; Static("public"), plain HTML, CSS and JavaScript (app.Files is the kind of the
+   files an app keeps); Spa("dist"), the build of React, Vue or Svelte (pages = "dist" is its plain form); Templates("pages", files = "public"), pages rendered by the server
+   with the value of their endpoint (Mustache, mustache.ce), and the part of a page that htmx asks for. The files of a
+   front are read once at the start and answered from memory with their ETag and brotli form (in the profile dev, read
+   again at each request, so that a build or a page changed shows at once). A browser that goes to an endpoint's path
+   (a navigation: Sec-Fetch-Dest document) gets the page of that path, a program its JSON: the endpoint is the route,
+   whatever the front. Then what a search engine reads: robots.txt, sitemap.xml (sitemaps.org) made from the public
+   routes, and the <meta> description, canonical link, Open Graph (ogp.me) and Twitter card tags that a page lacks,
+   made from its endpoint's about and the settings Site...
+
+   Built on: Django's template views and django.contrib.sitemaps (BSD); htmx's HX-Request, HX-Target and HX-Boosted
+   headers (htmx docs, BSD-2-Clause); the SPA fallback of Vite's htmlFallbackMiddleware and Netlify's /* /index.html
+   200 rule (MIT): a path that names no file and has no extension is the page's own; Netlify's pretty URLs for plain
+   files (/about serves about.html); the Open Graph protocol (ogp.me) and the sitemaps protocol (sitemaps.org). *)
+use src/api
+use std/check
+use std/date
+use std/dict
+use std/encode
+use std/http
+use std/json
+use std/list
+use std/log
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/value
+
+(** A front of Ceres: the page of folder/entry.ce compiled to WebAssembly (cesia build --target wasm web/page.ce writes
+    page.wasm, its loader page.js and the glue beside it), served at / with the page that loads it (the folder's
+    index.html when it has one), and that page for any path that names no file: the page shows each of its addresses
+    itself, with the History API (/invoices, no #). title names the browser's tab, the setting SiteName or the app's name
+    by default.
+
+      Ceres().Folder --> "web" *)
+Ceres(folder = "web", entry = "page", title = missing) = {Front: "ceres", Folder: folder, Entry: entry, Title: title}
+
+(** A front of plain files, HTML, CSS and JavaScript as they are: a path serves its file, /about serves about.html and
+    /docs/ docs/index.html (Netlify's pretty URLs), and a path that names none gets 404.html when the folder has one.
+    The pages call the endpoints by fetch (JSON) and the live screens by live.js. Its folder is public by default, not
+    site, which cesia doc --site writes.
+
+      Static().Folder --> "public" *)
+Static(folder = "public") = {Front: "static", Folder: folder}
+
+(** A front of a single-page app: the build of React, Vue or Svelte (Vite's dist/), its files as they are and its
+    index.html for any path that names no file and has no extension (the SPA fallback), whose client-side routes show
+    the page. pages = "dist" is its plain form.
+
+      Spa().Folder --> "dist" *)
+Spa(folder = "dist") = {Front: "spa", Folder: folder}
+
+(** A front of templates rendered by the server: folder/x.html is the page of the endpoint GET /x (index.html, or
+    index, that of GET /), or of the endpoint whose route names it (Serve(e, f, Page = "list.html")), rendered with the
+    value of its endpoint after its output shape kept only its fields, and Query, the fields of the request's query
+    (as a search field shows what was asked), for a browser that asks for a page; the same endpoint gives JSON to a
+    program. The language is Mustache's core (app.Mustache): {{Name}} escaped for the place
+    where it lands, {{{Name}}} as it is, sections, inverted sections, comments, partials ({{> _header}}: the file
+    _header.html), no code in a page. A request of htmx (HX-Request) whose HX-Target names an element of the page
+    written with its id in full (id="rows") gets that element's content alone. files names a folder of files served as
+    they are (CSS, images, htmx.min.js), at /. Each page is cut once at the start; a page that is no endpoint's, or an
+    endpoint's page that isn't there, stops the start. error.html, when there is one, is the page of the errors of a
+    browser's requests ({{Status}}, {{Title}}, {{Detail}}, {{#Errors}}{{Field}}: {{Message}}{{/Errors}}).
+
+      Templates("pages", files = "public").Files --> "public" *)
+Templates(folder = "pages", files = missing, index = "index.html") = {Front: "templates", Folder: folder, Files: files, Index: index}
+
+(** The settings of the fronts, those of every app: SiteName (the name of the site in its pages' tags, og:site_name,
+    the app's name by default), SiteDescription (the description of a page whose endpoint says nothing, about), SiteImage
+    (the picture of a shared link, og:image: an address, or a path of the front), SiteTwitter (the site's account,
+    twitter:site, as @office); Robots, what robots.txt lets crawlers read: auto (all in the profile prod, nothing in dev
+    and test, which no search engine should keep), allow, deny, or off for no robots.txt; RobotsHide, paths crawlers
+    are asked to leave, separated by commas (the admin's path is always one); Sitemap, on or off, for sitemap.xml (it
+    needs Origin: a sitemap gives whole addresses); SignInPage, the path where a browser goes when a page needs a
+    session it hasn't, with ?next= the address it asked for (without it, the page of the error 401). *)
+FrontSettings = {SiteName: check.Text(1, 200, optional = true), SiteDescription: check.Text(1, 1000, optional = true),
+  SiteImage: check.Text(1, 2000, optional = true), SiteTwitter: check.Text(1, 100, optional = true),
+  Robots: check.OneOf(["auto", "allow", "deny", "off"], optional = true, default = "auto"), RobotsHide: check.Text(0, 4000, optional = true, default = ""),
+  Sitemap: check.OneOf(["on", "off"], optional = true, default = "on"), SignInPage: check.Text(1, 2000, optional = true)}
+
+(* The most addresses a sitemap holds (sitemaps.org): past them, sitemap.xml is an index of sitemap-1.xml, ... *)
+sitemapMost = 50000
+
+defn frontOf(pages)
+  (** The front a value of pages names: a text, the folder of a SPA's build (pages = "dist", as before the fronts), a
+      front as it is, missing for none. *)
+  if value.IsText(pages) Spa(pages) else pages end
+end
+
+defn hidden(rel)
+  (** Is a file of a front's folder never served: a name of a part starting with a dot, the source of a page of Ceres
+      (.ce), the brotli form of another (.br, served for it)? *)
+  list.Any([text.StartsWith(".", p) for p in text.Split("/", rel)]) or text.EndsWith(".ce", rel) or text.EndsWith(".br", rel)
+end
+
+defn shelfOf(folder, keys)
+  (** The files under a folder, at any depth, read once: a map of their paths in it ("assets/app.js") to {Body, Br,
+      Type, Etag}, as the admin's shelf keeps them; an empty map for a folder that can't be read. *)
+  out = dict.Dict()
+  if value.IsMissing(folder)
+    return out
+  end
+  walked = sys.Walk(folder)
+  if result.IsErr(walked)
+    return out
+  end
+  cut = text.ByteLength(folder) + 2
+  for p in walked.Value
+    rel = text.ByteSlice(cut, text.ByteLength(p), p)
+    if not hidden(rel)
+      body = sys.Read(p)
+      if result.IsOk(body)
+        br = sys.Read("$p.br")
+        out[rel] = shelved(rel, body.Value, if result.IsOk(br) br.Value else missing end, keys)
+      end
+    end
+  end
+  out
+end
+
+defn fileNow(folder, rel, keys)
+  (** A file of a folder read now, as the shelf keeps it, or missing: the profile dev's way. *)
+  if value.IsMissing(folder) or hidden(rel) or ".." in text.Split("/", rel)
+    return missing
+  end
+  body = sys.Read("$folder/$rel")
+  if result.IsErr(body)
+    return missing
+  end
+  br = sys.Read("$folder/$rel.br")
+  shelved(rel, body.Value, if result.IsOk(br) br.Value else missing end, keys)
+end
+
+defn sourcesOf(folder)
+  (** The templates of a folder, at any depth: a map of their paths without .html ("invoices/list") to their sources;
+      an Err when the folder can't be read. *)
+  walked = sys.Walk(folder)
+  if result.IsErr(walked)
+    return result.Err(["the templates' folder $folder can't be read: $(dict.GetOr("Message", value.Text(walked.Error), walked.Error))"])
+  end
+  out = dict.Dict()
+  cut = text.ByteLength(folder) + 2
+  for p in walked.Value
+    rel = text.ByteSlice(cut, text.ByteLength(p), p)
+    if text.EndsWith(".html", rel) and not hidden(rel)
+      body = sys.Read(p)
+      if result.IsOk(body)
+        out[text.ByteSlice(1, text.ByteLength(rel) - 5, rel)] = body.Value
+      end
+    end
+  end
+  result.Ok(out)
+end
+
+bare(name) = if text.EndsWith(".html", name) text.ByteSlice(1, text.ByteLength(name) - 5, name) else name end   (* A page's name without .html. *)
+lastPart(name) = text.Split("/", name)[value.Len(text.Split("/", name))]   (* The last part of a path. *)
+fixedPath(path) = not text.Contains(":", path) and not text.Contains("*", path)   (* Is a route's path one address? *)
+
+defn pageNameOf(b, f, sources)
+  (** The name of the template of a route, or missing: the one its route names (Page), else for a GET the one of its
+      path (/invoices: invoices, or invoices/index; /: the front's index). *)
+  given = dict.Get("Page", b)
+  if value.IsText(given)
+    return bare(given)
+  end
+  e = b.Endpoint
+  if e.Method != "GET" or not fixedPath(e.Path)
+    return missing
+  end
+  if e.Path == "/"
+    return bare(f.Index)
+  end
+  p = text.ByteSlice(2, text.ByteLength(e.Path), e.Path)
+  p = if text.EndsWith("/", p) text.ByteSlice(1, text.ByteLength(p) - 1, p) else p end
+  if dict.Has(p, sources) p else if dict.Has("$p/index", sources) "$p/index" else missing end
+end
+
+defn pagesOfTemplates(f, served, sources)
+  (** The pages of a front of templates, each cut once: an Ok of {Pages, Error}, Pages a map of each endpoint's name to
+      {Name, T}, Error the template of error.html or missing; or an Err of every problem, one line each: a page that no
+      endpoint has, an endpoint's page that isn't there, a template that doesn't cut. *)
+  wrong = []
+  pages = dict.Dict()
+  used = dict.Dict()
+  partials = dict.Dict()
+  for b in served
+    name = pageNameOf(b, f, sources)
+    if value.IsText(name)
+      if not dict.Has(name, sources)
+        wrong = list.Append("$(b.Endpoint.Name) names the page $(f.Folder)/$name.html, which isn't there.", wrong)
+      else
+        cut = Mustache(sources[name], partials = sources)
+        if result.IsErr(cut)
+          wrong = list.Append("$(f.Folder)/$name.html: $(cut.Error.Message)", wrong)
+        else
+          pages[b.Endpoint.Name] = {Name: name, T: cut.Value}
+          used[name] = true
+          for k in dict.Keys(cut.Value.Partials)
+            partials[list.Skip(1, text.Split(">", k)) then text.Join(">")] = true
+          end
+        end
+      end
+    end
+  end
+  errorPage = missing
+  if dict.Has("error", sources)
+    cut = Mustache(sources["error"], partials = sources)
+    if result.IsErr(cut)
+      wrong = list.Append("$(f.Folder)/error.html: $(cut.Error.Message)", wrong)
+    else
+      errorPage = cut.Value
+    end
+  end
+  for name in list.Sort(dict.Keys(sources))
+    if not dict.Has(name, used) and not dict.Has(name, partials) and not text.StartsWith("_", lastPart(name)) and name != "error"
+      wrong = list.Append("$(f.Folder)/$name.html is the page of no endpoint: give the endpoint GET /$(if name == bare(f.Index) "" else name end), name it in its route (Page = \"$name.html\"), or start its name with _ for a partial.", wrong)
+    end
+  end
+  if value.Len(wrong) > 0 result.Err(wrong) else result.Ok({Pages: pages, Error: errorPage}) end
+end
+
+defn OpenFront(a, s, keys, served)
+  (** The front of an app (its pages), read once at the start: an Ok of it, {Kind, Folder, Files, Shelf, Pages, Error,
+      Index, Live, ...}, or of missing for an app without one; or an Err whose Lines say every conflict, one each: a
+      file whose path is an endpoint's, a page of templates that is no endpoint's. *)
+  f = frontOf(a.Pages)
+  if value.IsMissing(f)
+    return result.Ok(missing)
+  end
+  kind = f.Front
+  live = s.Profile == "dev"
+  files = if kind == "templates" dict.Get("Files", f) else f.Folder end
+  shelf = shelfOf(files, keys)
+  if not value.IsMissing(files) and value.Len(shelf) == 0 and not sys.Exists(files)
+    log.Warn("the pages' folder isn't there", {Folder: files})
+  end
+  wrong = []
+  paths = dict.Dict([{Key: b.Endpoint.Path, Value: b.Endpoint.Name} for b in served if fixedPath(b.Endpoint.Path)])
+  for rel in dict.Keys(shelf)
+    if dict.Has("/$rel", paths)
+      wrong = list.Append("$files/$rel shadows $(paths["/$rel"]): rename the file, or move the endpoint.", wrong)
+    end
+  end
+  out = {Kind: kind, Folder: f.Folder, Files: files, Shelf: shelf, Live: live, Keys: keys, Pages: dict.Dict(), Error: missing,
+    Entry: dict.Get("Entry", f), Title: dict.Get("Title", f), Index: dict.GetOr("Index", "index.html", f), Front: f}
+  if kind == "templates"
+    sources = sourcesOf(f.Folder)
+    if result.IsErr(sources)
+      wrong = list.Concat(wrong, sources.Error)
+    else
+      got = pagesOfTemplates(f, served, sources.Value)
+      if result.IsErr(got)
+        wrong = list.Concat(wrong, got.Error)
+      else
+        out.Pages = got.Value.Pages
+        out.Error = got.Value.Error
+      end
+    end
+  else if kind == "ceres"
+    if not sys.Exists("$(f.Folder)/$(f.Entry).wasm")
+      log.Warn("the page of Ceres is not built: cesia build --target wasm $(f.Folder)/$(f.Entry).ce", {Folder: f.Folder})
+    end
+  else if not (kind in ["spa", "static"])
+    wrong = list.Append("pages: $kind is no front (app.Ceres, app.Static, app.Spa, app.Templates).", wrong)
+  end
+  if value.Len(wrong) > 0
+    return result.Err({Kind: "start", Message: text.Join("\n", wrong), Lines: wrong})
+  end
+  result.Ok(out)
+end
+
+defn frontFile(front, rel)
+  (** A file of the front's files by its path in the folder, or missing: from memory, or read now in the profile dev. *)
+  if front.Live fileNow(front.Files, rel, front.Keys) else dict.Get(rel, front.Shelf) end
+end
+
+defn served200(file, req)
+  (** A file of a front as the shelf answers it: a 304 when the browser holds it, its brotli bytes when it takes them. *)
+  Shelved({f: file}, "f", req)
+end
+
+(* ---- Which request asks for a page. *)
+
+defn Navigation(req)
+  (** Does a request come from a browser that goes to a page (a link, an address typed, a form sent), not from a
+      script: Sec-Fetch-Dest document or iframe, as every current browser sends it; without Fetch Metadata (an older
+      browser), an Accept that names text/html. curl, fetch and programs get the JSON of an endpoint.
+
+        Navigation({Headers: [{Name: "sec-fetch-dest", Value: "document"}]}) --> true
+        Navigation({Headers: [{Name: "accept", Value: "*/*"}]}) --> false *)
+  dest = http.HeaderValue("sec-fetch-dest", req.Headers)
+  if value.IsText(dest)
+    return dest == "document" or dest == "iframe"
+  end
+  accept = http.HeaderValue("accept", req.Headers)
+  value.IsText(accept) and text.Contains("text/html", text.Lower(accept))
+end
+
+defn htmxOf(req)
+  (** What htmx says of a request: {Asks: HX-Request, Target: the id of HX-Target, Whole: a page asked whole, a boosted
+      link or a restore of the history}. *)
+  asks = http.HeaderValue("hx-request", req.Headers) == "true"
+  target = http.HeaderValue("hx-target", req.Headers)
+  {Asks: asks, Target: if value.IsText(target) and target != "" target else missing end,
+    Whole: http.HeaderValue("hx-boosted", req.Headers) == "true" or http.HeaderValue("hx-history-restore-request", req.Headers) == "true"}
+end
+
+defn shellWanted(req)
+  (** Does a request of a path that names no file take the page of a single-page app: anything but a request that
+      says it wants something else (Sec-Fetch-Dest of a script, a style, an image..., or an Accept that names neither
+      text/html nor any type). *)
+  dest = http.HeaderValue("sec-fetch-dest", req.Headers)
+  if value.IsText(dest)
+    return dest == "document" or dest == "iframe"
+  end
+  accept = http.HeaderValue("accept", req.Headers)
+  value.IsMissing(accept) or text.Contains("text/html", text.Lower(accept)) or text.Contains("*/*", accept)
+end
+
+(* ---- The tags of a page for search engines and shared links. *)
+
+defn headOf(html)
+  (** The head of a page, in small letters: its bytes before </head>, else before <body, else all of it. *)
+  low = text.Lower(html)
+  at = text.ByteFind("</head", 1, low)
+  at = if value.IsMissing(at) text.ByteFind("<body", 1, low) else at end
+  if value.IsMissing(at) low else if at > 1 text.ByteSlice(1, at - 1, low) else "" end
+end
+
+(* A tag that a head lacks, as a list of one, or none. *)
+tagOf(head, attr, name, content) = if value.IsText(content) and content != "" and not has(head, attr, name) [{Attr: attr, Name: name, Content: content}] else [] end
+
+has(head, attr, name) = list.Any([text.Contains("$attr=$q$name$q", head) for q in ["\"", "'", ""]])   (* Does a head hold a tag of this name? *)
+
+defn pageTitleOf(html)
+  (** The text of a page's <title>, its quotes written for an attribute, or missing. *)
+  low = text.Lower(html)
+  at = text.ByteFind("<title", 1, low)
+  if value.IsMissing(at)
+    return missing
+  end
+  open = text.ByteFind(">", at, low)
+  close = text.ByteFind("</title", at, low)
+  if value.IsMissing(open) or value.IsMissing(close) or close <= open + 1
+    return missing
+  end
+  text.Replace("\"", "&quot;", text.Trim(text.ByteSlice(open + 1, close - 1, html)))
+end
+
+defn ownDescription(head)
+  (** The content of the <meta name="description"> a page's head holds already, as written there (escaped for an
+      attribute), or missing (also for a head whose small letters take other bytes: its places would differ).
+
+        ownDescription("<meta name=\"description\" content=\"Tea &amp; cake\">") --> "Tea &amp; cake"
+        ownDescription("<meta name=\"viewport\" content=\"width=device-width\"><meta name=\"description\" content=\"Tea\">") --> "Tea" *)
+  low = text.Lower(head)
+  at = text.ByteFind("name=\"description\"", 1, low)
+  if value.IsMissing(at) or text.ByteLength(low) != text.ByteLength(head)
+    return missing
+  end
+  pieces = text.Split("<meta", text.ByteSlice(1, at - 1, low))
+  stop = text.ByteFind(">", at, low)
+  if value.Len(pieces) < 2 or value.IsMissing(stop)
+    return missing
+  end
+  start = at - text.ByteLength(pieces[value.Len(pieces)]) - 5   (* the last <meta before the name: the tag's start *)
+  tag = text.ByteSlice(start, stop, head)
+  c = text.ByteFind("content=\"", 1, text.Lower(tag))
+  if value.IsMissing(c)
+    return missing
+  end
+  close = text.ByteFind("\"", c + 9, tag)
+  if value.IsMissing(close) missing else text.ByteSlice(c + 9, close - 1, tag) end
+end
+
+defn absolute(origin, path)
+  (** A path of the app as a whole address with Origin, an address as it is, or missing without Origin. *)
+  if text.StartsWith("http://", path) or text.StartsWith("https://", path)
+    return path
+  end
+  if value.IsText(origin) "$(if text.EndsWith("/", origin) text.ByteSlice(1, text.ByteLength(origin) - 1, origin) else origin end)$path" else missing end
+end
+
+defn TagsOf(html, env, path, about = missing, public = true)
+  (** The tags that a page lacks in its head, made for the page at path: <meta name="description"> (the endpoint's
+      about, else SiteDescription), the canonical link and og:url (with Origin), og:type, og:site_name, og:title (the
+      page's <title>), og:description (the page's own description when it has one), og:image (SiteImage), twitter:card and twitter:site; a robots noindex for a page
+      that isn't public, or when Robots keeps the site from search engines. A text of tags, each escaped for its
+      attribute. *)
+  s = env.Settings
+  head = headOf(html)
+  out = []
+  site = if value.IsText(dict.Get("SiteName", s)) s.SiteName else env.App.Name end
+  description = if value.IsText(about) and about != "" about else dict.Get("SiteDescription", s) end
+  url = absolute(dict.Get("Origin", s), path)
+  image = if value.IsText(dict.Get("SiteImage", s)) absolute(dict.Get("Origin", s), s.SiteImage) else missing end
+  title = pageTitleOf(html)
+  own = ownDescription(text.ByteSlice(1, text.ByteLength(head), html))
+  tags = list.Flatten([tagOf(head, "name", "description", description), tagOf(head, "property", "og:type", "website"), tagOf(head, "property", "og:site_name", site),
+    tagOf(head, "property", "og:title", if value.IsText(title) title else site end), tagOf(head, "property", "og:description", if value.IsText(own) own else description end), tagOf(head, "property", "og:url", url),
+    tagOf(head, "property", "og:image", image), tagOf(head, "name", "twitter:card", if value.IsText(image) "summary_large_image" else "summary" end),
+    tagOf(head, "name", "twitter:site", dict.Get("SiteTwitter", s))])
+  robots = dict.GetOr("Robots", "auto", s)
+  shut = not public or robots == "deny" or (robots == "auto" and s.Profile != "prod")
+  if shut
+    tags = list.Concat(tags, tagOf(head, "name", "robots", "noindex"))
+  end
+  for t in tags
+    (* og:title and og:description come from the page's own title and description, already written for an attribute *)
+    content = if (t.Name == "og:title" and value.IsText(title)) or (t.Name == "og:description" and value.IsText(own)) t.Content else http.Escape(t.Content) end
+    out = list.Append("<meta $(t.Attr)=\"$(t.Name)\" content=\"$content\">", out)
+  end
+  if value.IsText(url) and not text.Contains("rel=\"canonical\"", head) and not shut
+    out = list.Append("<link rel=\"canonical\" href=\"$(http.Escape(url))\">", out)
+  end
+  text.Join("\n", out)
+end
+
+defn Headed(html, tags)
+  (** A page with tags added at the end of its head (before </head>, else before <body, else after its doctype). *)
+  if tags == ""
+    return html
+  end
+  low = text.Lower(html)
+  at = text.ByteFind("</head", 1, low)
+  at = if value.IsMissing(at) text.ByteFind("<body", 1, low) else at end
+  if value.IsSome(at)
+    return "$(if at > 1 text.ByteSlice(1, at - 1, html) else "" end)$tags\n$(text.ByteSlice(at, text.ByteLength(html), html))"
+  end
+  if text.StartsWith("<!doctype", low)
+    close = text.ByteFind(">", 1, html)
+    return "$(text.ByteSlice(1, close, html))\n$tags$(text.ByteSlice(close + 1, text.ByteLength(html), html))"
+  end
+  "$tags\n$html"
+end
+
+(* ---- The answers of a front. *)
+
+vary = {Name: "vary", Value: "accept, sec-fetch-dest, hx-request, hx-target"}   (* What an endpoint with a page answers by. *)
+
+defn htmlOf(html, status = 200, headers = [])
+  (** A page of the front: its HTML, no-cache, marked Html so that the door keeps it as it is. *)
+  {Status: status, Body: html, Headers: list.Concat([{Name: "content-type", Value: "text/html; charset=utf-8"}, {Name: "cache-control", Value: "no-cache"}, vary], headers), Html: true}
+end
+
+defn withVary(out)
+  (** An answer of an endpoint that has a page, which changes with the request's Accept and htmx's headers. *)
+  out.Headers = list.Append(vary, dict.GetOr("Headers", [], out))
+  out
+end
+
+defn indexOf(front, env)
+  (** The page that loads a front of Ceres or a single-page app: its folder's index.html; for Ceres without one, the
+      page made here, its canvas and the module of its entry (no script in the page: the Content-Security-Policy allows
+      none), data-base telling the page that its routes are the paths of the address. Missing when there is none. *)
+  own = frontFile(front, "index.html")
+  if value.IsSome(own)
+    return own.Body
+  end
+  if front.Kind != "ceres"
+    return missing
+  end
+  s = env.Settings
+  name = if value.IsText(front.Title) front.Title else if value.IsText(dict.Get("SiteName", s)) s.SiteName else env.App.Name end
+  lang = text.Trim(text.Split(",", dict.GetOr("Langs", "en", s))[1])
+  if not sys.Exists("$(front.Folder)/$(front.Entry).wasm")
+    return "<!doctype html>\n<html lang=\"$(http.Escape(lang))\">\n<meta charset=\"utf-8\">\n<title>$(http.Escape(name))</title>\n<p>The page of Ceres is not built: cesia build --target wasm $(http.Escape(front.Folder))/$(http.Escape(front.Entry)).ce</p>\n"
+  end
+  "<!doctype html>\n<html lang=\"$(http.Escape(lang))\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>$(http.Escape(name))</title>\n<link rel=\"stylesheet\" href=\"/ceres.css\">\n</head>\n<body>\n<div id=\"page\"><canvas data-path=\"/\" data-base=\"\"></canvas></div>\n<script type=\"module\" src=\"/$(http.Escape(front.Entry)).js\"></script>\n</body>\n</html>\n"
+end
+
+(* The style of a page of Ceres made here: the canvas fills the window, no margin. *)
+ceresCss = "html, body { margin: 0; height: 100%; }\n#page { width: 100%; height: 100%; }\n"
+
+defn shell(front, env, path, about = missing, public = true, status = 200)
+  (** The page that loads the front at a path, with the tags of that path. *)
+  index = indexOf(front, env)
+  if value.IsMissing(index)
+    return missing
+  end
+  htmlOf(Headed(index, TagsOf(index, env, path, about = about, public = public)), status = status)
+end
+
+defn prettyOf(front, rest)
+  (** The file of a front of plain files at a path: itself, x.html for x, x/index.html for x/ or x; missing. *)
+  name = if rest == "" "index.html" else rest end
+  for candidate in [name, "$name.html", if text.EndsWith("/", name) "$(name)index.html" else "$name/index.html" end]
+    f = frontFile(front, candidate)
+    if value.IsSome(f)
+      return {Name: candidate, File: f}
+    end
+  end
+  missing
+end
+
+defn servedFront(front, rest, req, env)
+  (** A GET of a path that no endpoint takes: a file of the front, its page for a path of a single-page app or of Ceres,
+      a plain file's pretty address, else a 404 (404.html for plain files). *)
+  if ".." in text.Split("/", rest)
+    return http.NotFound()
+  end
+  if front.Kind == "static"
+    got = prettyOf(front, rest)
+    if value.IsSome(got)
+      out = served200(got.File, req)
+      return if text.EndsWith(".html", got.Name) and out.Status == 200 and out.Body == got.File.Body htmlOf(Headed(out.Body, TagsOf(out.Body, env, "/$rest")), headers = [{Name: "etag", Value: got.File.Etag}]) else out end
+    end
+    missing404 = frontFile(front, "404.html")
+    return if value.IsSome(missing404) and Navigation(req) htmlOf(missing404.Body, status = 404) else http.NotFound() end
+  end
+  name = if rest == "" "index.html" else rest end
+  f = frontFile(front, name)
+  if front.Kind == "ceres" and name == "ceres.css" and value.IsMissing(f)
+    return {Status: 200, Body: ceresCss, Headers: [{Name: "content-type", Value: "text/css; charset=utf-8"}, {Name: "cache-control", Value: "no-cache"}]}
+  end
+  if value.IsSome(f) and name != "index.html"
+    return served200(f, req)
+  end
+  if front.Kind == "templates"
+    return if value.IsSome(f) served200(f, req) else http.NotFound() end
+  end
+  last = lastPart(name)
+  if (name == "index.html" or not text.Contains(".", last)) and shellWanted(req)
+    page = shell(front, env, "/$rest")
+    if value.IsSome(page)
+      return page
+    end
+  end
+  http.NotFound()
+end
+
+(* ---- The endpoints of an app with a front: a page for a browser, JSON for a program. *)
+
+defn valueOf(out)
+  (** The value an endpoint's answer gave, as its page reads it: the JSON of its body, a list as Rows, nothing as {}. *)
+  if out.Body == ""
+    return {}
+  end
+  got = json.Parse(out.Body)
+  v = if result.IsOk(got) got.Value else missing end
+  if value.IsDict(v) v else if value.IsArray(v) {Rows: v} else {Value: v} end
+end
+
+defn withQuery(v, req)
+  (** The value of a page with Query, the fields of the request's query as they came (texts), as a search field shows
+      what was asked; a value with its own Query keeps it.
+
+        withQuery({Rows: []}, {Query: {Starts: "mi"}}).Query.Starts --> "mi" *)
+  if dict.Has("Query", v)
+    return v
+  end
+  dict.Put("Query", if value.IsDict(dict.Get("Query", req)) req.Query else {} end, v)
+end
+
+defn localPath(target)
+  (** A path of this app taken from an address (a Referer) or a path, or missing: never one that leaves it (//x, \x). *)
+  if not value.IsText(target)
+    return missing
+  end
+  p = target
+  if text.StartsWith("http://", p) or text.StartsWith("https://", p)
+    start = text.ByteFind("/", text.ByteFind("//", 1, p) + 2, p)
+    p = if value.IsMissing(start) "/" else text.ByteSlice(start, text.ByteLength(p), p) end
+  end
+  if not text.StartsWith("/", p) or text.StartsWith("//", p) or text.StartsWith("/\\", p) or text.Contains("\r", p) or text.Contains("\n", p)
+    return missing
+  end
+  p
+end
+
+defn problemOf(out)
+  (** The Problem Details of an answer of an error, as a page reads them: {Status, Title, Detail, Errors: [{Field,
+      Message}], Request}. *)
+  got = json.Parse(out.Body)
+  p = if result.IsOk(got) and value.IsDict(got.Value) got.Value else {} end
+  errors = dict.GetOr("errors", {}, p)
+  {Status: out.Status, Title: dict.GetOr("title", http.Reason(out.Status), p), Detail: dict.GetOr("detail", "", p),
+    Errors: if value.IsDict(errors) [{Field: e.Key, Message: e.Value} for e in dict.Pairs(errors)] else [] end, Request: dict.GetOr("instance", "", p)}
+end
+
+defn errorPage(out, req, env, own = missing)
+  (** The page of an error for a browser: a redirect to SignInPage for a 401 when the app has one (HX-Redirect for
+      htmx), the endpoint's own page for a 422 with the fields to fix and the form sent (Errors, Form), error.html, or a
+      page made here; the status kept. *)
+  s = env.Settings
+  hx = htmxOf(req)
+  signIn = dict.Get("SignInPage", s)
+  if out.Status == 401 and value.IsText(signIn)
+    query = queryText(req.Query)
+    next = encode.UrlEncode(if query != "" "$(req.Path)?$query" else req.Path end)
+    to = "$signIn$(if text.Contains("?", signIn) "&" else "?" end)next=$next"
+    return if hx.Asks htmlOf("", status = 401, headers = [{Name: "hx-redirect", Value: to}]) else {Status: 303, Body: "", Headers: [{Name: "location", Value: to}, vary], Html: true} end
+  end
+  p = problemOf(out)
+  front = env.Pages
+  if out.Status == 422 and value.IsSome(own)
+    data = {Status: p.Status, Title: p.Title, Detail: p.Detail, Errors: p.Errors, Form: formOf(req)}
+    return htmlOf(pageText(own, data, req, env, missing), status = out.Status)
+  end
+  t = if value.IsSome(front) front.Error else missing end
+  html = if value.IsSome(t) Render(t, p)
+    else "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>$(p.Status) $(http.Escape(p.Title))</title>\n</head>\n<body>\n<main>\n<h1>$(http.Escape(p.Title))</h1>\n<p>$(http.Escape(p.Detail))</p>\n$(if value.Len(p.Errors) > 0 "<ul>\n$(text.Join("\n", ["<li>$(http.Escape(e.Field)): $(http.Escape(value.Text(e.Message)))</li>" for e in p.Errors]))\n</ul>\n" else "" end)</main>\n</body>\n</html>\n" end
+  page = htmlOf(html, status = out.Status)
+  for h in out.Headers
+    if h.Name == "retry-after"
+      page.Headers = list.Append(h, page.Headers)
+    end
+  end
+  page
+end
+
+defn queryText(q)
+  (** The query of a request as a text: as it came, or written again from the map a route reads.
+
+        queryText({x: "1", q: "a b"}) --> "x=1&q=a%20b" *)
+  if value.IsText(q)
+    return q
+  end
+  if not value.IsDict(q)
+    return ""
+  end
+  text.Join("&", ["$(encode.UrlEncode(p.Key))=$(encode.UrlEncode(value.Text(p.Value)))" for p in dict.Pairs(q)])
+end
+
+defn formOf(req)
+  (** The fields a form sent, as texts, for its page to show them again; {} for a body of another kind. *)
+  kind = http.HeaderValue("content-type", req.Headers)
+  if not value.IsText(kind) or req.Body == ""
+    return if value.IsDict(req.Query) req.Query else {} end
+  end
+  k = text.Lower(kind)
+  if text.StartsWith("application/x-www-form-urlencoded", k)
+    return FormFields(req.Body)
+  end
+  if text.StartsWith("multipart/form-data", k)
+    parts = Multipart(req.Body, kind)
+    return if result.IsOk(parts) MultipartFields(parts.Value) else {} end
+  end
+  {}
+end
+
+defn pageText(page, data, req, env, e)
+  (** The HTML of a page of templates for a request: the content of htmx's target when it asks for a part the page
+      has, else the whole page with the tags of its endpoint. *)
+  hx = htmxOf(req)
+  if hx.Asks and not hx.Whole and value.IsText(hx.Target)
+    part = RenderPart(page.T, hx.Target, data)
+    if value.IsText(part)
+      return part
+    end
+  end
+  html = Render(page.T, data)
+  if value.IsMissing(e) html else Headed(html, TagsOf(html, env, req.Path, about = e.About, public = e.Role == api.Public)) end
+end
+
+defn pageNow(b, env)
+  (** The page of a route: the one cut at the start, or in the profile dev cut again now from its file (an Err of its
+      fault then shows on the page). *)
+  front = env.Pages
+  page = dict.Get(b.Endpoint.Name, front.Pages)
+  if value.IsMissing(page) or not front.Live
+    return result.Ok(page)
+  end
+  sources = sourcesOf(front.Folder)
+  if result.IsErr(sources)
+    return result.Err(text.Join(" ", sources.Error))
+  end
+  if not dict.Has(page.Name, sources.Value)
+    return result.Err("$(front.Folder)/$(page.Name).html isn't there.")
+  end
+  cut = Mustache(sources.Value[page.Name], partials = sources.Value)
+  if result.IsErr(cut) result.Err("$(front.Folder)/$(page.Name).html: $(cut.Error.Message)") else result.Ok({Name: page.Name, T: cut.Value}) end
+end
+
+defn templated(b, h, req, env)
+  (** A request of an endpoint that has a page of templates: JSON for a program; for a browser or htmx, the page (or its
+      part) of the endpoint's value, or the page of its error. *)
+  hx = htmxOf(req)
+  if not (hx.Asks or Navigation(req))
+    return withVary(h(req))
+  end
+  out = h(req)
+  got = pageNow(b, env)
+  if result.IsErr(got)
+    return htmlOf("<!doctype html>\n<title>The page doesn't cut</title>\n<pre>$(http.Escape(got.Error))</pre>\n", status = 500)
+  end
+  page = got.Value
+  if out.Status >= 400
+    return done(errorPage(out, req, env, own = page), out)
+  end
+  if out.Status >= 300
+    return out
+  end
+  html = htmlOf(pageText(page, withQuery(valueOf(out), req), req, env, b.Endpoint), status = out.Status)
+  for x in out.Headers
+    if x.Name != "content-type"
+      html.Headers = list.Append(x, html.Headers)
+    end
+  end
+  for k in ["Route", "Done", "User", "Secured"]
+    if dict.Has(k, out)
+      html[k] = out[k]
+    end
+  end
+  html
+end
+
+defn navigated(b, h, req, env)
+  (** A request of an endpoint that changes something, from a browser's form (a navigation) or htmx, when the endpoint
+      has no page: its answer for htmx; after a form, Post/Redirect/Get, a 303 to the page it was sent from (its Referer,
+      a path of this app) or to /, and the page of an error. *)
+  hx = htmxOf(req)
+  nav = Navigation(req)
+  if not (nav or hx.Asks)
+    return h(req)
+  end
+  out = h(req)
+  if out.Status >= 400
+    return done(errorPage(out, req, env), out)
+  end
+  if hx.Asks or out.Status >= 300
+    return out
+  end
+  back = localPath(http.HeaderValue("referer", req.Headers))
+  redirect = {Status: 303, Body: "", Headers: [{Name: "location", Value: if value.IsText(back) back else "/" end}], Html: true}
+  for k in ["Route", "Done", "User"]
+    if dict.Has(k, out)
+      redirect[k] = out[k]
+    end
+  end
+  for x in out.Headers
+    if x.Name == "set-cookie"
+      redirect.Headers = list.Append(x, redirect.Headers)
+    end
+  end
+  redirect
+end
+
+defn done(page, out)
+  (** A page made of an endpoint's answer, with what the door reads of that answer: its route, that a route took it (its
+      limits counted), its user. *)
+  for k in ["Route", "Done", "User"]
+    if dict.Has(k, out)
+      page[k] = out[k]
+    end
+  end
+  page
+end
+
+defn Fronted(b, h, env)
+  (** The handler of a route in an app with a front: h itself for a program, and for a browser what the front gives
+      (templated, navigated, the page of a single-page app or of Ceres at an endpoint's path, a plain file's page, the
+      page of an error). An app without a front keeps h: no test more per request. *)
+  front = env.Pages
+  if value.IsMissing(front)
+    return h
+  end
+  e = b.Endpoint
+  if dict.Has(e.Name, front.Pages)
+    return req -> templated(b, h, req, env)
+  end
+  if e.Method != "GET"
+    return req -> navigated(b, h, req, env)
+  end
+  if front.Kind == "ceres" or front.Kind == "spa"
+    return req -> if Navigation(req) and not htmxOf(req).Asks shellOr(front, env, req, e, h) else withVary(h(req)) end
+  end
+  if front.Kind == "static" and fixedPath(e.Path)
+    rest = text.ByteSlice(2, text.ByteLength(e.Path), e.Path)
+    return req -> if Navigation(req) and value.IsSome(prettyOf(front, rest)) servedFront(front, rest, req, env) else errorPaged(h, req, env) end
+  end
+  req -> errorPaged(h, req, env)
+end
+
+defn errorPaged(h, req, env)
+  (** A GET of an endpoint that has no page of its own in a front of templates or plain files: its JSON, and for a
+      browser or htmx the page of its error instead of Problem Details (a 401 sent to SignInPage). *)
+  out = withVary(h(req))
+  if out.Status >= 400 and (Navigation(req) or htmxOf(req).Asks)
+    return done(errorPage(out, req, env), out)
+  end
+  out
+end
+
+defn shellOr(front, env, req, e, h)
+  (** The page of a single-page app or of Ceres at an endpoint's path, with the tags of that endpoint; its JSON when the
+      front has no page. *)
+  page = shell(front, env, req.Path, about = e.About, public = e.Role == api.Public)
+  if value.IsSome(page) page else withVary(h(req)) end
+end
+
+(* ---- robots.txt and sitemap.xml *)
+
+defn RobotsOf(env)
+  (** The text of robots.txt (RFC 9309): every crawler asked to leave the paths of RobotsHide and the admin's, or the
+      whole site when Robots keeps it from search engines (deny, or auto in dev and test); the address of the sitemap
+      with Origin. Missing when Robots is off. *)
+  s = env.Settings
+  mode = dict.GetOr("Robots", "auto", s)
+  if mode == "off"
+    return missing
+  end
+  if mode == "deny" or (mode == "auto" and s.Profile != "prod")
+    return "User-agent: *\nDisallow: /\n"
+  end
+  hide = [text.Trim(p) for p in text.Split(",", dict.GetOr("RobotsHide", "", s)) if text.Trim(p) != ""]
+  admin = dict.Get("AdminPath", s)
+  if value.IsText(admin) and admin != "off"
+    hide = list.Append(admin, hide)
+  end
+  lines = list.Concat(["User-agent: *"], ["Disallow: $p" for p in list.Unique(hide)])
+  lines = list.Append("Allow: /", lines)
+  map = absolute(dict.Get("Origin", s), "/sitemap.xml")
+  if dict.GetOr("Sitemap", "on", s) == "on" and value.IsText(map)
+    lines = list.Concat(lines, ["", "Sitemap: $map"])
+  end
+  "$(text.Join("\n", lines))\n"
+end
+
+defn SitemapPaths(env)
+  (** The pages of the app for its sitemap, {Path, Changed}: the public GET endpoints of one address that have a page of
+      templates, / for a single-page app or Ceres, each page of plain files at its pretty address (not 404.html, nor a
+      name starting with _), then those that the app's sitemap gives (app.Of's sitemap, a function of env: paths, or
+      {Path, Changed} with Changed the time of the last change), each once. *)
+  front = env.Pages
+  out = []
+  if value.IsSome(front)
+    if front.Kind == "templates"
+      for b in env.Served
+        e = b.Endpoint
+        if e.Method == "GET" and e.Role == api.Public and fixedPath(e.Path) and dict.Has(e.Name, front.Pages)
+          out = list.Append({Path: e.Path}, out)
+        end
+      end
+    else if front.Kind == "static"
+      for rel in list.Sort(dict.Keys(front.Shelf))
+        if text.EndsWith(".html", rel) and rel != "404.html" and not text.StartsWith("_", lastPart(rel))
+          p = if rel == "index.html" "/" else if text.EndsWith("/index.html", rel) "/$(text.ByteSlice(1, text.ByteLength(rel) - 10, rel))" else "/$(text.ByteSlice(1, text.ByteLength(rel) - 5, rel))" end
+          out = list.Append({Path: p}, out)
+        end
+      end
+    else
+      out = [{Path: "/"}]
+    end
+  end
+  given = dict.Get("Sitemap", env.App)
+  if value.IsFunction(given)
+    more = given(env)
+    more = if value.IsArray(more) more else if result.IsOk(more) more.Value else [] end
+    for m in more
+      out = list.Append(if value.IsText(m) {Path: m} else m end, out)
+    end
+  end
+  seen = dict.Dict()
+  unique = []
+  for x in out
+    if value.IsDict(x) and value.IsText(dict.Get("Path", x)) and not dict.Has(x.Path, seen)
+      seen[x.Path] = true
+      unique = list.Append(x, unique)
+    end
+  end
+  unique
+end
+
+xml(s) = text.Replace("'", "&apos;", text.Replace("\"", "&quot;", text.Replace(">", "&gt;", text.Replace("<", "&lt;", text.Replace("&", "&amp;", s)))))   (* A text in XML. *)
+
+defn SitemapOf(env, n = missing)
+  (** The text of sitemap.xml (sitemaps.org 0.9): the addresses of SitemapPaths, whole with Origin, each with its
+      lastmod when its Changed is given; past 50,000 an index of sitemap-1.xml, sitemap-2.xml..., and n the text of one
+      of them. Missing without Origin, with Sitemap off, or for an n past the last. *)
+  s = env.Settings
+  origin = dict.Get("Origin", s)
+  if not value.IsText(origin) or dict.GetOr("Sitemap", "on", s) != "on"
+    return missing
+  end
+  paths = SitemapPaths(env)
+  count = value.Len(paths)
+  head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+  if value.IsMissing(n) and count > sitemapMost
+    maps = math.Ceil(count / sitemapMost)
+    return "$(head)<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n$(text.Join("", ["  <sitemap><loc>$(xml(absolute(origin, "/sitemap-$k.xml")))</loc></sitemap>\n" for k in 1..maps]))</sitemapindex>\n"
+  end
+  if value.IsSome(n) and (n < 1 or (n - 1) * sitemapMost >= count)
+    return missing
+  end
+  shown = if value.IsMissing(n) paths else list.Take(sitemapMost, list.Skip((n - 1) * sitemapMost, paths)) end
+  urls = ["  <url><loc>$(xml(absolute(origin, p.Path)))</loc>$(if value.IsNumber(dict.Get("Changed", p)) "<lastmod>$(date.FormatDate(date.FromUnix(p.Changed)))</lastmod>" else "" end)</url>\n" for p in shown]
+  "$(head)<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n$(text.Join("", urls))</urlset>\n"
+end
+
+defn sitemapAnswer(env, n = missing)
+  (** GET /sitemap.xml (or /sitemap-n.xml): its XML, or a 404. *)
+  body = SitemapOf(env, n = n)
+  if value.IsMissing(body) http.NotFound() else {Status: 200, Body: body, Headers: [{Name: "content-type", Value: "application/xml; charset=utf-8"}, {Name: "cache-control", Value: "no-cache"}]} end
+end
+
+defn Mounted(env, routes)
+  (** The routes with those of the front after them: robots.txt and sitemap.xml unless the front's files hold their
+      own, then each other path to servedFront. An app without a front gets none of them. *)
+  front = env.Pages
+  if value.IsMissing(front)
+    return routes
+  end
+  if value.IsMissing(frontFile(front, "robots.txt"))
+    routes = http.Get("/robots.txt", req -> (if value.IsMissing(RobotsOf(env)) http.NotFound() else {Status: 200, Body: RobotsOf(env), Headers: [{Name: "content-type", Value: "text/plain; charset=utf-8"}]} end), routes)
+  end
+  if value.IsMissing(frontFile(front, "sitemap.xml"))
+    routes = http.Get("/sitemap.xml", req -> sitemapAnswer(env), routes)
+    routes = http.Get("/sitemap-:n", req -> sitemapAnswer(env, n = numbered(req.Params.n)), routes)
+  end
+  routes then http.Get("/*", req -> servedFront(front, req.Params["*"], req, env))
+end
+
+defn numbered(name)
+  (** The number of sitemap-n.xml, or 0. *)
+  if not text.EndsWith(".xml", name)
+    return 0
+  end
+  n = text.Number(text.ByteSlice(1, text.ByteLength(name) - 4, name))
+  if value.IsInt(n) n else 0 end
+end

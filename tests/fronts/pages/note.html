@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Note {{Id}}</title><meta name="description" content="One note."></head>
+<body>{{> _header}}<p id="text">{{Text}}</p>
+{{#Errors}}<p class="error">{{Field}}: {{Message}}</p>{{/Errors}}
+<form method="post" action="/notes"><input name="Text" value="{{Form.Text}}" aria-label="Text"><button>Add</button></form>
+</body>
+</html>

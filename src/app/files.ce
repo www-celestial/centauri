@@ -200,6 +200,10 @@ defn upload(e, req, env)
       its most, 400 for a body cut short. With an Idempotency-Key, Resume is what the server holds of it already: the
       body is the rest, from Upload-Offset (0 by default) to Upload-Length (its whole length); an offset that isn't the
       bytes held gets a 409 with the right one, as tus says; the first bytes are checked when they come. *)
+  sent = http.HeaderValue("content-type", req.Headers)
+  if value.IsText(sent) and text.StartsWith("multipart/form-data", text.Lower(text.Trim(sent))) and not ("multipart/form-data" in e.Types)
+    req = FormFile(e, req)?   (* a file of a plain HTML form (forms.ce) *)
+  end
   declared = baseType(http.HeaderValue("content-type", req.Headers))
   if not (declared in [baseType(t) for t in e.Types])
     return Fail(415, "This file is of a type the endpoint doesn't take: $(text.Join(", ", e.Types)).")

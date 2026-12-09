@@ -17,8 +17,8 @@ use std/value
 annotation Get on [defn] many
   (** GET path, answered by the function under it: api.Get and Serve in one label, for an app whose pages don't read
       its contracts (those keep them in their own package, and label @Serve(e.Notes)). The options are those of
-      api.Get, with a capital: @Get("/notes/:id", Out = Note, Role = "member"). The module whose from names the
-      package serves it.
+      api.Get, with a capital: @Get("/notes/:id", Out = Note, Role = "member"), and Page, its template in a front of
+      templates when its path doesn't name it (Page = "note.html"). The module whose from names the package serves it.
 
         @Get("/hello", Role = api.Public)
         hello(r) = {Text: "Hello!"}
@@ -31,10 +31,11 @@ annotation Get on [defn] many
   Name = missing
   Limit = missing
   About = missing
+  Page = missing
 
   defn Collect(label, f, at)
     {Endpoint: api.Get(label.Path, query = label.Query, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
-      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+      Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 
@@ -48,10 +49,11 @@ annotation Post on [defn] many
   Name = missing
   Limit = missing
   About = missing
+  Page = missing
 
   defn Collect(label, f, at)
     {Endpoint: api.Post(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
-      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+      Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 
@@ -64,10 +66,11 @@ annotation Put on [defn] many
   Name = missing
   Limit = missing
   About = missing
+  Page = missing
 
   defn Collect(label, f, at)
     {Endpoint: api.Put(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
-      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+      Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 
@@ -80,10 +83,11 @@ annotation Patch on [defn] many
   Name = missing
   Limit = missing
   About = missing
+  Page = missing
 
   defn Collect(label, f, at)
     {Endpoint: api.Patch(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
-      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+      Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 
@@ -95,10 +99,11 @@ annotation Delete on [defn] many
   Name = missing
   Limit = missing
   About = missing
+  Page = missing
 
   defn Collect(label, f, at)
     {Endpoint: api.Delete(label.Path, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
-      Handler: f, Package: at.Package, File: at.File, Line: at.Line}
+      Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
 

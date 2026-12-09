@@ -13,9 +13,14 @@ use std/sys
 use std/text
 use std/value
 
-(* The media types of the files a page is made of. *)
-mediaTypes = {html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", wasm: "application/wasm", css: "text/css; charset=utf-8",
-  json: "application/json", sites: "application/json", svg: "image/svg+xml", png: "image/png", txt: "text/plain; charset=utf-8"}
+(* The media types of the files a page or a front is made of (those of the IANA registry, as nginx's mime.types gives
+   them for the web's formats). *)
+mediaTypes = {html: "text/html; charset=utf-8", htm: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8",
+  wasm: "application/wasm", css: "text/css; charset=utf-8", json: "application/json", map: "application/json", sites: "application/json",
+  webmanifest: "application/manifest+json", xml: "application/xml; charset=utf-8", txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8",
+  md: "text/markdown; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+  webp: "image/webp", avif: "image/avif", ico: "image/x-icon", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf",
+  pdf: "application/pdf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", zip: "application/zip"}
 
 defn typeOf(name)
   (** The media type of a file by its extension. *)
@@ -69,7 +74,24 @@ defn Shelved(shelf, name, req)
 end
 
 defn Mount(path, shelf, routes)
-  (** The routes with the files of a shelf at a path: index.html at the path, each other file under it. The routes
-      added before keep their paths: an endpoint under the same path is still the endpoint. *)
-  routes then http.Get(path, req -> Shelved(shelf, "index.html", req)) then http.Get("$path/*", req -> Shelved(shelf, if req.Params["*"] == "" "index.html" else req.Params["*"] end, req))
+  (** The routes with the files of a shelf at a path: index.html at the path, each other file under it, and index.html
+      for a path under it that names none of them (MountedName): the page shows its routes at their own addresses
+      (/admin/users). The routes added before keep their paths: an endpoint under the same path is still the endpoint
+      (for a program; a browser that goes to it gets the page, App). *)
+  routes then http.Get(path, req -> Shelved(shelf, "index.html", req)) then http.Get("$path/*", req -> Shelved(shelf, MountedName(shelf, req.Params["*"]), req))
+end
+
+defn MountedName(shelf, rest)
+  (** The file of a shelf that a path under its mount names: itself, or index.html for the mount's own path and for a
+      path that names none of its files and has no extension in its last part, a route of the page, as a server of a
+      single-page app answers (Netlify's /* /index.html 200, Vite's fallback). A file that isn't there stays a 404.
+
+        MountedName({"a.js": 1}, "a.js") --> "a.js"
+        MountedName({"a.js": 1}, "users/7") --> "index.html"
+        MountedName({"a.js": 1}, "b.js") --> "b.js" *)
+  parts = text.Split("/", rest)
+  if rest == "" or (not dict.Has(rest, shelf) and not text.Contains(".", parts[value.Len(parts)]))
+    return "index.html"
+  end
+  rest
 end

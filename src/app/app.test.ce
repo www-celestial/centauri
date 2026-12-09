@@ -91,9 +91,11 @@ defn isInputChecked()
   a = app()?
   bad = ask(a, "POST", "/notes", body = {Text: ""})
   notJson = ask(a, "POST", "/notes", body = "{nope")
-  plain = ask(a, "POST", "/notes", body = "Text=x", kind = "application/x-www-form-urlencoded")
+  plain = ask(a, "POST", "/notes", body = "Text=x", kind = "text/plain")
+  form = ask(a, "POST", "/notes", body = "Text=x", kind = "application/x-www-form-urlencoded")
   p = bodyOf(bad)
   bug.Assert(header("content-type", bad) == "application/problem+json", "Problem Details")
+  bug.Assert(form.Status == 201 and bodyOf(form).Text == "x", "a form read as JSON is: $(form.Status) $(form.Body)")
   bad.Status == 422 and p.errors.Text == "Text of 1 to 100 bytes." and p.status == 422 and notJson.Status == 400 and plain.Status == 415
 end
 
