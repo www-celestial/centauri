@@ -350,6 +350,9 @@ defn second(r, x)
   end
   if got == "recovery"
     note(r, "recovery", "A recovery code was used.", user = st.User, every = 0)
+    noticed(r, st.User, "recovery-used")
+  else if st.Setup == true
+    noticed(r, st.User, "totp-on")
   end
   m = membershipOf(st.User, dict.Get("Tenant", st), env.Db)?
   opened(st.User, m, r, "signin")
@@ -400,6 +403,7 @@ defn totpConfirm(r, x)
     return app.Fail(422, "Check the fields.", fields = {Code: "This code is not the right one."})
   end
   note(r, "totp", "Two-factor turned on.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  noticed(r, r.User.Id, "totp-on")
   factorsOf(r.User.Id, r.Env)
 end
 
@@ -415,6 +419,7 @@ defn totpOff(r, x)
   end
   gone(r.User.Id, r.User.Id, r.Why, r.Env)?
   note(r, "totp", "Two-factor turned off.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  noticed(r, r.User.Id, "totp-off")
   factorsOf(r.User.Id, r.Env)
 end
 
@@ -448,7 +453,7 @@ defn newRecovery(r, x)
   for k in 1..value.Len(codes)
     ops = list.Concat(ops, app.Facts(Recovery, data.New(k), {User: r.User.Id, Hash: recoveryHash(codes[k], r.Env), Created: r.Now}))
   end
-  data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Concat(ops, Changed(r.User.Id, "recovery-codes")), r.Db, by = r.User.Id, why = r.Why)?
   note(r, "recovery", "New recovery codes.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   {Codes: codes}
 end

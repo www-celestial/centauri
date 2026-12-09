@@ -1,0 +1,180 @@
+(** Breached passwords and the notices of a change, on a fork of Cepheus and on SQLite: a new password in a list of
+    leaked ones refused at the sign-up, the change and the reset (a list of the app's own, then the range API of Have I
+    Been Pwned played by a service of the test, which sees 5 digits of the hash only, asked with padding); the service
+    down, allowed or refused as BreachedFail says; and the mail to the user after a change of his password or of his
+    second factor, with the link that sets a new password. *)
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/dict
+use std/encode
+use std/fiber
+use std/http
+use std/list
+use std/net
+use std/result
+use std/sys
+use std/test
+use std/text
+use std/value
+
+App = app.Of([auth.Module()], name = "breached")
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+leaked = "password1234"
+padded = "only padding 99"   (* its suffix is in the answer of the range API, seen 0 times *)
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+hash(p) = text.Upper(encode.Hex(encode.Sha1(p)))
+
+defn refusedEverywhere(t)
+  (** The leaked password refused at the sign-up, the change and the reset, a field named each time; a good one
+      taken. *)
+  bad = t.Anyone().Call(api.SignUp, dict.Put("Password", leaked, ana))
+  bug.Assert(status(bad) == 422 and text.Contains("leaked", bad.Error.Fields.Password), "a sign-up with a leaked password: $bad")
+  a = t.SignUp(ana)?
+  changed = a.Call(api.ChangePassword, {Old: ana.Password, New: leaked})
+  bug.Assert(status(changed) == 422 and text.Contains("leaked", changed.Error.Fields.New), "a change to a leaked password: $changed")
+  t.Anyone().Call(api.Forgot, {Email: ana.Email})?
+  t.RunJobs()?
+  code = t.Code(ana.Email)
+  reset = t.Anyone().Call(api.Reset, {Code: code, Password: leaked})
+  bug.Assert(status(reset) == 422 and text.Contains("leaked", reset.Error.Fields.Password), "a reset to a leaked password: $reset")
+  done = t.Anyone().Call(api.Reset, {Code: code, Password: "a better secret 77"})
+  bug.Assert(result.IsOk(done), "a good one taken, the link still good: $done")
+  result.Ok(true)
+end
+
+defn isRefusedByAList(s)
+  path = "$(test.Temp())/leaked-$(value.Len(dict.Keys(s))).txt"
+  sys.Write(path, "# passwords that leaked\n$leaked\n$(hash("123456")):24230577\n")?
+  t = apptest.Start(App, settings = dict.Put("Breached", "file:$path", s))?
+  refusedEverywhere(t)?
+  bug.Assert(status(t.Anyone().Call(api.SignUp, {Email: "bo@example.com", Password: "PASSWORD1234", Name: "Bo"})) == 422, "a password of the list in other capitals")
+  true
+end
+
+defn isRefusedByAListOnBoth()
+  list.All([isRefusedByAList(s) for s in backends])
+end
+
+defn rangeApi(box)
+  (** The range API of Pwned Passwords in the test: the suffixes of the leaked password's prefix (it seen 3 times),
+      and with Add-Padding, lines seen 0 times, one of them the suffix of padded. Each prefix asked goes to box. *)
+  answer = r -> rangeOf(r, box)
+  http.App() then http.Get("/range/:prefix", answer)
+end
+
+defn rangeOf(r, box)
+  fiber.Send({Prefix: r.Params.prefix, Padding: http.HeaderValue("add-padding", r.Headers)}, box)
+  lines = ["0018A45C4D1DEF81644B54AB7F969B88D65:1"]
+  for p in [leaked, padded]
+    h = hash(p)
+    if text.ByteSlice(1, 5, h) == r.Params.prefix
+      lines = list.Append("$(text.ByteSlice(6, 40, h)):$(if p == leaked 3 else 0 end)", lines)
+    end
+  end
+  http.Plain(text.Join("\r\n", lines))
+end
+
+defn isRefusedByTheRangeApi(s)
+  l = net.Listen(0)?
+  box = fiber.Channel(size = 100)
+  fiber.Spawn(() -> http.Serve(rangeApi(box), listener = l, timeout = 5))
+  url = "http://127.0.0.1:$(net.Port(l))/range/"
+  t = apptest.Start(App, settings = dict.Merge(s, {Breached: "hibp", BreachedUrl: url}))?
+  refusedEverywhere(t)?
+  bug.Assert(result.IsOk(t.Anyone().Call(api.SignUp, {Email: "bo@example.com", Password: padded, Name: "Bo"})), "a suffix of the padding is no leak")
+  asked = []
+  while true
+    got = fiber.Receive(box, timeout = 0)
+    if result.IsErr(got)
+      break
+    end
+    asked = list.Append(got.Value, asked)
+  end
+  bug.Assert(value.Len(asked) >= 5, "the service was asked at each new password: $asked")
+  bug.Assert(list.All([text.ByteLength(a.Prefix) == 5 and a.Padding == "true" for a in asked]), "5 digits of the hash only, with padding: $asked")
+  true
+end
+
+defn isRefusedByTheRangeApiOnBoth()
+  list.All([isRefusedByTheRangeApi(s) for s in backends])
+end
+
+defn isServiceDownAsTheSettingsSay()
+  (* a service that takes the connection and never answers: past BreachedTimeout, the sign-up goes on (allow, the
+     default), or is refused with a 503 (refuse) *)
+  l = net.Listen(0)?
+  url = "http://127.0.0.1:$(net.Port(l))/range/"
+  allowed = apptest.Start(App, settings = {Breached: "hibp", BreachedUrl: url, BreachedTimeout: 500})?
+  bug.Assert(result.IsOk(allowed.SignUp(ana)), "allowed when the service is down")
+  refused = apptest.Start(App, settings = {Breached: "hibp", BreachedUrl: url, BreachedTimeout: 500, BreachedFail: "refuse"})?
+  got = refused.Anyone().Call(api.SignUp, ana)
+  status(got) == 503 and text.Contains("could not be checked", got.Error.Message)
+end
+
+defn isOffByDefaultOutOfProd()
+  auth.BreachedMode({Profile: "test"}) == "off" and auth.BreachedMode({Profile: "prod"}) == "hibp"
+end
+
+(* ---- The notices of a change. *)
+
+code(t, secret) = auth.TotpCode(secret, t.Env.Now(), t.Env)?
+
+defn lastTo(t, email)
+  (** The last mail to an address. *)
+  ms = [m for m in t.Mails() if email in m.To]
+  if value.Len(ms) == 0 missing else ms[value.Len(ms)] end
+end
+
+defn told(t, email, says)
+  (** The last mail to an address after the jobs ran tells this, with the link that sets a new password. *)
+  t.RunJobs()?
+  m = lastTo(t, email)
+  bug.Assert(not value.IsMissing(m) and m.Subject == "A change to your account at breached" and text.Contains(says, m.Text)
+    and text.Contains("http://app.test/reset-password#code=", m.Text) and text.Contains("If it wasn't", m.Text), "a notice that says $says: $m")
+  result.Ok(true)
+end
+
+defn isChangeMailed(s)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  a.Call(api.ChangePassword, {Old: ana.Password, New: "a better secret 77"})?
+  told(t, ana.Email, "The password of your account at breached changed.")?
+  (* the link of the notice sets a new password, and every session ends *)
+  back = t.Anyone().Call(api.Reset, {Code: t.Code(ana.Email), Password: "taken back 4242"})
+  bug.Assert(result.IsOk(back) and status(a.Call(api.Me)) == 401, "the link of the notice takes the account back: $back")
+  told(t, ana.Email, "was set again, by the link of a mail")?
+  b = t.SignIn(ana.Email, "taken back 4242")?
+  st = b.Call(api.TotpStart)?
+  b.Call(api.TotpConfirm, {Code: code(t, st.Secret)})?
+  told(t, ana.Email, "Two-factor sign-in with an authenticator app was turned on")?
+  t.Advance(31)
+  b.Call(api.NewRecovery, {Code: code(t, st.Secret)})?
+  told(t, ana.Email, "New recovery codes were made")?
+  t.Advance(31)
+  b.Call(api.TotpOff, {Code: code(t, st.Secret)})?
+  told(t, ana.Email, "Two-factor sign-in was turned off")?
+  true
+end
+
+defn isChangeMailedOnBoth()
+  list.All([isChangeMailed(s) for s in backends])
+end
+
+defn isNoticeInTheUsersLanguage()
+  t = apptest.Start(App, settings = {Langs: "en,fr"})?
+  a = t.SignUp(ana)?
+  a.Call(api.SetLang, {Lang: "fr"})?
+  a.Call(api.ChangePassword, {Old: ana.Password, New: "a better secret 77"})?
+  t.RunJobs()?
+  m = lastTo(t, ana.Email)
+  m.Subject == "Un changement sur votre compte breached" and text.Contains("Le mot de passe de votre compte breached a changé.", m.Text)
+end

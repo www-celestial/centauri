@@ -1,0 +1,154 @@
+(* Breached passwords: a new password (a sign-up, a change, a reset by the link of a mail) is refused when it is in a list
+   of passwords that leaked, as OWASP ASVS 5.0 asks (6.2.12) and NIST SP 800-63B (5.1.1.2) before it. Two sources, by
+   the setting Breached:
+
+   - hibp: the range API of Have I Been Pwned's Pwned Passwords, under k-anonymity: the SHA-1 of the password is
+     computed here, only its first 5 hexadecimal digits leave, and the service gives back the suffixes of every hash of
+     its corpus that starts with them (about 800), with how often each was seen; the password's own suffix is looked
+     for among them here. With Add-Padding the answer is padded with suffixes seen 0 times, ignored, so that its size
+     tells nothing of the prefix either. The protocol is Junade Ali's (Cloudflare, 2018), studied by Li, Pal, Ali,
+     Sullivan, Chatterjee and Ristenpart, "Protocols for Checking Compromised Credentials", ACM CCS 2019; the client is
+     the one of Spring Security's HaveIBeenPwnedRestApiPasswordChecker (Apache-2.0), written again in Cesia. BreachedUrl
+     points at a mirror of one's own (the corpus downloaded, served by the same API), BreachedTimeout bounds the wait,
+     and BreachedFail says what a sign-up does when the service can't answer: allow it (the default, counted and
+     logged) or refuse it, with a 503 that says so.
+   - file:PATH: a list of one's own, read once by each process: a password a line, as Django's CommonPasswordValidator
+     reads its list (BSD), compared as typed and in small letters, or a SHA-1 in hexadecimal a line, as the files of
+     Pwned Passwords give them (HASH or HASH:COUNT). Lines starting with # are comments.
+
+   off checks nothing. Its default is hibp in the profile prod, off in dev and test, which call no service. *)
+use src/app
+use std/dict
+use std/encode
+use std/fiber
+use std/http
+use std/log
+use std/metrics
+use std/result
+use std/sys
+use std/text
+use std/tls
+use std/value
+
+(* The SHA-1 of a text in capital hexadecimal, as Pwned Passwords writes it. *)
+sha1Hex(s) = text.Upper(encode.Hex(encode.Sha1(s)))
+
+(** The source of the check of a new password that the settings give: "hibp", "file:PATH" or "off"; Breached unset is
+    hibp in prod, off in dev and test.
+
+      BreachedMode({Profile: "prod"}) --> "hibp"
+      BreachedMode({Profile: "dev"}) --> "off"
+      BreachedMode({Profile: "dev", Breached: "file:words.txt"}) --> "file:words.txt" *)
+BreachedMode(s) = if value.IsText(dict.Get("Breached", s)) s.Breached else if s.Profile == "prod" "hibp" else "off" end
+
+defn isHash(line)
+  (** Is a line of a list a SHA-1 in hexadecimal, alone or followed by :COUNT? *)
+  h = text.Split(":", line)[1]
+  text.ByteLength(h) == 40 and value.IsMissing(text.ByteFindAny("0123456789abcdefABCDEF", 1, h, not = true))
+end
+
+defn BreachedList(source)
+  (** The set of a list of passwords, from its text: a map of the SHA-1 of each (capital hexadecimal) to true. A line
+      is a password, or the SHA-1 of one (HASH or HASH:COUNT, as Pwned Passwords gives them); empty lines and those
+      starting with # are skipped.
+
+        set = BreachedList("# leaked\npassword123456\n7C4A8D09CA3762AF61E59520943DC26494F8941B:24230577\n")
+        [dict.Has(sha1Hex("password123456"), set), dict.Has(sha1Hex("123456"), set), value.Len(dict.Keys(set))] --> [true, true, 2] *)
+  out = dict.Dict()
+  for raw in text.Split("\n", source)
+    line = text.Trim(raw)
+    if line != "" and not text.StartsWith("#", line)
+      out[if isHash(line) text.Upper(text.Split(":", line)[1]) else sha1Hex(line) end] = true
+    end
+  end
+  out
+end
+
+defn LoadBreached(env)
+  (** The list of the setting Breached = file:PATH, read and kept by the process (env.Own) the first time: an Ok of its
+      set, or an Err that names the file; an Ok of missing for another source. *)
+  mode = BreachedMode(env.Settings)
+  if not text.StartsWith("file:", mode)
+    return result.Ok(missing)
+  end
+  kept = fiber.Recall("auth.breached", 0, env.Own)
+  if value.IsDict(kept)
+    return result.Ok(kept)
+  end
+  path = text.ByteSlice(6, text.ByteLength(mode), mode)
+  got = sys.Read(path)
+  if result.IsErr(got)
+    return result.Err({Kind: "api", Message: "APP_BREACHED: the list $path can't be read: $(dict.GetOr("Message", "", got.Error))"})
+  end
+  set = BreachedList(got.Value)
+  fiber.Remember("auth.breached", set, 1e300, env.Own)
+  result.Ok(set)
+end
+
+defn rangeHas(body, suffix)
+  (** Does an answer of the range API (SUFFIX:COUNT a line) hold this suffix, seen at least once: a line of padding has
+      a count of 0.
+
+        rangeHas("0018A45C4D1DEF81644B54AB7F969B88D65:1\r\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:0\r\n", "1E4C9B93F3F0682250B6CF8331B7EE68FD8") --> false *)
+  for raw in text.Split("\n", body)
+    line = text.Trim(raw)
+    at = text.ByteFind(":", 1, line)
+    if not value.IsMissing(at) and text.Upper(text.ByteSlice(1, at - 1, line)) == suffix
+      return text.Number(text.Trim(text.ByteSlice(at + 1, text.ByteLength(line), line))) != 0
+    end
+  end
+  false
+end
+
+defn askRange(hash, s)
+  (** The range API asked for the prefix of a hash: an Ok of whether its suffix is there, or an Err when the service
+      couldn't answer in time or answered something else than its list. *)
+  url = "$(s.BreachedUrl)$(text.ByteSlice(1, 5, hash))"
+  secure = if text.StartsWith("https://", url) tls.Client(tls.Open()?) else missing end
+  got = http.Fetch(url, headers = [{Name: "add-padding", Value: "true"}, {Name: "user-agent", Value: "centauri-breached-check"}],
+    secure = secure, timeout = s.BreachedTimeout / 1000, maxBody = 1048576)?
+  if got.Status != 200
+    return result.Err({Kind: "http", Message: "the range API answered $(got.Status)"})
+  end
+  result.Ok(rangeHas(got.Body, text.ByteSlice(6, 40, hash)))
+end
+
+defn Breached(password, env)
+  (** Is a password in a list of leaked passwords: an Ok of true or false, or an Err when the source couldn't be read
+      (the service of the range API silent, slow or wrong; the file missing). *)
+  s = env.Settings
+  mode = BreachedMode(s)
+  if mode == "off"
+    return result.Ok(false)
+  end
+  hash = sha1Hex(password)
+  if text.StartsWith("file:", mode)
+    set = LoadBreached(env)?
+    return result.Ok(dict.Has(hash, set) or dict.Has(sha1Hex(text.Lower(text.Trim(password))), set))
+  end
+  askRange(hash, s)
+end
+
+defn checkedPassword(password, field, r)
+  (** A new password checked against the leaked ones: an Ok, a 422 naming field when it is one of them, or when the
+      source couldn't be read and BreachedFail is refuse, a 503; with allow, the password passes, the failure counted
+      (centauri_breached_total{result="unchecked"}) and logged once a minute. *)
+  got = Breached(password, r.Env)
+  if result.IsErr(got)
+    metrics.Add("centauri_breached_total", labels = {result: "unchecked"})
+    if app.Fresh("breached unchecked", 60, r.Env.State)
+      log.Warn("a new password was not checked against the leaked ones", {Source: BreachedMode(r.Settings), Error: dict.GetOr("Message", "", got.Error)})
+    end
+    if r.Settings.BreachedFail == "refuse"
+      return app.Fail(503, "The password could not be checked against the leaked ones: try again in a moment.")
+    end
+    return result.Ok(true)
+  end
+  if got.Value
+    metrics.Add("centauri_breached_total", labels = {result: "found"})
+    note(r, "breached", "A new password was refused: it is in a list of leaked passwords.")
+    return app.Fail(422, "Check the fields.", fields = dict.Dict([{Key: field, Value: "This password is in a list of leaked passwords: choose another."}]))
+  end
+  metrics.Add("centauri_breached_total", labels = {result: "clean"})
+  result.Ok(true)
+end

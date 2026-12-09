@@ -289,7 +289,7 @@ defn passkeyAdd(r, x)
   if value.IsMissing(handleOf(r.User.Id, r.Db)?)
     ops = list.Append(data.Add(r.User.Id, User.Handle, c.Handle), ops)
   end
-  done = data.Write(ops, r.Db, by = r.User.Id, why = r.Why)
+  done = data.Write(list.Concat(ops, Changed(r.User.Id, "passkey-added")), r.Db, by = r.User.Id, why = r.Why)
   if result.IsErr(done) and done.Error.Code == "unique"
     return app.Fail(409, "This passkey is kept already.")
   end
@@ -327,7 +327,7 @@ defn passkeyRemove(r)
   if dict.GetOr("Hash", "", u) == "" and value.Len(passkeysOf(r.User.Id, r.Db)?) <= 1 and value.Len(identitiesOf(r.User.Id, r.Db)?) == 0
     return app.Fail(409, "This is your last way to sign in: add another first.")
   end
-  data.Write(app.Gone(Passkey, id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Concat(app.Gone(Passkey, id, r.Db)?, Changed(r.User.Id, "passkey-removed")), r.Db, by = r.User.Id, why = r.Why)?
   note(r, "passkey", "A passkey was taken away: $(dict.GetOr("Name", "", p)).", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   result.Ok(missing)
 end

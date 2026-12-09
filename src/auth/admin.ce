@@ -103,6 +103,9 @@ defn adminResetFactors(r, x)
     end
   end
   note(r, "factors-reset", "The second factors of user $id were taken away (TOTP $(x.Totp), passkeys $(x.Passkeys)).", user = r.User.Id, every = 0)
+  if x.Totp or x.Passkeys
+    noticed(r, id, "factors-reset")
+  end
   result.Ok(missing)
 end
 

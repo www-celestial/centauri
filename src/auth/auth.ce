@@ -38,6 +38,10 @@ Settings = {
   OwnerRoles: check.Text(1, 400, optional = true, default = "owner"),
   MemberRoles: check.Text(1, 400, optional = true, default = "member"),
   PasswordMin: check.Int(12, 128, optional = true, default = 12),
+  Breached: check.Text(3, 1000, optional = true),   (* hibp, file:PATH or off; unset, hibp in prod and off else (breached.ce) *)
+  BreachedUrl: check.Text(8, 1000, optional = true, default = "https://api.pwnedpasswords.com/range/"),
+  BreachedTimeout: check.Int(100, 60000, optional = true, default = 2000),
+  BreachedFail: check.OneOf(["allow", "refuse"], optional = true, default = "allow"),
   SessionIdle: check.Int(60, 31536000, optional = true, default = 28800),
   SessionMax: check.Int(60, 31536000, optional = true, default = 2592000),
   LockAfter: check.Int(1, 1000, optional = true, default = 5),
@@ -87,7 +91,9 @@ Settings = {
     when the sign-up answers the same for every address (SignUpAnswer neutral); ChangeEmail the link to a new address,
     EmailChanged the notice to the old one ({New} the new address, {Days} the life of its link that takes the change
     back), ExportReady the mail of an export ready (its Link the page ExportPage), Goodbye the mail of the end of an
-    account (no Link). *)
+    account (no Link), Changed the notice of a change that guards the account (notices.ce: {What}, one of Changes,
+    {Change} what changed in the user's words, {Fix} what to do if it wasn't him, {Link} the link that sets a new
+    password, empty when Passwords is off). *)
 Mails = {
   Check: x -> {Subject: x.Say("Check your e-mail address for {App}"), Text: x.Say("Hello {Name},\n\nTo check that this address is yours, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't sign up for {App}, ignore this mail.\n")},
   Reset: x -> {Subject: x.Say("A new password for {App}"), Text: x.Say("Hello {Name},\n\nTo set a new password, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, ignore this mail: your password stays as it is.\n")},
@@ -96,6 +102,7 @@ Mails = {
   ChangeEmail: x -> {Subject: x.Say("Confirm your new e-mail address for {App}"), Text: x.Say("Hello {Name},\n\nTo make this address the one of your account at {App}, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, ignore this mail: nothing changes.\n")},
   EmailChanged: x -> {Subject: x.Say("The e-mail address of your account at {App} changed"), Text: x.Say("Hello {Name},\n\nThe address of your account at {App} is now {New}. If you didn't make this change, open this link within {Days} days to take it back; every session of your account will end:\n\n{Link}\n")},
   ExportReady: x -> {Subject: x.Say("Your data from {App} is ready"), Text: x.Say("Hello {Name},\n\nThe export of your data that you asked for is ready. Sign in and download it here within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, change your password.\n")},
+  Changed: x -> {Subject: x.Say("A change to your account at {App}"), Text: x.Say("Hello {Name},\n\n{Change}\n\n{Fix}\n")},
   Goodbye: x -> {Subject: x.Say("Your account at {App} is deleted"), Text: x.Say("Hello {Name},\n\nYour account at {App} is deleted, and your data is erased. Goodbye, and thank you.\n\nIf you didn't ask for it, answer this mail.\n")},
 }
 
@@ -125,7 +132,8 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
     jobs.Kind("centauri.email-notice", check.Record({User: check.Id(), Email: check.Email(), New: check.Email()}), (job, env) -> noticeJob(job, env, m.EmailChanged), tries = 10, lease = 120),
     jobs.Kind("centauri.export", check.Record({User: check.Id()}), (job, env) -> exportJob(job, env, m.ExportReady, mine, person), tries = 5, lease = 600, most = 3600),
     jobs.Kind("centauri.erase", check.Record({User: check.Id()}), (job, env) -> eraseJob(job, env, mine, person, goodbye), tries = 10, lease = 600, most = 3600),
-    jobs.Kind("centauri.erase-tenant", check.Record({Tenant: check.Id()}), (job, env) -> eraseTenantJob(job, env), tries = 10, lease = 600, most = 3600), goodbye]
+    jobs.Kind("centauri.erase-tenant", check.Record({Tenant: check.Id()}), (job, env) -> eraseTenantJob(job, env), tries = 10, lease = 600, most = 3600), goodbye,
+    jobs.Kind(changedKind.Name, changedArgs, (job, env) -> changedJob(job, env, m.Changed), tries = 10, lease = 120)]
   kinds = {Check: checking, Reset: resetting, Taken: taken, Invite: inviting, Email: own[1], Notice: own[2], Export: own[3], Erase: own[4], TenantErase: own[5]}
   sense = if value.IsMissing(person) [] else sensitive end
   mineServe = [app.Serve(api.Reauthenticate, reauthenticate), app.Serve(profile, r -> profileOf(r.User.Id, person, r.Db)),
@@ -156,11 +164,22 @@ end
 
 defn verified(env)
   (** The settings of the accounts at the start: a neutral sign-up needs addresses checked before a session (it can't
-      give one to an address it doesn't tell is new), each provider of SignInWith its settings, and mails their
-      transport. *)
+      give one to an address it doesn't tell is new), each provider of SignInWith its settings, the source of the
+      leaked passwords (a list read), and mails their transport. *)
   s = env.Settings
   if s.SignUpAnswer == "neutral" and s.EmailCheck != "required"
     return result.Err(["APP_SIGN_UP_ANSWER: neutral needs APP_EMAIL_CHECK=required: a sign-up that answers the same for a new address and a taken one gives a session to neither."])
+  end
+  mode = BreachedMode(s)
+  if not (mode == "hibp" or mode == "off" or (text.StartsWith("file:", mode) and text.ByteLength(mode) > 5))
+    return result.Err(["APP_BREACHED: hibp, file:PATH or off, not $mode."])
+  end
+  if not (text.StartsWith("https://", s.BreachedUrl) or text.StartsWith("http://", s.BreachedUrl))
+    return result.Err(["APP_BREACHED_URL: the http:// or https:// address of a range API of Pwned Passwords, ending where the 5 digits go."])
+  end
+  listed = LoadBreached(env)
+  if result.IsErr(listed)
+    return result.Err([listed.Error.Message])
   end
   wrong = verifiedProviders(env)
   if value.Len(wrong) > 0
@@ -338,6 +357,7 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     if text.ByteLength(x.Password) < s.PasswordMin
       return app.Fail(422, "Check the fields.", fields = {Password: "A password of $(s.PasswordMin) to 128 bytes."})
     end
+    checkedPassword(x.Password, "Password", r)?
     hash = hashed(x.Password, env)?
   end
   now = env.Now()
@@ -589,7 +609,8 @@ defn endSession(r)
 end
 
 defn changePassword(r, x)
-  (** POST /auth/password: the old password checked, the new one hashed, the user's other sessions ended. *)
+  (** POST /auth/password: the old password checked, the new one checked against the leaked ones and hashed, the
+      user's other sessions ended, and the notice of the change mailed to him. *)
   env = r.Env
   if r.Settings.Passwords == "off"
     return app.Fail(403, "Signing in with a password is off: use a passkey or a provider.")
@@ -602,8 +623,9 @@ defn changePassword(r, x)
     failing("login:$(u.Email)", failureOf("login:$(u.Email)", env.Db)?, r)
     return app.Fail(403, "The old password is not this one.")
   end
+  checkedPassword(x.New, "New", r)?
   hash = hashed(x.New, env)?
-  data.Write([data.Expect(r.User.Id, User.Hash, u.Hash), data.Add(r.User.Id, User.Hash, hash)], r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Concat([data.Expect(r.User.Id, User.Hash, u.Hash), data.Add(r.User.Id, User.Hash, hash)], Changed(r.User.Id, "password")), r.Db, by = r.User.Id, why = r.Why)?
   EndSessions([s.Id for s in SessionsOf(r.User.Id, r.Db)? if s.Id != r.User.Session], r.User.Id, r.Why, r.Db)?
   note(r, "password", "The password changed.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   result.Ok(missing)
@@ -770,8 +792,8 @@ defn forgot(r, x, kinds)
 end
 
 defn resetPassword(r, x)
-  (** POST /auth/reset: the new password, the code ended, the address checked (the mail reached it), every session of
-      the user ended, and a new one. *)
+  (** POST /auth/reset: the new password (checked against the leaked ones), the code ended, the address checked (the
+      mail reached it), every session of the user ended, a new one, and the notice of the change mailed to him. *)
   env = r.Env
   s = r.Settings
   if r.Settings.Passwords == "off"
@@ -786,8 +808,9 @@ defn resetPassword(r, x)
   if value.IsMissing(u) or u.Disabled == true
     return app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
   end
+  checkedPassword(x.Password, "Password", r)?
   hash = hashed(x.Password, env)?
-  ops = list.Concat(c.Gone, [data.Expect(c.User, User.Hash, u.Hash), data.Add(c.User, User.Hash, hash)])
+  ops = list.Concat(list.Concat(c.Gone, [data.Expect(c.User, User.Hash, u.Hash), data.Add(c.User, User.Hash, hash)]), Changed(c.User, "password-reset"))
   if value.IsMissing(dict.Get("Checked", u))
     ops = list.Append(data.Add(c.User, User.Checked, env.Now()), ops)
   end

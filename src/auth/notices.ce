@@ -1,0 +1,85 @@
+(* The notices of a change that guards an account: a mail to the user after his password changed or was set again by
+   the link of a mail, after his second factor was turned on or off, his recovery codes made again or one of them used,
+   a passkey added or taken away, or his factors taken away by a super-admin, as OWASP ASVS 5.0 asks (V6: a user is told
+   of each change of his ways in) and as GitHub's and Google's security mails do. The mail says what changed and what
+   to do if it wasn't him: a link to set a new password (Reset's, good ResetTime seconds), which ends every session of
+   his account; with Passwords off, to sign in, end his other sessions and look at his factors. The job of the mail is
+   written in the group of the change when the change is one group (a password), else just after it. *)
+use src/app/data
+use src/app
+use src/jobs
+use std/check
+use std/dict
+use std/math
+use std/result
+use std/value
+
+(** The changes that a notice tells of. *)
+Changes = ["password", "password-reset", "totp-on", "totp-off", "recovery-codes", "recovery-used", "passkey-added", "passkey-removed", "factors-reset"]
+
+(* The kind of the job of a notice, for Later: the module makes the one that runs, of the same name and shape, with the
+   app's texts. *)
+changedArgs = check.Record({User: check.Id(), What: check.OneOf(Changes)})
+changedKind = jobs.Kind("centauri.changed", changedArgs, (job, env) -> result.Ok(missing), tries = 10, lease = 120)
+
+(** The facts of the job of a notice to a user of a change (one of Changes), to write in the group of the change.
+
+      value.Len(Changed(7, "password")) > 0 --> true *)
+Changed(user, what) = jobs.Later(changedKind, {User: user, What: what})
+
+defn noticed(r, user, what)
+  (** The job of a notice, written alone just after a change that took several groups: a notice lost when the process
+      dies between them is the price. *)
+  got = data.Write(Changed(user, what), r.Env.Db, why = r.Why)
+  if result.IsErr(got)
+    note(r, "notice-lost", "The notice of a change ($what) was not written.", user = user, every = 0)
+  end
+end
+
+defn changeSaid(what, say)
+  (** What changed, in the user's words, said by say (Say in his language). *)
+  if what == "password"
+    return say("The password of your account at {App} changed.")
+  else if what == "password-reset"
+    return say("The password of your account at {App} was set again, by the link of a mail.")
+  else if what == "totp-on"
+    return say("Two-factor sign-in with an authenticator app was turned on for your account at {App}.")
+  else if what == "totp-off"
+    return say("Two-factor sign-in was turned off for your account at {App}: your password alone opens it now.")
+  else if what == "recovery-codes"
+    return say("New recovery codes were made for your account at {App}; the old ones work no more.")
+  else if what == "recovery-used"
+    return say("A recovery code was used to sign in to your account at {App}.")
+  else if what == "passkey-added"
+    return say("A passkey was added to your account at {App}.")
+  else if what == "passkey-removed"
+    return say("A passkey was taken away from your account at {App}.")
+  end
+  say("An administrator took away the second factors of your account at {App}.")
+end
+
+defn changedJob(job, env, texts)
+  (** The job of a notice: a code that sets a new password made (when the app has passwords), then the mail, in the
+      user's language. A user disabled or gone gets nothing. *)
+  u = data.Get(User, job.User, env.Db)?
+  if value.IsMissing(u) or u.Disabled == true
+    return result.Ok(missing)
+  end
+  s = env.Settings
+  x = {What: job.What, Email: u.Email, Name: fieldOr("Name", "", u), App: env.App.Name, Hours: math.Ceil(s.ResetTime / 3600), Link: ""}
+  if s.Passwords == "on"
+    c = newCode(job.User, "reset", s.ResetTime, env)
+    data.Write(c.Ops, env.Db, why = env.Why)?
+    x.Link = link(env, s.ResetPage, c.Code)
+  end
+  lang = dict.Get("Lang", u)
+  chosen = if value.IsText(lang) and lang in env.Words.Langs lang else env.Words.Lang end
+  say = t -> app.SayIn(env, chosen, t, args = x)
+  x.Change = changeSaid(job.What, say)
+  if s.Passwords == "on"
+    x.Fix = say("If it was you, there is nothing to do. If it wasn't, open this link within {Hours} hours to set a new password: every session of your account will end. Then sign in, and look at your second factor and your passkeys.\n\n{Link}")
+  else
+    x.Fix = say("If it was you, there is nothing to do. If it wasn't, sign in, end every other session of your account, and look at your second factor and your passkeys.")
+  end
+  mailedTo(u.Email, u, texts, x, env)
+end
