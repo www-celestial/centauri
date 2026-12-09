@@ -117,13 +117,7 @@ the database is a fork, which holds no file: the parts are then facts of the for
 | another office's scan, by its id | `app.Own` (404) | `isOtherTenantsFileHidden`, `apptest.Isolated` |
 | a range that wraps or overflows | a range read as one of numbers of 15 digits at most; past the end a `416` | `isStoredByPartsAndReadByRanges` |
 
-## 6. What it costs
-
-Measured on this machine, a real Cepheus server on its SSD, 21 runs (2026-11-26, load 1.3 to 2.9): a scan of 10 MiB
-of random bytes (which no compression shrinks) is stored in 274 ms [210, 2986] (38 MB/s: ten parts, each forced to
-the disk), read back whole in 51 ms [46, 56] (207 MB/s), and a range of 64 KiB in its middle in 0.9 ms [0.9, 1.1]. The
-first number carries ten `fsync`s of the vault; Spring with S3 would carry the round trips to S3 instead (not measured
-here).
+## 6. An upload cut on the way
 
 An upload cut on the way goes on from the bytes the app holds, sent with an `Idempotency-Key` (the headers of the tus
 protocol, on this same endpoint), and a download cut goes on by `Range` and `If-Range`: [When the connection

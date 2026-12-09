@@ -445,5 +445,4 @@ header fait pour injecter ; une traduction avec du balisage ; une action de l'é
 dessinée en français avec la bande de Ceres), et le test dans un navigateur avec `LANG=fr`
 (`examples/invoices/tools/admin-shot.ce`), qui joue chaque étape en français.
 
-Suite : [Vitesse](speed.md), où sont mesurés la taille des pages, leur premier affichage et leurs frames (les images
-que l'écran dessine l'une après l'autre).
+Suite : [Télémétrie](telemetry.md).

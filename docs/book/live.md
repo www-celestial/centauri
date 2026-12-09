@@ -92,11 +92,7 @@ the rest is the body (or the query of a GET).
   at its time (`isEndedBySignOut`).
 - Another office's rows never come: the office of the user is in the question the server writes.
 
-## 5. What it costs
-
-A write seen by a page on this machine, through the watch, `std/live` and a WebSocket: 0.12 ms [0.11, 0.12] (median
-of 20 writes, 21 runs, a fork in the program; `bench/month.ce`). Through a Cepheus server, add its `fsync` and the
-delivery of its watch (19 µs, measured by Cepheus).
+## 5. When the connection breaks
 
 A break of the page's connection is no end of its screen: the app keeps it two minutes, the page comes back to it and
 gets every change of the break, once; past that it gets the answers again. What it takes is in

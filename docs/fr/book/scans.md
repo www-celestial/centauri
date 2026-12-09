@@ -131,14 +131,7 @@ du fork, et le code est le même.
 | le scan d'un autre cabinet, par son id | `app.Own` (404) | `isOtherTenantsFileHidden`, `apptest.Isolated` |
 | une plage dont les nombres repartent à zéro ou débordent | une plage lue comme faite de nombres de 15 chiffres au plus ; après la fin, un `416` | `isStoredByPartsAndReadByRanges` |
 
-## 6. Ce que ça coûte
-
-Mesuré sur cette machine, avec un vrai serveur Cepheus sur son SSD, 21 exécutions (2026-11-26, charge de 1,3 à 2,9) :
-un scan de 10 MiB d'octets aléatoires (qu'aucune compression ne réduit) est rangé en 274 ms [210 ; 2 986] (38 MB/s :
-dix parties, chacune forcée sur le disque), relu en entier en 51 ms [46 ; 56] (207 MB/s), et une plage de 64 KiB en
-son milieu en 0,9 ms [0,9 ; 1,1]. Le premier nombre porte dix `fsync` du vault (l'appel système qui attend que les
-octets soient vraiment sur le disque) ; Spring avec S3 porterait à la place les allers-retours vers S3 (non mesurés
-ici).
+## 6. Un envoi coupé en route
 
 Un envoi coupé en route reprend à partir des octets que l'application a, envoyé avec une `Idempotency-Key` (les
 headers du protocole tus, sur ce même endpoint), et un téléchargement coupé reprend par `Range` et `If-Range` :

@@ -18,6 +18,29 @@ cette langue (*factures* trouve *facture*), et gardés dans l'index de chaque ba
 plugin `cepheus_search`), le `tsvector` de PostgreSQL avec un index GIN, le `FULLTEXT` de MySQL, le FTS5 de SQLite. Les
 factures trouvent un client par son nom, et une facture par le nom à qui elle est facturée :
 
+```cesia norun hide=code
+(* For the check of this page: the packages its code uses, and the names it takes from the invoices of
+   examples/invoices, unknown here. *)
+use deps/www-celestial/centauri/src/admin
+use deps/www-celestial/centauri/src/admin/pages
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
+use deps/www-celestial/centauri/src/auth
+use deps/www-celestial/centauri/src/flags
+use deps/www-celestial/centauri/src/hooks
+use deps/www-celestial/centauri/src/jobs
+use deps/www-celestial/ceres/src/web
+use std/check
+use std/json
+ExportCountry = json.Parse("{}")!
+Module = json.Parse("{}")!
+Report = json.Parse("{}")!
+Roles = json.Parse("{}")!
+SearchOf = json.Parse("{}")!
+Settings = json.Parse("{}")!
+```
+
 ```cesia norun
 (* src/invoices/kinds.ce *)
 Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), Search: data.Text(), Email: data.Text(),
@@ -46,7 +69,7 @@ ou un `app.Searchable` qui en dit plus.
 Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", path = id -> "/clients/$id"),
   app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id")])
 App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]),
-  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings, defaults = {...})
+  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings)
 ```
 
 `label` nomme le kind dans une page ; `path` donne l'adresse de la page d'un résultat ; `role` le rôle dont les
@@ -72,7 +95,7 @@ Marked = check.Record({Text: check.Text(0, 2000), Marks: check.List(check.List(c
 SearchHit = check.Record({Kind: check.Text(1, 100), Label: check.Text(0, 100), Id: check.Id(), Title: Marked, Snippet: Marked,
   Score: check.Float(-1e15, 1e15), Path: check.Text(0, 2000, optional = true)})
 SearchQuery = check.Record({Q: check.Text(0, 200), Kinds: check.Text(0, 1000, optional = true), After: check.Text(0, 4096, optional = true)})
-Search = SearchOf()   (* GET /search, tout utilisateur connecté, 20 résultats par page, 120 appels par minute *)
+Search = SearchOf()   (* GET /search, any user signed in, 20 hits a page, 120 calls a minute *)
 ```
 
 `api.SearchOf(path, role, size, limit)` en fait un autre : `app.Search(kinds, endpoint = api.SearchOf(path = "/find",
@@ -118,8 +141,14 @@ data.Snippet("The invoice of March is late; pay it.", "late", "en").Marks --> [[
 Le `web.SearchBox` de Ceres est le champ, et `web.Searching` le branche sur cet endpoint en une ligne, dans n'importe
 quelle page Ceres de l'app :
 
+```cesia norun hide=code
+(* For the check of this page: the page of the example, unknown here. *)
+use std/json
+p = json.Parse("{}")!
+```
+
 ```cesia norun
-web.Header("Factures", actions = [web.SearchBox(web.Searching(p), hint = "/")])
+web.Header("Invoices", actions = [web.SearchBox(web.Searching(p), hint = "/")])
 ```
 
 Le texte part vers `GET /search` une fois que la frappe s'est posée un quart de seconde, les résultats arrivent dans une
@@ -143,6 +172,12 @@ pages d'admin (`/data/invoice/65539`). La page *Données* de l'admin a son champ
 kinds ; `/` y amène le focus. La page d'admin des factures elles-mêmes, *Impayées*, en a un pour les factures seules,
 par `Kinds`, un résultat ouvert dans le navigateur de données ([Les pages d'admin](admin.md)) :
 
+```cesia norun hide=code
+(* For the check of this page: the page of the example, unknown here. *)
+use std/json
+p = json.Parse("{}")!
+```
+
 ```cesia norun
 (* examples/invoices/admin/page.ce *)
 web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
@@ -151,12 +186,19 @@ web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(
 
 ## 8. Tests
 
+```cesia norun hide=code
+(* For the check of this page: the office of the tests of examples/invoices, unknown here. *)
+use std/json
+accountant = json.Parse("{}")!
+office = json.Parse("{}")!
+```
+
 ```cesia norun
-(* examples/invoices/tests/invoices.test.ce : le cabinet d'Ada, ses clients Ada Martin et Élodie Bo, trois factures *)
+(* examples/invoices/tests/invoices.test.ce: the office of Ada, her clients Ada Martin and Élodie Bo, three invoices *)
 s = office()?
-s.Ada.Call(api.Search, {Q: "martin"})?.Total --> 4             (* son client et ses trois factures *)
+s.Ada.Call(api.Search, {Q: "martin"})?.Total --> 4             (* her client and his three invoices *)
 s.Ada.Call(api.Search, {Q: "elodie"})?.Rows[1].Title.Text --> "Élodie Bo"
-accountant(s)?.Call(api.Search, {Q: "martin"})?.Total --> 3    (* les factures : un comptable ne lit pas les clients *)
+accountant(s)?.Call(api.Search, {Q: "martin"})?.Total --> 3    (* the invoices: an accountant doesn't read the clients *)
 s.T.Super()?.Call(api.AdminSearch, {Q: "martin", Kinds: "invoice"})?.Total --> 3
 ```
 

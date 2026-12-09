@@ -221,26 +221,10 @@ Each threat with its test, in `tests/issues.test.ce`:
 
 ## 9. Beside Sentry and GlitchTip
 
-What it costs, measured by `bench/issues.ce` in the program, without the network (7 rounds of 2,000 calls, the order
-alternated, the time of the recorder's grouping and writes counted in; pinned to one physical core, a load of 5 to 6
-on 8 cores from other work, each run in a scope of 3 GB):
-
-| a call | `APP_ISSUES=off` | on |
-|---|---|---|
-| a request that answers 200 | 22.1 µs [14.0, 27.3] | 19.1 µs [14.8, 25.2]: the same (Mann-Whitney, p = 0.62) |
-| a request whose `Err` is a 500 | 36.2 µs [29.5, 46.7] | 98.8 µs [88.6, 313.7] (p < 0.001) |
-| an error of a page, with its stack | 0.6 µs | 170.2 µs [65.2, 416.9] (p < 0.001) |
-
-Medians [min, max]. A request that answers pays nothing: beside Centauri's main on `bench/micro.ce`, the seven
-requests of that bench show no difference the measure can see (p from 0.05 to 0.90, and the one at 0.05 faster on
-this side). An error pays its masking, its fingerprint and its share of the writes, 60 to 170 µs, once. An issue keeps
-375 to 693 bytes of values in Cepheus, a sample 281 on average.
-
-What each groups, on one set of 29 real-looking errors of 14 bugs (numbers, ids, quoted keys, addresses, tokens; the
-corpus and its replay are in the job's notes of measure): Centauri makes **14** issues; the rules of Sentry's
-parameterization (its source, `parameterization.py`, replayed by hand on the message, with no stack) make **18**,
-splitting a quoted key, a token and an id like `user42`; GlitchTip, which hashes the title as it came, makes **29**, one
-an event. None merged two bugs.
+A request that answers pays nothing for the issues; an error pays its masking, its fingerprint and its share of the
+writes, once. On real-looking errors full of numbers, ids, quoted keys, addresses and tokens, Centauri makes one issue a
+bug; the rules of Sentry's parameterization split a quoted key, a token or an id like `user42` into issues of their
+own, and GlitchTip, which hashes the title as it came, makes one issue an event.
 
 | | Centauri | Sentry self-hosted | GlitchTip |
 |---|---|---|---|

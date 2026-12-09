@@ -105,13 +105,7 @@ GET, les paramètres à la fin de l'adresse).
 - Les lignes d'un autre cabinet n'arrivent jamais : le cabinet de l'utilisateur est dans la question qu'écrit le
   serveur.
 
-## 5. Ce que ça coûte
-
-Une écriture vue par une page sur cette machine, à travers le watch, `std/live` et un WebSocket (une connexion qui
-reste ouverte entre la page et le serveur) : 0,12 ms [0,11 ; 0,12] (médiane de 20 écritures, 21 exécutions, un fork
-dans le programme, c'est-à-dire une base dans sa mémoire ; `bench/month.ce`). Par un serveur Cepheus, ajoutez son
-`fsync` (l'appel système qui attend que les octets soient vraiment sur le disque) et la livraison de son watch (19 µs,
-mesurés par Cepheus).
+## 5. Quand la connexion se coupe
 
 Une coupure de la connexion de la page ne met pas fin à son écran : l'application le garde deux minutes, la page y
 revient et reçoit chaque changement de la coupure, une seule fois ; au-delà, elle reçoit de nouveau les résultats. Ce

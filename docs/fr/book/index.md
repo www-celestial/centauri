@@ -86,33 +86,31 @@ et finit sur des tests qui passent. L'app entière est dans
     chaque kind changées sur place, la piste d'audit, les clés de programme, les feature flags, les seconds facteurs
     d'un utilisateur. Avec une image à chaque étape, votre propre page d'administration pour les factures, et les pages
     en français, avec l'admin de Django à côté.
-21. [Vitesse](speed.md) : ce que Centauri ajoute à un démarrage, à une requête et sous charge, à côté de std/http seul,
-    de Go et de Spring Boot, où passe le temps, et ce que coûtent les pièces du premier mois.
-22. [Télémétrie](telemetry.md) : un clic lent retrouvé grâce à sa trace (l'histoire d'une requête, étape par étape),
+21. [Télémétrie](telemetry.md) : un clic lent retrouvé grâce à sa trace (l'histoire d'une requête, étape par étape),
     de la page jusqu'aux lectures de Cepheus, dans Jaeger (`APP_OTEL`, les traces, les métriques et les logs
     d'OpenTelemetry) ; ce que les pages disent à leur app de chaque visite, leur vitesse, leurs erreurs, leurs appareils
-    et leur parcours, ce que la loi la laisse garder sans demander (`APP_TELEMETRY_*`), et ce que cela coûte.
-23. [Incidents](issues.md) : un bug trouvé parmi les erreurs de l'app, corrigé, résolu dans la version 1.4 et prouvé
+    et leur parcours, et ce que la loi la laisse garder sans demander (`APP_TELEMETRY_*`).
+22. [Incidents](issues.md) : un bug trouvé parmi les erreurs de l'app, corrigé, résolu dans la version 1.4 et prouvé
     corrigé par les requêtes de ses routes depuis, puis une régression rattrapée et alertée (`APP_VERSION`,
     `APP_ISSUES_*`), avec Sentry et GlitchTip à côté.
-24. [Une photo de profil](photos.md) : une photo envoyée depuis un téléphone, son format lu dans ses octets et sa
+23. [Une photo de profil](photos.md) : une photo envoyée depuis un téléphone, son format lu dans ses octets et sa
     taille dans son en-tête avant qu'un pixel soit décodé, ses variantes pour `srcset` faites par un job (AVIF, WebP et
     JPEG, redressées, jamais agrandies, sans l'endroit où le téléphone était), servies à des adresses signées gardées en
     cache un an, un BlurHash pendant qu'elle charge, remplacée et supprimée avec ses variantes (`images.Kind`,
     `images.Store`, `images.Picture`, `APP_IMAGE_*`), avec Active Storage de Rails et Next.js à côté.
-25. [Services, routes et commandes par annotation](services.md) : les paramètres d'un handler qui reçoivent les services
+24. [Services, routes et commandes par annotation](services.md) : les paramètres d'un handler qui reçoivent les services
     de leurs noms, liés une fois au démarrage (`provide`, `@Service`, `@Maker`), des routes déclarées au-dessus de leurs
     handlers (`@Get`, `@Post`, `@Serve`), les commandes du programme de l'app (`@Command`), tous les problèmes du
     démarrage à la fois, une imitation dans un test en une ligne, avec Spring Boot à côté.
-26. [Bases de données](databases.md) : les factures sur PostgreSQL, MySQL ou MariaDB, ou SQLite au lieu de Cepheus,
+25. [Bases de données](databases.md) : les factures sur PostgreSQL, MySQL ou MariaDB, ou SQLite au lieu de Cepheus,
     par une seule URL (`APP_DATABASE_URL`) ; ce que donne chaque moteur ; la page d'installation du premier lancement et
     son code à usage unique ; toutes les données déplacées vers une autre base (`data`, `data.Move`), avec la datasource
     de Spring Boot à côté.
-27. [Fronts](fronts.md) : la même app servie en pages de templates avec htmx, en fichiers simples, en app d'une seule
+26. [Fronts](fronts.md) : la même app servie en pages de templates avec htmx, en fichiers simples, en app d'une seule
     page ou en page de Ceres à de vrais chemins (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`) ; des
     formulaires HTML simples à côté du JSON ; ce que lit un moteur de recherche, `robots.txt`, `sitemap.xml` et les
     balises des liens partagés, avec Django à côté.
-28. [Recherche](search.md) : un champ de recherche qui trouve les factures et les clients par leurs mots pendant qu'on
+27. [Recherche](search.md) : un champ de recherche qui trouve les factures et les clients par leurs mots pendant qu'on
     tape, les meilleurs d'abord, les mots en gras, dans le cabinet de l'utilisateur seulement et jamais au-delà des
     droits de son rôle, une page à la fois par un curseur scellé, et la recherche de l'admin à travers les cabinets
     (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`), avec Elasticsearch et Django à côté.

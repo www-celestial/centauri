@@ -97,7 +97,7 @@ as it is, sections, inverted sections, comments and partials (`{{> _nav}}` is `_
 is cut once at the start: a page that is no endpoint's, an endpoint's page that isn't there, or a tag left open stops
 the start, every problem named at once.
 
-```cesia
+```cesia norun
 use deps/www-celestial/centauri/src/app
 t = app.Mustache("<ul>{{#Rows}}<li><a href=\"{{Url}}\">{{Text}}</a></li>{{/Rows}}</ul>").Value
 app.Render(t, {Rows: [{Url: "/notes/1", Text: "milk & eggs"}, {Url: "javascript:alert(1)", Text: "<b>"}]}) --> "<ul><li><a href=\"/notes/1\">milk &amp; eggs</a></li><li><a href=\"about:invalid#zCesiaz\">&lt;b&gt;</a></li></ul>"
@@ -124,7 +124,7 @@ An endpoint takes a plain HTML form, `application/x-www-form-urlencoded` (WHATWG
 are. A box that isn't checked sends nothing, which a field true or false reads as `false` (as Django's `BooleanField`);
 a name sent twice is a list; `Lines.2.Qty` is the field `Qty` of the second item of `Lines`.
 
-```cesia
+```cesia norun
 use deps/www-celestial/centauri/src/app
 use std/check
 Shape = check.Record({Text: check.Text(), Pinned: check.Bool(), Tags: check.List(check.Text())})

@@ -19,8 +19,10 @@ Un champ ou un kind ajouté est déclaré par Cepheus au démarrage (`Connect` d
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of
    examples/invoices, unknown here. *)
 use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/cepheus/cesia/cepheus
 use std/check
+use std/text
 ```
 
 ```cesia norun

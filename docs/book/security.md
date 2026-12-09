@@ -49,11 +49,8 @@ POST /invoices          cookie: __Host-sid=...   Origin: null             403
 POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
 ```
 
-What it costs: a request that writes nothing pays one test more, of its method, about 240 instructions of the 97,000 of
-a GET in the program (0.25 %, the least of 11 processes); a write with `Origin` or `Sec-Fetch-Site`, or without the
-cookie of a session, nothing more. The door looks for the cookie only on a write with neither header: 1.4 µs
-(`app.Unproven`, a session's cookie among 4 cookies); refused, with its event and its count, such a write costs 16.1 µs,
-against 58.2 µs for a write that passes (the median of 11 rounds in one process).
+A request that writes nothing pays one test more, of its method; a write with `Origin` or `Sec-Fetch-Site` nothing
+more.
 
 The threats of L2, the first month (the jobs, mail, files, live screens, webhooks and calls), each with its test in
 `tests/jobs.test.ce`, `tests/mail.test.ce`, `tests/checks.test.ce`, `tests/files.test.ce`, `tests/live.test.ce`,
@@ -223,9 +220,24 @@ and an app its own (`app.Of(..., sealed = [...])`); `app.Seal(text, "purpose", e
 env)` seal and open them, under the key of that purpose drawn from the secret. The test, on a fork of Cepheus and on
 SQLite:
 
+```cesia norun hide=code
+(* For the check of this page: the packages its code uses, and the names it takes from the invoices of
+   examples/invoices, unknown here. *)
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/apptest
+use deps/www-celestial/centauri/src/auth
+use std/json
+App = json.Parse("{}")!
+Books = json.Parse("{}")!
+Client = json.Parse("{}")!
+Invoice = json.Parse("{}")!
+new = json.Parse("{}")!
+old = json.Parse("{}")!
+```
+
 ```cesia norun
 t1 = apptest.Start(App, settings = {Secret: old})?
-...TOTP turned on, recovery codes, a webhook's secret sealed
+(* ... TOTP turned on, recovery codes, a webhook's secret sealed *)
 t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?   (* the same database, a new secret *)
 done = app.Reseal(t2.Env)?          (* {Resealed: 2, Unopened: 0, Kept: 1, Done: true} *)
 t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?   (* the old one gone: TOTP and recovery codes still work *)

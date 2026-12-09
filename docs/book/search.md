@@ -19,6 +19,29 @@ cut, their accents and case folded (*elodie* finds *Élodie*), brought to their 
 `cepheus_search`), PostgreSQL's `tsvector` with a GIN index, MySQL's `FULLTEXT`, SQLite's FTS5. The invoices find a
 client by his name, and an invoice by the name it is billed to:
 
+```cesia norun hide=code
+(* For the check of this page: the packages its code uses, and the names it takes from the invoices of
+   examples/invoices, unknown here. *)
+use deps/www-celestial/centauri/src/admin
+use deps/www-celestial/centauri/src/admin/pages
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
+use deps/www-celestial/centauri/src/auth
+use deps/www-celestial/centauri/src/flags
+use deps/www-celestial/centauri/src/hooks
+use deps/www-celestial/centauri/src/jobs
+use deps/www-celestial/ceres/src/web
+use std/check
+use std/json
+ExportCountry = json.Parse("{}")!
+Module = json.Parse("{}")!
+Report = json.Parse("{}")!
+Roles = json.Parse("{}")!
+SearchOf = json.Parse("{}")!
+Settings = json.Parse("{}")!
+```
+
 ```cesia norun
 (* src/invoices/kinds.ce *)
 Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), Search: data.Text(), Email: data.Text(),
@@ -46,7 +69,7 @@ an `app.Searchable` that says more of it.
 Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", path = id -> "/clients/$id"),
   app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id")])
 App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]),
-  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings, defaults = {...})
+  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings)
 ```
 
 `label` names the kind in a page; `path` gives the address of a hit's page; `role` the role whose users find the kind:
@@ -115,6 +138,12 @@ data.Snippet("The invoice of March is late; pay it.", "late", "en").Marks --> [[
 Ceres's `web.SearchBox` is the field, and `web.Searching` wires it to this endpoint in one line, in any page of Ceres
 of the app:
 
+```cesia norun hide=code
+(* For the check of this page: the page of the example, unknown here. *)
+use std/json
+p = json.Parse("{}")!
+```
+
 ```cesia norun
 web.Header("Invoices", actions = [web.SearchBox(web.Searching(p), hint = "/")])
 ```
@@ -138,6 +167,12 @@ the tenants (`Tenant` keeps one), 50 hits a page, a hit's `Path` the page of the
 it. The invoices' own admin page, *Unpaid*, has one for the invoices alone, by `Kinds`, a hit opened in the data
 browser ([The admin pages](admin.md)):
 
+```cesia norun hide=code
+(* For the check of this page: the page of the example, unknown here. *)
+use std/json
+p = json.Parse("{}")!
+```
+
 ```cesia norun
 (* examples/invoices/admin/page.ce *)
 web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
@@ -145,6 +180,13 @@ web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(
 ```
 
 ## 8. Tests
+
+```cesia norun hide=code
+(* For the check of this page: the office of the tests of examples/invoices, unknown here. *)
+use std/json
+accountant = json.Parse("{}")!
+office = json.Parse("{}")!
+```
 
 ```cesia norun
 (* examples/invoices/tests/invoices.test.ce: the office of Ada, her clients Ada Martin and Élodie Bo, three invoices *)

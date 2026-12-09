@@ -14,7 +14,7 @@ them, [below](#7-the-settings). What is new for a handler is `app.Unchanged`, fo
 another, and for a program, `client.Upload` and `client.Download`.
 
 What it does is what Socket.IO calls *connection state recovery*, SignalR *stateful reconnect* and MQTT *persistent
-sessions*: a drop of seconds to minutes is invisible. Most frameworks give none of it built in: [the giants](#10-beside-the-others).
+sessions*: a drop of seconds to minutes is invisible. Most frameworks give none of it built in: [the giants](#9-beside-the-others).
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from a page and from the admin
@@ -79,7 +79,7 @@ makes sure that it runs at most once.
 The page tries again after a wait drawn at random between 0 and a bound that doubles at each failure, from
 `ReconnectFirst` (500 ms) to `ReconnectMax` (30 s). This is *exponential backoff with full jitter* (Marc Brooker,
 "Exponential Backoff And Jitter", AWS Architecture Blog, 2015): when an app restarts, its thousand pages don't all
-come back in the same instant, which would knock it over again ([measured](#9-what-it-costs)). It tries at once when
+come back in the same instant, which would knock it over again. It tries at once when
 the browser says it is online again, when its tab is shown again, or on **Try now**.
 
 ## 3. The network comes back
@@ -229,38 +229,7 @@ The tests cut the network for real, three ways:
   network cut by Chrome's offline mode, by a proxy that drops every TCP connection as a change goes, and by a restart
   of the app on the same database. The pictures of this chapter are its own.
 
-## 9. What it costs
-
-Nothing on a request: a request without an `Idempotency-Key` takes the path it took. On a live screen, a frame of
-version 2 is numbered and kept until the page says it has it, in a queue whose cost doesn't grow with its length.
-Measured by `bench/drop.ce` and `bench/storm.ce`, 21 rounds alternated:
-
-| what | before | now |
-|---|---|---|
-| a request, Centauri public (`bench/micro.ce`, A/B alternated) | 27.9 µs [22.4, 108.2] | 29.9 µs [23.3, 140.1] |
-| a request signed in, a thing by its id | 54.0 µs [40.1, 131.5] | 49.5 µs [41.9, 231.6] |
-| a request signed in, a page of 20 things | 176.1 µs [145.3, 992.3] | 179.2 µs [147.5, 360.4] |
-| a change of a live screen, to a page that reads them as fast as they come (`bench/drop.ce`, 20,000 a round) | 13.1 µs [8.0, 47.5] (version 1) | 14.9 µs [9.8, 89.2] (version 2) |
-
-Medians of 21 rounds [min, max], on a machine shared with other work (a load of 6 to 8 on 8 cores): the same
-`std/http` route in both columns moved by -12 % to +52 % between them, so the requests' differences are noise: a request
-pays nothing. A change of a live screen pays about 2 µs for its number and its place in the queue of frames kept.
-
-- **Back online to the actions sent**: 100 actions waiting, the network back (the browser's `online`), every reply
-  in 10.6 ms [8.9, 63.4] (21 rounds, a page of Ceres in a program); in Chrome, the admin pages back to *Live* 0.1 to
-  0.2 s after the network (the test's own polling is 0.1 s).
-- **An action waiting** takes about 2.1 KB of the page's memory (its arguments, its key, its reply): 500 then 4,500
-  actions in a fresh process, 5 runs each, 14.0 then 22.5 MB of medians.
-- **A storm after a restart** (`bench/storm.ce`): 1,000 pages live on one app, the app gone 3 s, every connection
-  dropped. Measured: 4,298 tries in all, at most 302 in one 100 ms, 99 % of the pages back 10.5 s after the cut, all
-  after 16.2 s. A model of the same pages: with no jitter all 1,000 come back in the same 100 ms (3,000 tries, back
-  after 3.5 s), with the waits of Centauri before (0.25 to 8 s, times 0.5 to 1.5) at most 396 in 100 ms (99 % back
-  after 8.5 s). Full jitter takes the most a server must answer at once down by a quarter against before, and by
-  more than three times against none, for a few seconds more before the last page is back: Brooker's trade, the less
-  work for the server the better when it has just restarted. A page whose own network came back doesn't wait for it:
-  it tries at once on `online`.
-
-## 10. Beside the others
+## 9. Beside the others
 
 | | a drop of seconds | a page's actions during it | live views | uploads |
 |---|---|---|---|---|
@@ -292,7 +261,7 @@ client that retries with the same key, a STOMP broker relay for messages kept, a
 and nothing of a page's side: the reconnection, the queue of actions, the line that says it, the resume of a live
 view.
 
-## 11. What QUIC adds, and when it falls back
+## 10. What QUIC adds, and when it falls back
 
 *QUIC* (RFC 9000) is a transport over UDP where TCP is one over IP: *HTTP/3* (RFC 9114) runs on it, and *WebTransport*
 gives a page a channel over it, as WebSocket does over TCP. Two settings turn them on, beside TCP, never in its place:
@@ -322,8 +291,6 @@ What QUIC brings to a page on a poor network:
   something gets `425 Too Early` (RFC 8470) and the browser sends it again after the handshake; a GET is answered at
   once; each ticket serves once, so a flight replayed by an attacker is never served twice.
 
-![A download of 10 MB whose client changes address at 2 MB: over QUIC with migration the bytes go on after 1 ms (quic-go on both sides) or 46 ms (Cesia's server on ngtcp2) on a clean link, 102 and 155 ms over 25 ms each way with 1 % lost; a new connection that asks for the rest takes 24 ms over Cesia's QUIC of before, 60 ms over its QUIC on ngtcp2 and 32 ms over TCP on a clean link, 183, 222 and 231 ms on the lossy one.](images/quic-migration.svg)
-
 And when it falls back, by itself:
 
 | what | what happens |
@@ -340,16 +307,8 @@ And when it falls back, by itself:
 | `APP_HTTP3_CONGESTION` | `bbr` | how fast it sends as the path allows: `bbr`, `cubic` or `reno`; BBR was the fastest on every link measured |
 | `APP_WEBTRANSPORT` | `off` | `on`: the live screens take WebTransport sessions, and the pages race it against WebSocket; needs `APP_HTTP3=on` on `APP_PORT` |
 
-Measured (Cesia's book, HTTP/3, What it costs: `bench/http3`, `migrate.sh`): on a link of 25 ms each way where 1 % of
-the packets are lost, Cesia's server keeps the connection when the client moves and the bytes go on after 155 ms,
-against 222 ms for a new connection over QUIC and 231 over TCP; quic-go's takes 102 ms, a round trip less. What
-migration keeps is the state: no Range, no new keys, the streams go on.
-
-`APP_HTTP3` stays off by default. Over a link that loses packets HTTP/3 now goes several times faster than TCP: a
-download of 1 MB over 25 ms each way and 1 % lost takes 0.54 s over Cesia's HTTP/3 with BBR, against 2.31 s over its
-TCP and 4.21 s over the OpenSSL QUIC of before; through a bottleneck of 20 Mbit/s, 0.82 s against 1.84. But on a clean
-link a request costs it more work than over TCP (by round, 0.28 times the requests a second of HTTP/1.1, and 0.73 times
-those of the QUIC of before), and an app on a datacenter's network gains nothing from it. Turn it on for an app whose
+`APP_HTTP3` stays off by default. Over a link that loses packets HTTP/3 goes several times faster than TCP, but on a
+clean link a request costs it more work than over TCP, and an app on a datacenter's network gains nothing from it. Turn it on for an app whose
 users are on phones, trains and poor networks, small requests or large files; keep it off where the link is clean and
 the processor what counts.
 

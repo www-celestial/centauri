@@ -135,7 +135,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
       its packages' (@Service, @Maker of std/inject); from, the packages whose @Service and @Maker it takes, as
       program.Packages names them, or missing for every package loaded; sealed, the fields of its kinds sealed under
       the app's key (SealedField, HashedField), beside its modules'; rights, the roles whose requests read and add only
-      some kinds, each its Rights (rights.ce): {accountant: app.Rights(read = [Client], add = [Invoice])}. An endpoint
+      some kinds, each its Rights (rights.ce): `{accountant: app.Rights(read = [Client], add = [Invoice])}`. An endpoint
       whose role is no role of the
       table, nor api.Public, api.Signed or api.Super, stops here: a role written wrong never opens a route; so do two
       commands of one name. *)

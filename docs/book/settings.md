@@ -60,7 +60,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_SECRET` | random at each start | the key of the cursors, of the challenges and of the secrets of TOTP and the recovery codes, 32 bytes at least, the same for every worker and at every start: with another, no secret of TOTP can be read, unless the one before is in `APP_SECRET_OLD` ([passkeys](passkeys.md#4-totp-and-recovery-codes)) |
 | `APP_SECRET_OLD` | none | the secrets before `APP_SECRET`, separated by commas, during a rotation: what they sealed or signed still opens, and the app seals it again under the new one ([security](security.md#rotating-app_secret)) |
 | `APP_CERT`, `APP_KEY` | | a certificate and its key in PEM: https |
-| `APP_HTTP3`, `APP_HTTP3_PORT` | `off`, 0 | `on`: HTTP/3 over QUIC beside TCP, the same routes, on UDP `APP_HTTP3_PORT` (0: `APP_PORT`); needs `APP_CERT` and `APP_KEY`; a system without QUIC (no ngtcp2 on OpenSSL 3.5 or later) leaves TCP alone, with a warning ([what QUIC adds](connection.md#11-what-quic-adds-and-when-it-falls-back)) |
+| `APP_HTTP3`, `APP_HTTP3_PORT` | `off`, 0 | `on`: HTTP/3 over QUIC beside TCP, the same routes, on UDP `APP_HTTP3_PORT` (0: `APP_PORT`); needs `APP_CERT` and `APP_KEY`; a system without QUIC (no ngtcp2 on OpenSSL 3.5 or later) leaves TCP alone, with a warning ([what QUIC adds](connection.md#10-what-quic-adds-and-when-it-falls-back)) |
 | `APP_HTTP3_CONGESTION` | `bbr` | how fast HTTP/3 sends as the path allows: `bbr` (the fastest on every link that Cesia's book measures), `cubic` or `reno` |
 | `APP_WEBTRANSPORT` | `off` | `on`: the live screens take WebTransport sessions, which the pages race against WebSocket; needs `APP_HTTP3=on` on `APP_PORT` |
 | `APP_CORS` | | the origins of partners, with commas |
@@ -73,7 +73,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_ADMIN_PORT` | 0 (none) | `/metrics` for Prometheus, on 127.0.0.1 only |
 | `APP_CSP` | the app's own scripts and WebAssembly | the Content-Security-Policy |
 | `APP_UPLOAD_PART`, `APP_UPLOADS_AT_ONCE` | 1 MiB, 16 | the parts of a file in the vault; the uploads a process takes at once ([scans](scans.md)) |
-| `APP_IMAGE_WIDTHS`, `APP_IMAGE_FORMATS` | `160,320,640,1280`, `avif,webp,jpeg` | with the images module: the widths of the variants of each image, never larger than it; their formats, the last the fallback of `<img>` ([a profile photo](photos.md#12-the-settings)) |
+| `APP_IMAGE_WIDTHS`, `APP_IMAGE_FORMATS` | `160,320,640,1280`, `avif,webp,jpeg` | with the images module: the widths of the variants of each image, never larger than it; their formats, the last the fallback of `<img>` ([a profile photo](photos.md#11-the-settings)) |
 | `APP_IMAGE_JPEG_QUALITY`, `APP_IMAGE_WEBP_QUALITY`, `APP_IMAGE_AVIF_QUALITY`, `APP_IMAGE_EFFORT` | 80, 80, 50, 0 | the quality of each format of the variants, 1 to 100; the effort of the encoders, 1 to 10; 0: AVIF at 2, the others at their own |
 | `APP_IMAGE_PIXELS`, `APP_IMAGE_SECONDS`, `APP_IMAGE_MAX_SIDE` | 50,000,000, 30 s, 4096 | the most pixels of an image sent (frames counted), checked before a pixel is decoded; the most time to read or make one; the largest side made on demand |
 | `APP_IMAGE_SVG`, `APP_IMAGE_ANIMATED`, `APP_IMAGE_PLACEHOLDER` | `refuse`, `first`, `blurhash` | an SVG refused, or `raster` (served drawn as pixels only); an animation's `first` frame, or `keep`; the placeholder: `blurhash`, `lqip`, `both` or `none` |

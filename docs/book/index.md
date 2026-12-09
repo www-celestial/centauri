@@ -56,30 +56,28 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
     tenants, events, issues, log, jobs, webhooks, files, settings, the data of every kind changed in place, the audit trail,
     the keys of programs, the feature flags, a user's second factors), a picture at each step, your own admin page for
     the invoices, and the pages in French, with Django's admin beside.
-21. [Speed](speed.md): what Centauri adds to a start, to a request and under load, beside std/http alone, Go and
-    Spring Boot, where the time goes, and what the pieces of the first month cost.
-22. [Telemetry](telemetry.md): a slow click found through its trace, from the page to the reads of Cepheus, in Jaeger
+21. [Telemetry](telemetry.md): a slow click found through its trace, from the page to the reads of Cepheus, in Jaeger
     (`APP_OTEL`, OpenTelemetry's traces, metrics and logs); what the pages tell their app of each visit, their speed,
-    errors, devices and journey, what the law lets it keep without asking (`APP_TELEMETRY_*`), and what it costs.
-23. [Issues](issues.md): a bug found among the app's errors, fixed, resolved in version 1.4 and proven fixed by the
+    errors, devices and journey, and what the law lets it keep without asking (`APP_TELEMETRY_*`).
+22. [Issues](issues.md): a bug found among the app's errors, fixed, resolved in version 1.4 and proven fixed by the
     requests of its routes since, then a regression caught and alerted (`APP_VERSION`, `APP_ISSUES_*`), with Sentry and
     GlitchTip beside.
-24. [A profile photo](photos.md): a photo sent from a phone, its format read from its bytes and its size from its
+23. [A profile photo](photos.md): a photo sent from a phone, its format read from its bytes and its size from its
     header before a pixel is decoded, its variants for `srcset` made by a job (AVIF, WebP and JPEG, upright, never
     enlarged, without the phone's place), served at signed addresses cached for a year, a BlurHash while it loads,
     replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`), with
     Rails' Active Storage and Next.js beside.
-25. [Services, routes and commands by annotation](services.md): a handler's parameters that get the services of their
+24. [Services, routes and commands by annotation](services.md): a handler's parameters that get the services of their
     names, bound once at the start (`provide`, `@Service`, `@Maker`), routes declared above their handlers (`@Get`,
     `@Post`, `@Serve`), commands of the app's program (`@Command`), every problem of the start at once, a fake in a test
     in one line, with Spring Boot beside.
-26. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
+25. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
     (`APP_DATABASE_URL`); what each backend gives; the setup page of the first launch and its one-time code; all the
     data moved to another database (`data`, `data.Move`), with Spring Boot's datasource beside.
-27. [Fronts](fronts.md): the same app served as pages of templates with htmx, plain files, a single-page app or a page
+26. [Fronts](fronts.md): the same app served as pages of templates with htmx, plain files, a single-page app or a page
     of Ceres at real paths (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`); plain HTML forms beside JSON; what
     a search engine reads, `robots.txt`, `sitemap.xml` and the tags of shared links, with Django beside.
-28. [Search](search.md): a search box that finds the invoices and the clients by their words as one types, the best
+27. [Search](search.md): a search box that finds the invoices and the clients by their words as one types, the best
     first, the words in bold, in the user's office only and never past his role's rights, a page at a time by a sealed
     cursor, and the admin's search across the offices (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`), with
     Elasticsearch and Django beside.

@@ -18,7 +18,7 @@ changement qui ne doit pas en écraser un autre ; pour un programme, ce sont `cl
 Ce que cela fait, Socket.IO l'appelle *connection state recovery* (reprise de l'état de la connexion), SignalR
 *stateful reconnect* (reconnexion qui garde l'état) et MQTT *persistent sessions* (sessions qui durent) : une coupure de
 quelques secondes à quelques minutes ne se voit pas. La plupart des *frameworks* (les bases toutes prêtes pour bâtir
-une app) n'en donnent rien d'origine : [les géants](#10-à-côté-des-autres).
+une app) n'en donnent rien d'origine : [les géants](#9-à-côté-des-autres).
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from a page and from the admin
@@ -85,7 +85,7 @@ La page réessaie après une attente tirée au hasard entre 0 et une borne qui d
 `ReconnectFirst` (500 ms) à `ReconnectMax` (30 s). C'est l'*exponential backoff with full jitter* (Marc Brooker,
 « Exponential Backoff And Jitter », AWS Architecture Blog, 2015) : le *backoff* est l'attente qui double à chaque
 échec, le *full jitter* le tirage au hasard de toute cette attente. Ainsi, quand une app redémarre, ses mille pages ne
-reviennent pas toutes au même instant, ce qui la ferait tomber à nouveau ([mesuré](#9-ce-que-cela-coûte)). La page
+reviennent pas toutes au même instant, ce qui la ferait tomber à nouveau. La page
 réessaie aussitôt quand le navigateur dit qu'il est de nouveau en ligne, quand son onglet est de nouveau affiché, ou
 sur **Réessayer maintenant**.
 
@@ -252,40 +252,7 @@ Les tests coupent vraiment le réseau, de trois façons :
   réseau coupé par le mode hors ligne de Chrome, par un proxy qui coupe chaque connexion TCP au passage d'un
   changement, et par un redémarrage de l'app sur la même base de données. Les images de ce chapitre viennent de lui.
 
-## 9. Ce que cela coûte
-
-Rien sur une requête : une requête sans `Idempotency-Key` suit le même chemin qu'avant. Sur un screen en direct, une
-frame de la version 2 est numérotée et gardée jusqu'à ce que la page dise qu'elle l'a, dans une file dont le coût ne
-grandit pas avec sa longueur. Mesuré par `bench/drop.ce` et `bench/storm.ce`, 21 tours alternés :
-
-| quoi | avant | maintenant |
-|---|---|---|
-| une requête, Centauri public (`bench/micro.ce`, A/B en alternance) | 27,9 µs [22,4, 108,2] | 29,9 µs [23,3, 140,1] |
-| une requête connectée, une chose par son id | 54,0 µs [40,1, 131,5] | 49,5 µs [41,9, 231,6] |
-| une requête connectée, une page de 20 choses | 176,1 µs [145,3, 992,3] | 179,2 µs [147,5, 360,4] |
-| un changement d'un écran live, vers une page qui les lit aussi vite qu'ils viennent (`bench/drop.ce`, 20 000 par tour) | 13,1 µs [8,0, 47,5] (version 1) | 14,9 µs [9,8, 89,2] (version 2) |
-
-Médianes de 21 tours [min, max], sur une machine partagée avec d'autres travaux (une charge de 6 à 8 sur 8 cœurs) : la
-même route `std/http` dans les deux colonnes a bougé de -12 % à +52 % entre elles, donc les écarts des requêtes sont du
-bruit : une requête ne paie rien. Un changement d'un écran live paie environ 2 µs pour son numéro et sa place dans la
-file des trames gardées.
-
-- **Du retour du réseau aux actions envoyées** : 100 actions en attente, le réseau revenu (le `online` du navigateur),
-  toutes les réponses en 10,6 ms [8,9, 63,4] (21 tours, une page de Ceres dans un programme) ; dans Chrome, les pages
-  d'admin de nouveau *Live* 0,1 à 0,2 s après le réseau (le test lui-même regarde toutes les 0,1 s).
-- **Une action en attente** prend environ 2,1 Ko de la mémoire de la page (ses arguments, sa clé, sa réponse) : 500
-  puis 4 500 actions dans un processus neuf, 5 fois chacun, 14,0 puis 22,5 Mo de médianes.
-- **Une tempête après un redémarrage** (`bench/storm.ce`) : 1 000 pages live sur une application, l'application partie
-  3 s, chaque connexion coupée. Mesuré : 4 298 essais en tout, au plus 302 dans les mêmes 100 ms, 99 % des pages de
-  retour 10,5 s après la coupure, toutes après 16,2 s. Un modèle des mêmes pages : sans hasard, les 1 000 reviennent
-  dans les mêmes 100 ms (3 000 essais, de retour après 3,5 s) ; avec les attentes de Centauri d'avant (0,25 à 8 s, fois
-  0,5 à 1,5), au plus 396 en 100 ms (99 % de retour après 8,5 s). Le *full jitter* baisse d'un quart, face à avant, le
-  plus qu'un serveur doit traiter à la fois, et de plus de trois fois face à aucun hasard, pour quelques secondes de
-  plus avant que la dernière page soit revenue : le compromis de Brooker, moins de travail pour le serveur quand il
-  vient de redémarrer. Une page dont le réseau à elle est revenu ne l'attend pas : elle réessaie tout de suite sur
-  `online`.
-
-## 10. À côté des autres
+## 9. À côté des autres
 
 | | une coupure de quelques secondes | les actions d'une page pendant ce temps | vues en direct | envois de fichiers |
 |---|---|---|---|---|
@@ -317,7 +284,7 @@ pour garder les messages, un ETag sur chaque ressource :
 
 et rien côté page : la reconnexion, la file des actions, la ligne qui le dit, la reprise d'une vue en direct.
 
-## 11. Ce que QUIC ajoute, et quand on revient à TCP
+## 10. Ce que QUIC ajoute, et quand on revient à TCP
 
 *QUIC* (RFC 9000) est un transport sur UDP (qui envoie des paquets un par un, sans connexion ni ordre), là où TCP en est
 un sur IP (le protocole qui porte les paquets d'Internet) : *HTTP/3* (RFC 9114) passe par lui, et *WebTransport* donne
@@ -355,8 +322,6 @@ Ce que QUIC apporte à une page sur un mauvais réseau :
   qu'une fois, si bien que les premiers paquets d'une connexion, rejoués par un attaquant, ne sont jamais servis deux
   fois.
 
-![Un téléchargement de 10 Mo dont le client change d'adresse à 2 Mo : sur QUIC avec migration, les octets continuent après 1 ms (quic-go des deux côtés) ou 46 ms (le serveur de Cesia sur ngtcp2) sur un lien propre, 102 et 155 ms sur 25 ms dans chaque sens avec 1 % perdu ; une nouvelle connexion qui demande le reste prend 24 ms par l'ancien QUIC de Cesia, 60 ms par son QUIC sur ngtcp2 et 32 ms par TCP sur un lien propre, 183, 222 et 231 ms sur le lien avec pertes.](images/quic-migration.svg)
-
 Et quand on revient à TCP, cela se fait tout seul :
 
 | quoi | ce qui se passe |
@@ -373,18 +338,9 @@ Et quand on revient à TCP, cela se fait tout seul :
 | `APP_HTTP3_CONGESTION` | `bbr` | la vitesse à laquelle il envoie, réglée sur ce que le chemin laisse passer : `bbr`, `cubic` ou `reno` ; BBR a été le plus rapide sur chaque lien mesuré |
 | `APP_WEBTRANSPORT` | `off` | `on` : les screens en direct prennent des sessions WebTransport, et les pages le mettent en course avec WebSocket ; demande `APP_HTTP3=on` sur `APP_PORT` |
 
-Mesuré (le livre de Cesia, HTTP/3, Ce que ça coûte : `bench/http3`, `migrate.sh`) : sur un lien de 25 ms dans chaque
-sens où 1 % des paquets se perdent, le serveur de Cesia garde la connexion quand le client se déplace, et les octets
-continuent après 155 ms, contre 222 ms pour une nouvelle connexion par QUIC et 231 par TCP ; celui de quic-go prend
-102 ms, un aller-retour de moins. Ce que la migration garde, c'est l'état : pas de Range, pas de nouvelles clés, les
-streams continuent.
-
-`APP_HTTP3` reste éteint par défaut. Sur un lien qui perd des paquets, HTTP/3 va maintenant plusieurs fois plus vite que
-TCP : un téléchargement de 1 Mo sur 25 ms dans chaque sens et 1 % perdu prend 0,54 s par le HTTP/3 de Cesia avec BBR,
-contre 2,31 s par son TCP et 4,21 s par l'ancien QUIC, celui d'OpenSSL ; à travers un goulot (le lien le plus lent du
-chemin) de 20 Mbit/s, 0,82 s contre 1,84. Mais sur un lien propre, une requête lui coûte plus de travail que par TCP
-(par tour, 0,28 fois les requêtes par seconde de HTTP/1.1, et 0,73 fois celles de l'ancien QUIC), et une app sur le
-réseau d'un datacenter n'y gagne rien. Allumez-le pour une app dont les utilisateurs sont sur des téléphones, dans des
+`APP_HTTP3` reste éteint par défaut. Sur un lien qui perd des paquets, HTTP/3 va plusieurs fois plus vite que TCP, mais
+sur un lien propre une requête lui coûte plus de travail que par TCP, et une app sur le réseau d'un datacenter n'y
+gagne rien. Allumez-le pour une app dont les utilisateurs sont sur des téléphones, dans des
 trains et sur de mauvais réseaux, pour de petites requêtes comme pour de gros fichiers ; laissez-le éteint là où le
 lien est propre et où le processeur est ce qui compte.
 

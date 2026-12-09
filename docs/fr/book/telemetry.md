@@ -2,8 +2,8 @@
 
 La tâche : la comptable dit que marquer une facture payée est lent, de temps en temps. Trouver ce clic, et le suivre à
 travers l'app jusqu'aux lectures de Cepheus qu'il a faites, dans un visualiseur de traces ; puis voir ce que les pages
-de l'app apprennent de chaque visite : leur vitesse, leurs erreurs, les appareils, ce que la loi laisse l'app garder
-sans demander, et ce que cela coûte.
+de l'app apprennent de chaque visite : leur vitesse, leurs erreurs, les appareils, et ce que la loi laisse l'app
+garder sans demander.
 
 Ce qu'il faut : deux réglages. `APP_OTEL=on` envoie les **traces** de l'app (l'histoire de chaque requête), ses
 **métriques** (ses compteurs et ses mesures) et ses **logs** (les lignes de son journal) à un *collector*
@@ -123,60 +123,19 @@ protobuf, 2,3 en JSON (à côté d'une file de 16, face à un collector qui ne r
 
 **Une seule connexion.** Les exports passent par une connexion gardée ouverte vers le collector, comme les SDK de Go
 et de Java gardent la leur (le `http.Kept` de Cesia), rouverte quand le collector l'a fermée. Face à une connexion par
-export, comme au début : un export de 2 Kio a pris 87 µs de CPU au lieu de 131 en http, et 142 au lieu de 1 399 en
-https, dont il ne paie plus le *handshake* TLS (la poignée de main qui ouvre une connexion chiffrée) ; 2 350 octets
-sur le réseau au lieu de 6 328 en https, les mêmes 2,3 Ko en http sans les poignées de main de TCP (21 tours de 500
-exports en alternance, le programme fixé sur un cœur physique, le collector et un proxy qui compte les octets sur un
-autre, p < 0,001). Un collector en https : `APP_OTEL_ENDPOINT=https://...`, son autorité dans `APP_OTEL_CA` quand le
+export, comme au début, un export en https ne paie plus de *handshake* TLS (la poignée de main qui ouvre une connexion
+chiffrée) à lui seul. Un collector en https : `APP_OTEL_ENDPOINT=https://...`, son autorité dans `APP_OTEL_CA` quand le
 système ne la connaît pas.
 
 ## 3. Protobuf ou JSON
 
-Mesuré par `bench/otel.ce` : les mêmes requêtes à une app avec OpenTelemetry éteint, allumé sans aucune trace gardée,
-et allumé avec chacune gardée et envoyée, le temps de les envoyer compté dans celui de la requête (21 tours de 2 000
-requêtes, l'ordre alterné ; le programme fixé sur un cœur physique, le collector, `bench/otel-sink.ce`, sur un autre ;
-une charge de 3 à 4 sur 8 cœurs, venue d'autres travaux) :
+Protobuf est le défaut (`APP_OTEL_PROTOCOL`) : environ 2,4 fois moins d'octets que JSON sur le réseau. JSON est là pour
+un collector qui ne prend que lui. `APP_OTEL_COMPRESSION=gzip` (zlib, avec la permission `ffi=z`) réduit encore les
+octets, pour un collector de l'autre côté d'un réseau.
 
-| une requête de Centauri, dans le programme | éteint | allumé, aucune gardée | allumé, gardées, protobuf | allumé, gardées, JSON |
-|---|---|---|---|---|
-| publique, un JSON d'un champ (1 span) | 23,1 µs [20,5 ; 38,3] | 31,3 µs [28,9 ; 40,2] | 58,7 µs [53,9 ; 203,2] | 57,1 µs [51,6 ; 247,4] |
-| connectée, une chose par son id (2 spans) | 39,0 µs [36,1 ; 59,3] | 46,7 µs [44,1 ; 66,1] | 96,8 µs [90,1 ; 261,7] | 88,7 µs [82,6 ; 472,9] |
-| connectée, une page de 20 choses (2 spans) | 135,3 µs [125,1 ; 192,0] | 141,8 µs [133,5 ; 266,5] | 196,2 µs [181,8 ; 1 254,6] | 183,5 µs [174,3 ; 687,1] |
-| octets sur le réseau, par requête | | 0 | 210 à 349 | 498 à 860 |
-
-Médianes [min ; max] ; chaque colonne diffère de la colonne « éteint » (test de Mann-Whitney, qui dit si deux séries
-de mesures diffèrent vraiment : p < 0,02). Protobuf est le défaut (`APP_OTEL_PROTOCOL`) : 2,4 fois moins d'octets que
-JSON, pour 5 à 10 % de temps en plus, que Cesia passe à écrire le protobuf, là où il écrit le JSON avec du code natif ;
-JSON est là pour un collector qui ne prend que lui, ou sur la même machine, où les octets ne coûtent rien, pour
-épargner ces microsecondes.
-`APP_OTEL_COMPRESSION=gzip` (zlib, avec la permission `ffi=z`) réduit encore les octets, pour un collector de l'autre
-côté d'un réseau : 6 spans et 3 lignes ont pris 1 163 octets avec gzip, 1 853 sans.
-
-Une trace gardée coûte donc à une requête de Centauri de 35 à 60 µs, environ 20 à 25 µs par span, de son début au
-collector, tout cela en Cesia ; une requête non gardée, de 7 à 8 µs (ses ids, son contexte, les vérifications de sa
-porte). Sur un vrai Cepheus à travers le réseau, dont une lecture prend de 100 µs à 1 ms, c'est quelques pour cent ; en
-mémoire, comme ici, cela double le prix des requêtes les moins chères : une app chargée baisse `APP_OTEL_SAMPLE` et
-garde celles qui échouent ou qui sont lentes avec `APP_OTEL_ALWAYS`. Avec OpenTelemetry éteint, une requête coûte ce
-qu'elle coûtait : `bench/micro.ce` face aux binaires et au code d'avant (Cesia, Centauri et Ceres du 2026-11-27), 42
-processus de chaque côté en alternance, le programme fixé sur un cœur physique, a donné 15,79 µs et 15,62 µs pour la
-requête publique (p de 0,26), 29,30 et 28,52 pour une chose par son id (p de 0,24), 5,05 et 5,19 µs pour une route de
-std/http seul qui lit Cepheus (p de 0,24) : aucune différence à mesurer. Une première version coûtait 1 µs à la requête
-la moins chère : son tracer et trois valeurs de plus faisaient 36 champs à l'enregistrement de l'app, et un
-enregistrement de plus de 32 champs n'est plus d'un seul bloc, chacune de ses lectures 30 ns plus lente. Ils vivent
-maintenant dans l'état du processus, et la porte n'ouvre un span qu'avec `APP_OTEL` allumé.
-
-Le démarrage, lui, en paie une part. `bench/serve.ce` jusqu'à sa première réponse, face aux binaires et au code
-d'avant, 21 démarrages alternés sur une machine calme (une charge de 2), a pris 68,5 ms [65,3 ; 140,5] avant et 73,8 ms
-[70,6 ; 81,4] avec la première version de tout ceci (p < 0,001), sa mémoire 37,3 Mio puis 41,4. Les kinds de la
-télémétrie des pages en étaient 2,2 ms et 3,7 Mio : Cepheus déclare chaque champ d'un kind à chaque démarrage d'une app
-en mémoire, environ 27 µs et 45 Ko par champ, et ils en avaient 81 ; ils en ont 41 maintenant, le reste dans `Detail`.
-Mesuré de nouveau depuis sur une machine chargée par d'autres travaux (une charge de 8 à 15, où les médianes errent de
-dizaines de ms), le plus rapide de 41 démarrages a pris 65,4 ms avant et 69,5 maintenant, la mémoire 37,9 Mio et 40,9.
-Ce qui reste est le code venu avec eux (std/otel, l'endpoint des pages, 25 réglages), que Cesia charge avec le
-programme, et les 41 champs de Cepheus. L'essentiel de la mémoire est ce que le démarrage alloue, que le tas garde pour
-plus tard : le tas d'OCaml lui-même tient 0,7 Mio de plus. Rien de tout cela ne serait payé si Cepheus déclarait un
-kind à sa première écriture et si Cesia chargeait un module à son premier appel, ce que ni l'un ni l'autre ne fait
-encore.
+Une trace gardée coûte un peu de travail à chaque requête, tout cela en Cesia ; une requête non gardée coûte bien moins.
+Une app chargée baisse `APP_OTEL_SAMPLE` et garde quand même celles qui échouent ou qui sont lentes avec
+`APP_OTEL_ALWAYS`. Avec OpenTelemetry éteint, une requête coûte ce qu'elle coûtait sans lui.
 
 ## 4. Ce que disent les pages
 
@@ -265,61 +224,7 @@ erreurs des lignes de log, d'un service à elles, `<app>-browser`.
 
 La base de DB-IP est lue en entier au démarrage : ses pays prennent 8 Mo, ses villes 127 Mo, dans chaque processus.
 
-## 6. Ce que paient les pages
-
-La télémétrie d'une page de Ceres lui ajoute 6 672 octets avec Brotli (une compression des fichiers du web) :
-`telemetry.js`, la glue (le code JavaScript qui relie la page à son WebAssembly), 3 676 (10 263 sans compression), et
-le code WebAssembly qui tient le batch, 2 988 (le `page.wasm` de l'admin, 171 859 octets avec Brotli avant, 174 847
-maintenant). Les bibliothèques des autres, montées comme le dit leur guide de démarrage rapide (quick start) :
-regroupées par esbuild, minifiées (réduites à leur plus petite écriture), Brotli au niveau 11 :
-
-![Des barres des octets, avec Brotli, que chacune ajoute à une page : la télémétrie de Centauri 6,7 Ko ; web-vitals seul 3,0 Ko ; Elastic APM 20,9 Ko ; Sentry, erreurs seules, 28,8 Ko ; OpenTelemetry JS pour le web 32,7 Ko ; Grafana Faro 37,9 Ko ; Sentry avec le tracing 50,0 Ko ; Datadog RUM 74,9 Ko ; Grafana Faro avec le tracing 79,0 Ko ; le démarrage rapide de Sentry, avec le tracing et le replay, 85,5 Ko.](images/telemetry-weight.svg)
-
-| | Brotli | ce qu'elle recueille par défaut |
-|---|---:|---|
-| la télémétrie de Centauri | 6 672 | le tableau de la [section 4](#4-ce-que-disent-les-pages) |
-| web-vitals 6.2.3 seul | 3 009 | les cinq Web Vitals, rien d'autre |
-| Elastic APM RUM 5.17.5 | 20 933 | le chargement de la page, les changements de route, les interactions de l'utilisateur, les erreurs, les spans de fetch et de XHR (les requêtes qu'une page fait elle-même) |
-| Sentry browser 11.19, erreurs | 28 809 | les erreurs, les breadcrumbs (les derniers événements avant une erreur), l'adresse et les données de l'utilisateur par défaut depuis la v11 |
-| OpenTelemetry JS pour le web (sdk-trace 3.1.1, OTLP sur HTTP, document load, fetch, zone.js) | 32 741 | les spans du chargement du document et de fetch ; les Web Vitals demandent web-vitals (35 539) |
-| Grafana Faro 2.15 | 37 893 | les erreurs, les Web Vitals, les sessions, les vues, les logs de la console |
-| Sentry avec le tracing | 49 999 | + les chargements de pages, les navigations, les spans de fetch, les Web Vitals, l'INP, les long tasks |
-| Datadog RUM 7.19 | 74 914 (60 792 à son premier chargement) | les vues, les actions, les ressources, les erreurs, les long tasks, un échantillon de replays (des sessions enregistrées pour être revues) |
-
-Ce qu'elles coûtent à la page pendant son chargement, dans Chrome (Chrome for Testing 153, sans fenêtre), chaque page
-chargée 21 fois dans un nouveau contexte, l'ordre alterné, le CPU compté par Chrome (le `Performance.getMetrics` des
-DevTools) deux secondes après son `load` ; Chrome fixé sur un cœur physique. Une page faite seulement de la
-bibliothèque et de son démarrage, à côté d'une page vide ; celle de Centauri est la glue telle que le WebAssembly de la
-page l'appelle (sa partie à lui, la fiber qui tient le batch, tourne après la première image) :
-
-| | JavaScript exécuté | toutes les tâches de la page, au-delà d'une page vide | mémoire de JavaScript, au-delà d'une page vide |
-|---|---:|---:|---:|
-| la télémétrie de Centauri | 3,2 ms [2,6 ; 12,8] | +9,6 ms | +109 Kio |
-| web-vitals seul | 4,1 ms [3,7 ; 24,8] | +15,5 ms | +155 Kio |
-| Sentry, erreurs | 8,0 ms [7,0 ; 52,2] | +23,7 ms | +496 Kio |
-| Elastic APM RUM | 10,5 ms [7,2 ; 81,0] | +33,2 ms | +626 Kio |
-| OpenTelemetry JS pour le web | 18,1 ms [15,4 ; 32,2] | +27,8 ms | +1 258 Kio |
-| OpenTelemetry JS avec web-vitals | 21,1 ms [17,5 ; 45,7] | +29,3 ms | +1 432 Kio |
-| Grafana Faro | 27,0 ms [24,1 ; 107,3] | +42,3 ms | +1 645 Kio |
-| Datadog RUM | 35,4 ms [29,3 ; 305,8] | +77,8 ms | +1 259 Kio |
-| Sentry avec le tracing | 43,8 ms [37,5 ; 198,7] | +59,9 ms | +1 524 Kio |
-
-Médianes [min ; max], toutes différentes de celles d'une page vide (Mann-Whitney, p < 0,001). Celles de Centauri et de
-web-vitals ont été mesurées à nouveau ensemble, sur une machine plus calme (une charge de 4, contre 10 pour les autres ;
-web-vitals a donné la même chose dans les deux séries, 4,3 ms et 4,1). La première mesure de la glue de Centauri prenait
-16,9 ms : le nom du fuseau horaire, qu'`Intl.DateTimeFormat` mettait 12 ms à donner au premier appel ; la glue envoie à
-la place le décalage de l'horloge par rapport à UTC, qui en dit moins, aussi.
-
-Là où les autres gagnent : Sentry et Datadog lisent les source maps (les tables qui ramènent un JavaScript minifié à
-sa source) et regroupent les erreurs d'une version à l'autre ; Datadog et Sentry rejouent une session (le replay :
-revoir ce qu'a fait un visiteur), ce que Centauri ne fait pas (le replay d'une page de Ceres serait ses draw lists, les
-listes de dessin d'où le canvas peint : quelques centaines d'octets par frame changée, bien moins que le DOM, l'arbre
-des éléments d'une page, qu'enregistre rrweb ; mais rien de cela n'est construit) ; OpenTelemetry JS trace chaque
-`fetch` d'une page, là où une page de Ceres parle à son app par son écran en direct, dont les actions sont tracées.
-Leurs collectors et leurs pages sont des services à part entière, avec des alertes ; Centauri envoie de l'OTLP, et
-chacun d'eux qui prend l'OTLP peut le montrer (Grafana, Datadog, Honeycomb, Elastic, Jaeger, SigNoz).
-
-## 7. À côté des autres
+## 6. À côté des autres
 
 Spring Boot envoie des traces avec Micrometer Tracing et son pont vers OpenTelemetry, ou avec l'agent d'OpenTelemetry
 pour Java, qui réécrit les classes à leur chargement ; Django avec `opentelemetry-instrument`, Node avec
@@ -332,32 +237,20 @@ chaque base de données avec son propre wrapper (une enveloppe autour de ses app
 ```
 
 Centauri n'a besoin d'aucun agent, d'aucun wrapper et d'aucune dépendance : sa porte, ses appels, ses jobs et les
-moteurs de Cesia sont tracés là où ils sont. Ce que cela coûte à côté d'eux, sur la même petite app (`GET /hello` qui
-répond un JSON d'un champ, un span par requête, chacune gardée et envoyée par OTLP sur HTTP en protobuf à un collector
-qui prend et jette), en Cesia avec std/otel, en Go 1.26 avec le SDK d'OpenTelemetry et `otelhttp`, et en Spring Boot
-4.2 sur Java 21 avec l'agent d'OpenTelemetry : 21 tours, sans et avec en alternance, 16 connexions gardées ouvertes,
-le serveur épinglé à un cœur physique, la charge et le collector à un autre, sur une machine partagée avec d'autres
-travaux (une charge de 4,5 à 36, 18,7 en médiane : les requêtes par seconde ont varié d'un facteur dix d'un tour à
-l'autre, et c'est le temps de processeur par requête qu'il faut lire) :
+moteurs de Cesia sont tracés là où ils sont, et un span nomme ce qu'il doit (la route, la méthode, le statut, le schéma,
+l'hôte) et pas plus. L'agent de Java instrumente tout ce qu'il trouve, sans rien à écrire, au prix de plus de mémoire
+sous charge.
 
-| une requête de `/hello` | sans | avec | ce que coûte OpenTelemetry | octets par span sur le réseau |
-|---|---:|---:|---:|---:|
-| Cesia, std/otel | 71,6 µs [47,7 ; 102,6] | 147,9 µs [94,9 ; 185,8] | +76 µs | 173 |
-| Go 1.26, le SDK 1.47 d'OpenTelemetry et `otelhttp` 0.72 | 41,1 µs [26,3 ; 68,0] | 125,4 µs [81,1 ; 186,8] | +84 µs | 430 |
-| Spring Boot 4.2 et l'agent 2.34 d'OpenTelemetry pour Java | 309,4 µs [58,2 ; 810,9] | 734,7 µs [270,0 ; 1 266,9] | +425 µs | 491 |
+Là où les autres gagnent : Sentry et Datadog lisent les source maps (les tables qui ramènent un JavaScript minifié à
+sa source) et regroupent les erreurs d'une version à l'autre ; Datadog et Sentry rejouent une session (le replay :
+revoir ce qu'a fait un visiteur), ce que Centauri ne fait pas (le replay d'une page de Ceres serait ses draw lists, les
+listes de dessin d'où le canvas peint : quelques centaines d'octets par frame changée, bien moins que le DOM, l'arbre
+des éléments d'une page, qu'enregistre rrweb ; mais rien de cela n'est construit) ; OpenTelemetry JS trace chaque
+`fetch` d'une page, là où une page de Ceres parle à son app par son écran en direct, dont les actions sont tracées.
+Leurs collectors et leurs pages sont des services à part entière, avec des alertes ; Centauri envoie de l'OTLP, et
+chacun d'eux qui prend l'OTLP peut le montrer (Grafana, Datadog, Honeycomb, Elastic, Jaeger, SigNoz).
 
-Le temps de processeur du serveur par requête, médianes [min ; max] ; chaque « avec » diffère de son « sans »
-(Mann-Whitney, un test qui dit si deux séries de mesures diffèrent vraiment : p < 0,001). OpenTelemetry coûte à une
-requête de Cesia ce qu'il coûte à une de Go, et un cinquième de ce que coûte l'agent pour Java ; un span de Cesia prend
-2,5 fois moins d'octets, puisqu'il nomme ce qu'il doit (la route, la méthode, le statut, le schéma, l'hôte) et pas plus
-(Go et Java ajoutent l'adresse et le port du client, le user agent, le protocole, les détails du pair). Où Go gagne :
-sa requête sans OpenTelemetry coûte moins (41 contre 72 µs : le code interprété de Cesia contre le code compilé de
-Go), sa mémoire est le quart de celle de Cesia (15,7 Mio contre 65,5 pour deux processus), et son SDK écrit le
-protobuf en code compilé, là où Cesia l'écrit en Cesia. L'agent de Java instrumente tout ce qu'il trouve, sans rien à
-écrire, au prix de 90 Mio de mémoire de plus sous charge. Jusqu'à la première réponse, 21 démarrages chacun : Cesia
-12,7 ms sans, 11,9 avec (27,8 et 28,9 Mio), Go 4,2 et 5,5 ms (7,9 et 16,2 Mio), Java 3,5 s et 10,8 s (158 et 308 Mio).
-
-## 8. Les tests
+## 7. Les tests
 
 `tests/otel.test.ce` : une requête tracée avec ses lectures de Cepheus, jamais son chemin dans un nom, sa trace donnée
 à la page (`isRequestTracedWithItsReads`) ; un appel qui fait suivre la trace, un job dans une trace à lui, liée à

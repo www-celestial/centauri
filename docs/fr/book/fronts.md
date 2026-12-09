@@ -101,7 +101,7 @@ attribut, URL, script, style, comme `html/template` de Go : une adresse `javascr
 code dans une page. Chaque page est découpée une fois au démarrage : une page qui n'est celle d'aucun endpoint, la page
 d'un endpoint qui n'est pas là, ou une balise laissée ouverte arrête le démarrage, chaque problème nommé à la fois.
 
-```cesia
+```cesia norun
 use deps/www-celestial/centauri/src/app
 t = app.Mustache("<ul>{{#Rows}}<li><a href=\"{{Url}}\">{{Text}}</a></li>{{/Rows}}</ul>").Value
 app.Render(t, {Rows: [{Url: "/notes/1", Text: "milk & eggs"}, {Url: "javascript:alert(1)", Text: "<b>"}]}) --> "<ul><li><a href=\"/notes/1\">milk &amp; eggs</a></li><li><a href=\"about:invalid#zCesiaz\">&lt;b&gt;</a></li></ul>"
@@ -129,7 +129,7 @@ sont des textes, lus comme ceux d'une query. Une case non cochée n'envoie rien,
 `false` (comme le `BooleanField` de Django) ; un nom envoyé deux fois est une liste ; `Lines.2.Qty` est le champ `Qty`
 du deuxième élément de `Lines`.
 
-```cesia
+```cesia norun
 use deps/www-celestial/centauri/src/app
 use std/check
 Shape = check.Record({Text: check.Text(), Pinned: check.Bool(), Tags: check.List(check.Text())})
@@ -198,13 +198,13 @@ Lighthouse donne à la page `/notes` de l'exemple 100 en SEO et 100 en accessibi
 ## 6. Ses tests
 
 ```cesia norun hide=code
-(* Pour la vérification de cette page : le package src/office d'examples/fronts, inconnu ici. *)
+(* For the check of this page: the package src/office of examples/fronts, unknown here. *)
 use std/json
 office = json.Parse("{}")!
 ```
 
 ```cesia norun
-(* tests/fronts.test.ce, à côté de use src/office *)
+(* tests/fronts.test.ce, beside use src/office *)
 use deps/www-celestial/centauri/src/apptest
 use std/json
 use std/text

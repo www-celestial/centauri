@@ -160,12 +160,4 @@ requête qui change quelque chose sans clé reçoit un `400`) ou `ignored` (`isI
 // cleaning, by hand (Stripe's design, written again in each app)
 ```
 
-## 6. Ce que ça coûte
-
-Mesuré dans le programme, 21 exécutions (`bench/month.ce`, 2026-11-26, charge de 2,5 à 2,8) : un webhook signé en
-15,7 µs [15,4 ; 23,3] ; une adresse vérifiée en 21,9 µs [21,4 ; 24,3] ; un `POST` en 94,8 µs [92,7 ; 128,9]. Avec une
-nouvelle clé, 198 µs [194 ; 306] (une question et deux écritures de plus, sur un fork : une base dans la mémoire du
-programme). Avec une clé déjà vue, 52,6 µs [51,3 ; 84,1] : la première réponse, redonnée, coûte moins cher que de
-refaire la requête.
-
 Suite : [Changer le schéma sans rien arrêter](schema.md).

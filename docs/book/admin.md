@@ -406,4 +406,4 @@ translation with markup; an action of the screen in the browser's language), `sr
 times, plurals, a text without French in English, the sign-in drawn in French with Ceres's band), and the browser
 test with `LANG=fr` (`examples/invoices/tools/admin-shot.ce`), which plays every step in French.
 
-Next: [Speed](speed.md), where the pages' size, first paint and frames are measured.
+Next: [Telemetry](telemetry.md).

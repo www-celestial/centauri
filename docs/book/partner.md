@@ -147,11 +147,4 @@ a `400`) or `ignored` (`isIdempotencyKeyRunOnce`, `isIdempotencyKeyRequiredAndCh
 // cleaning, by hand (Stripe's design, written again in each app)
 ```
 
-## 6. What it costs
-
-Measured in the program, 21 runs (`bench/month.ce`, 2026-11-26, load 2.5 to 2.8): a webhook signed 15.7 µs [15.4,
-23.3]; an address checked 21.9 µs [21.4, 24.3]; a `POST` 94.8 µs [92.7, 128.9], with a new key 198 µs [194, 306] (a
-question and two writes more, on a fork), with a key seen 52.6 µs [51.3, 84.1] (the first answer, given again, costs
-less than running it).
-
 Next: [Change the schema without a stop](schema.md).

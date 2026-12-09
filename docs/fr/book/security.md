@@ -52,11 +52,8 @@ POST /invoices          cookie: __Host-sid=...   Origin: null             403
 POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
 ```
 
-Ce que ça coûte : une requête qui n'écrit rien paie un test de plus, celui de sa méthode, environ 240 instructions des
-97 000 d'un GET dans le programme (0,25 %, le moindre de 11 processus) ; une écriture avec `Origin` ou `Sec-Fetch-Site`,
-ou sans cookie de session, rien de plus. La porte ne cherche le cookie que sur une écriture sans aucun des deux headers :
-1,4 µs (`app.Unproven`, le cookie d'une session parmi 4 cookies) ; refusée, avec son événement et son compte, une telle
-écriture coûte 16,1 µs, contre 58,2 µs pour une écriture qui passe (la médiane de 11 tours dans un processus).
+Une requête qui n'écrit rien paie un test de plus, celui de sa méthode ; une écriture avec `Origin` ou
+`Sec-Fetch-Site`, rien de plus.
 
 Les menaces de L2, le premier mois (les jobs, le courrier, les fichiers, les écrans en direct, les webhooks et les
 appels). Un job est un travail fait en arrière-plan, hors de la requête ; un webhook, un appel HTTP que l'app envoie à
@@ -231,7 +228,7 @@ Quand le secret a fuité (une copie des réglages, un journal, un ancien employ�
 
 ```sh
 export APP_SECRET="$(openssl rand -base64 48)" APP_SECRET_OLD="$(cat /etc/invoices/secret)"
-cesia run --workers 4 --allow ... src/main.ce    # puis, une fois « secret rotation: done » affiché, sans APP_SECRET_OLD
+cesia run --workers 4 --allow ... src/main.ce    # then, once "secret rotation: done" shows, again without APP_SECRET_OLD
 ```
 
 Un module déclare les champs qu'il scelle avec `app.SealedField(Kind.Field, "usage")` (`Module(..., sealed = [...])`),
@@ -239,12 +236,27 @@ et une app les siens (`app.Of(..., sealed = [...])`) ; `app.Seal(texte, "usage",
 env)` les scellent et les ouvrent, sous la clé de cet usage tirée du secret. Le test, sur un fork de Cepheus et sur
 SQLite :
 
+```cesia norun hide=code
+(* For the check of this page: the packages its code uses, and the names it takes from the invoices of
+   examples/invoices, unknown here. *)
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/apptest
+use deps/www-celestial/centauri/src/auth
+use std/json
+App = json.Parse("{}")!
+Books = json.Parse("{}")!
+Client = json.Parse("{}")!
+Invoice = json.Parse("{}")!
+new = json.Parse("{}")!
+old = json.Parse("{}")!
+```
+
 ```cesia norun
 t1 = apptest.Start(App, settings = {Secret: old})?
-...TOTP activé, des codes de secours, le secret d'un webhook scellé
-t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?   (* la même base, un nouveau secret *)
+(* ... TOTP turned on, recovery codes, a webhook's secret sealed *)
+t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?   (* the same database, a new secret *)
 done = app.Reseal(t2.Env)?          (* {Resealed: 2, Unopened: 0, Kept: 1, Done: true} *)
-t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?   (* l'ancien parti : TOTP et codes de secours marchent *)
+t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?   (* the old one gone: TOTP and recovery codes still work *)
 ```
 
 ## Des rôles qui ne voient que certains kinds

@@ -240,26 +240,11 @@ Chaque menace avec son test, dans `tests/issues.test.ce` :
 
 ## 9. À côté de Sentry et GlitchTip
 
-Ce que cela coûte, mesuré par `bench/issues.ce` dans le programme, sans le réseau (7 tours de 2 000 appels, l'ordre
-alterné, le temps du regroupement et des écritures de l'enregistreur compté dedans ; épinglé sur un cœur physique, une
-charge de 5 à 6 sur 8 cœurs venue d'autres travaux, chaque lancement dans un scope de 3 Go) :
-
-| un appel | `APP_ISSUES=off` | on |
-|---|---|---|
-| une requête qui répond 200 | 22,1 µs [14,0, 27,3] | 19,1 µs [14,8, 25,2] : la même (Mann-Whitney, p = 0,62) |
-| une requête dont l'`Err` est un 500 | 36,2 µs [29,5, 46,7] | 98,8 µs [88,6, 313,7] (p < 0,001) |
-| une erreur d'une page, avec sa pile d'appels | 0,6 µs | 170,2 µs [65,2, 416,9] (p < 0,001) |
-
-Médianes [min, max]. Une requête qui répond ne paie rien : à côté du main de Centauri sur `bench/micro.ce`, les sept
-requêtes de ce banc ne montrent aucune différence que la mesure voie (p de 0,05 à 0,90, et celle à 0,05 plus rapide de
-ce côté-ci). Une erreur paie son masquage, son empreinte et sa part des écritures, 60 à 170 µs, une fois. Un incident
-garde 375 à 693 octets de valeurs dans Cepheus, un échantillon 281 en moyenne.
-
-Ce que chacun regroupe, sur un même ensemble de 29 erreurs réalistes de 14 bugs (nombres, identifiants, clés entre
-guillemets, adresses, jetons ; le corpus et son rejeu sont dans les notes de mesure du travail) : Centauri fait **14**
-incidents ; les règles de paramétrage de Sentry (sa source, `parameterization.py`, rejouée à la main sur le message,
-sans pile d'appels) en font **18**, et séparent une clé entre guillemets, un jeton et un identifiant comme `user42` ;
-GlitchTip, qui hache le titre tel qu'il est arrivé, en fait **29**, un par événement. Aucun n'a fusionné deux bugs.
+Une requête qui répond ne paie rien pour les incidents ; une erreur paie son masquage, son empreinte et sa part des
+écritures, une fois. Sur des erreurs réalistes pleines de nombres, d'identifiants, de clés entre guillemets, d'adresses
+et de jetons, Centauri fait un incident par bug ; les règles de paramétrage de Sentry séparent une clé entre guillemets,
+un jeton ou un identifiant comme `user42` en incidents à part, et GlitchTip, qui hache le titre tel qu'il est arrivé,
+fait un incident par événement.
 
 | | Centauri | Sentry auto-hébergé | GlitchTip |
 |---|---|---|---|

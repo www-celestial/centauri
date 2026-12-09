@@ -111,7 +111,7 @@ variant:
   widest: never enlarged, so a photo of 500 pixels has 160, 320 and 500;
 - in each format of `APP_IMAGE_FORMATS` (AVIF, WebP, JPEG; the last is the fallback of `<img>`): JPEG progressive, at
   the qualities of `APP_IMAGE_JPEG_QUALITY`, `APP_IMAGE_WEBP_QUALITY` and `APP_IMAGE_AVIF_QUALITY` (80, 80, 50), AVIF at
-  the effort 2 of 10 (section 11 says why); PNG instead of JPEG for an image with transparency; an animation (with
+  the effort 2 of 10, far quicker than its encoder's own for a few percent more bytes; PNG instead of JPEG for an image with transparency; an animation (with
   `APP_IMAGE_ANIMATED=keep`) in WebP and GIF, its first frame otherwise;
 - without any metadata: no Exif, no XMP, no IPTC, no comment, so neither the phone's position nor its maker reach a
   variant (`isPhonePlaceLeftOut`); and nothing after the image's end, so a JPEG followed by a script and a zip gives
@@ -189,21 +189,10 @@ by the page; or an LQIP (a *low-quality image placeholder*), the photo 16 pixels
 
 ![The photo, its BlurHash as the page draws it, its LQIP](images/photos-placeholder.png)
 
-The default is BlurHash, by these measures (two photos of 1500 x 1000 and 1780 x 2728, 11 runs each, the median and the
-extremes, 2026-12-03, load 2.8 to 3.7):
-
-| | BlurHash | LQIP |
-|---|---|---|
-| bytes in the page, for each photo | 28 | 175 and 199 (base64 doesn't compress) |
-| time to make it on the server, from the pixels the job decoded | 9.1 ms [6.7, 12.3] and 12.8 ms [12.1, 15.4] | 10.5 ms [6.2, 30.3] and 13.8 ms [12.0, 15.7] |
-| what the page needs | the script `/_images/placeholder.js`: 3.3 KB (1.5 KB compressed), once, cached a day; 0.2 ms to draw 32 x 32 pixels | nothing but a CSP that allows `img-src data:`, which Centauri's default (`default-src 'self'`) refuses |
-
-The time on the server is the same; a page of 20 photos carries 560 bytes of BlurHash against 3.7 KB of LQIP; and the
-LQIP needs the app to open its CSP to addresses of `data:`, which a page that shows what its users wrote should not.
-The script draws each BlurHash on a canvas of 32 x 32 pixels laid under the `<img>` and stretched to its size (no
-address of `data:` or `blob:` either), and takes it away as the image comes; its decoding is BlurHash's reference, each
-cosine computed once for its column or row (0.2 ms against the reference's 0.86 ms, in Node 26, the same pixels to one
-unit). `centauriImages.all(element)` draws those of a part of the page added later. A page without scripts, or a mail,
+The default is BlurHash: 28 bytes a photo in the page, where an LQIP takes about 190, and no need to open the app's
+CSP to addresses of `data:`, which a page that shows what its users wrote should not. The script
+`/_images/placeholder.js` draws each BlurHash on a small canvas laid under the `<img>` and stretched to its size, and
+takes it away as the image comes. `centauriImages.all(element)` draws those of a part of the page added later. A page without scripts, or a mail,
 takes `lqip` or `both`.
 
 ## 7. Sizes the app never listed
@@ -268,34 +257,12 @@ widget of an image yet: an image opens in the browser's own tab, and the table s
 | a job run twice, or two at once | a unique key for each variant; written only while the image's version is there | `isJobRunTwiceKeptOnce`, `isReplacedThenDeleted` |
 | markup in a name or an alt text written into the page | every value of `images.Html` escaped | `isHtmlEscaped` |
 
-## 11. What it costs
-
-Measured by `bench/images.ce`, in memory (apptest, a fork of the database, no network), on a lane of 4 cores, 11
-rounds each, the median and the extremes (2026-12-03, load 2.4 to 3.8), for two photos of a camera: one of 1500 x
-1000 pixels and 330 KB, one of 1780 x 2728 and 599 KB.
-
-| | 1500 x 1000 | 1780 x 2728 |
-|---|---|---|
-| the upload, in the request (`images.Store`: format, header, original, job) | 2.6 ms [1.9, 11.4] | 4.2 ms [2.6, 16.4] |
-| the job: 12 variants and the BlurHash, the photo decoded once | 670 ms [601, 1076] | 1154 ms [1008, 1550] |
-| a variant served (its WebP of 640 pixels, 65 and 84 KB) | 0.31 ms [0.18, 0.45] | 0.28 ms [0.19, 0.58] |
-| a `304` to a cache that asks again | 0.24 ms [0.14, 0.31] | 0.17 ms [0.14, 0.60] |
-| a square of 200 pixels in AVIF, at the first request of its address | 69 ms [58, 106] | 62 ms [58, 109] |
-
-The request is short because it decodes nothing: the photo's header is all it reads. With a real Cepheus, the
-original's parts are forced to the disk of the vault before the answer, as [a scan's](scans.md#6-what-it-costs) are.
-The job's time is mostly AVIF's. At its encoder's own effort, the four AVIFs of the first photo took 4.2 s and those of
-the second 12.3 s; at the effort 2 of std/image's 10, which Centauri takes when `APP_IMAGE_EFFORT` is 0, they take 324
-and 610 ms, for 1.7 and 3.3 % more bytes (effort 1 is faster again, but 13 % larger on the second photo: bytes that
-every visitor carries). A variant served is a read of a file the job kept; a CDN in front serves it without asking the
-app again for a year.
-
-## 12. The settings
+## 11. The settings
 
 | Setting | Default | What |
 |---|---|---|
 | `APP_IMAGE_WIDTHS`, `APP_IMAGE_FORMATS` | `160,320,640,1280`, `avif,webp,jpeg` | the widths of the variants, never larger than the image; their formats, the last the fallback of `<img>` (`avif`, `webp`, `jpeg`, `png`, `jxl`, `gif`) |
-| `APP_IMAGE_JPEG_QUALITY`, `APP_IMAGE_WEBP_QUALITY`, `APP_IMAGE_AVIF_QUALITY`, `APP_IMAGE_EFFORT` | 80, 80, 50, 0 | the quality of each format, 1 to 100; the effort of the encoders, 1 (fastest) to 10 (smallest); 0: AVIF at 2, the others at their encoder's own ([section 11](#11-what-it-costs)) |
+| `APP_IMAGE_JPEG_QUALITY`, `APP_IMAGE_WEBP_QUALITY`, `APP_IMAGE_AVIF_QUALITY`, `APP_IMAGE_EFFORT` | 80, 80, 50, 0 | the quality of each format, 1 to 100; the effort of the encoders, 1 (fastest) to 10 (smallest); 0: AVIF at 2, the others at their encoder's own |
 | `APP_IMAGE_PIXELS`, `APP_IMAGE_SECONDS`, `APP_IMAGE_MAX_SIDE` | 50,000,000, 30 s, 4096 | the most pixels of an image, frames counted; the most time to read or make one; the largest side made on demand |
 | `APP_IMAGE_SVG`, `APP_IMAGE_ANIMATED`, `APP_IMAGE_PLACEHOLDER` | `refuse`, `first`, `blurhash` | SVG refused or `raster`; an animation's `first` frame or all of them (`keep`); `blurhash`, `lqip`, `both` or `none` |
 | `APP_IMAGE_ACCESS`, `APP_IMAGE_RESIZE`, `APP_IMAGE_SIZES`, `APP_IMAGES_AT_ONCE` | `public`, `signed`, none, 4 | variants cached by everyone, or by the browser and for the tenant only (`tenant`); sizes made on demand (`signed`) or not (`off`); the only sizes made on demand (`200x200,64x64`); how many are made at once in a process |
