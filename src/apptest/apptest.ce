@@ -350,10 +350,11 @@ defn make(t, u, kind, fields)
   data.Insert(k, if dict.Has("Tenant", k) dict.Put("Tenant", u.Tenant, fields) else fields end, t.Db, by = u.User, why = "apptest")
 end
 
-(* The endpoints that the generated tests leave alone: those that end or move the session that calls them, and those
-   that make accounts, which the tests make themselves. *)
+(* The endpoints that the generated tests leave alone: those that end or move the session that calls them (the end of
+   the account or of the tenant among them), and those that make accounts, which the tests make themselves. *)
 skipped = [api.SignUp.Name, api.SignIn.Name, api.SignOut.Name, api.SignOutAll.Name, api.SwitchTenant.Name, api.Join.Name, api.ChangePassword.Name,
-  api.CheckEmail.Name, api.Reset.Name, api.Second.Name, api.PasskeySignIn.Name, api.PasskeySignUp.Name, api.OidcFinish.Name]
+  api.CheckEmail.Name, api.Reset.Name, api.Second.Name, api.PasskeySignIn.Name, api.PasskeySignUp.Name, api.OidcFinish.Name,
+  api.DeleteAccount.Name, api.DeleteTenant.Name]
 
 defn ownKinds(t)
   (** The kinds of the app's modules that belong to a tenant: those of app.Kind with a field Tenant. *)
