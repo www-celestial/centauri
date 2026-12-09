@@ -1,0 +1,57 @@
+(** The office's notes, one small app that each front of Centauri serves: the same four endpoints, and the page of
+    each front. A browser that goes to /notes gets a page, a program the JSON of GET /notes; the pages of templates
+    take the value of their endpoint, the others call the endpoints by fetch. *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
+use std/check
+use std/dict
+use std/text
+use std/value
+
+(** A note, as the database keeps it. *)
+Note = app.Kind("note", {Text: data.Text(), Made: data.Date()}, title = "Text")
+
+(** A note, as the endpoints give it. *)
+NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
+
+Home = api.Get("/", out = check.Record({Title: check.Text()}), role = api.Public, about = "What the office has to remember: things to buy, people to call.")
+List = api.Get("/notes", query = check.Record({Starts: check.Text(0, 40, optional = true)}), out = api.Page(NoteOut, 20), role = api.Public,
+  about = "The notes of the office, the newest first, those that start with a text.")
+One = api.Get("/notes/:id", out = NoteOut, role = api.Public, about = "One note of the office.")
+Add = api.Post("/notes", body = check.Record({Text: check.Text(1, 200)}), out = NoteOut, role = api.Public, about = "Adds a note.")
+
+defn listed(r, q)
+  (** GET /notes: the notes, the newest first, a page at a time; those that start with Starts when it is given. *)
+  some = value.IsText(q.Starts) and q.Starts != ""
+  data.Find(2, (n, t) -> {Where: if some [[n, Note.Text, t], data.Prefix(t, q.Starts)] else [[n, Note.Text, t]] end, Give: {Id: n, Text: t},
+    Sort: [data.Desc(n)], Limit: r.Limit, After: r.After}, r.Db)
+end
+
+defn one(r)
+  (** GET /notes/:id: a note, or a 404. *)
+  id = text.Number(r.Params.id)
+  got = if value.IsInt(id) data.Get(Note, id, r.Db)? else missing end
+  if value.IsMissing(got) or value.IsMissing(dict.Get("Text", got)) app.Missing() else {Id: id, Text: got.Text} end
+end
+
+defn add(r, x)
+  (** POST /notes: a new note. *)
+  id = data.Insert(Note, {Text: x.Text, Made: r.Now}, r.Db, why = r.Why)?
+  {Id: id, Text: x.Text}
+end
+
+Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(Home, r -> {Title: "Office notes"}), app.Serve(List, listed), app.Serve(One, one, Page = "note.html"),
+  app.Serve(Add, add)])
+
+defn Front(name)
+  (** The front of a name: templates (templates/, and the files of public/), static (static/), spa (spa/), or ceres (web/). *)
+  if name == "static" app.Static("static")
+  else if name == "spa" app.Spa("spa")
+  else if name == "ceres" app.Ceres("web", title = "Office notes")
+  else app.Templates("templates", files = "public") end
+end
+
+(** The app with the front of a name (Front). *)
+App(name) = app.Of([Notes], name = "office", pages = Front(name),
+  defaults = {SiteName: "Office notes", SiteDescription: "The notes of a small office, served by each front of Centauri."})

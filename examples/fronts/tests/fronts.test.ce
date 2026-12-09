@@ -1,0 +1,70 @@
+(** The office's notes in each front: a browser gets a page, a program the JSON of the same endpoint, htmx the part
+    of its target, a plain form Post/Redirect/Get; plain files at their pretty addresses; the page of a single-page app
+    and of Ceres for any path that names no file; robots.txt, sitemap.xml and the tags of search engines. *)
+use deps/www-celestial/centauri/src/apptest
+use src/office
+use std/bug
+use std/http
+use std/json
+use std/list
+use std/text
+use std/value
+
+browser = [{Name: "sec-fetch-dest", Value: "document"}, {Name: "accept", Value: "text/html"}]
+asJson = [{Name: "content-type", Value: "application/json"}]
+header(name, out) = http.HeaderValue(name, out.Headers)
+
+defn started(front)
+  (** The app in a front, with two notes. *)
+  t = apptest.Start(office.App(front), settings = {Robots: "allow"})?
+  for words in ["milk & eggs", "<call Ana>"]
+    bug.Assert(t.Raw("POST", "/notes", body = json.Text({Text: words}), headers = asJson).Status == 201, "a note added")
+  end
+  t
+end
+
+defn isTemplatesAPageAndJson()
+  t = started("templates")
+  page = t.Raw("GET", "/notes", headers = browser)
+  bug.Assert(page.Status == 200 and text.Contains("&lt;call Ana&gt;</a>", page.Body) and text.Contains("milk &amp; eggs", page.Body), "the page, escaped: $(page.Body)")
+  bug.Assert(text.Contains("<meta name=\"description\" content=\"The notes of the office", page.Body) and text.Contains("og:title", page.Body), "its tags")
+  program = json.Parse(t.Raw("GET", "/notes").Body).Value
+  bug.Assert(program.Rows[1].Text == "<call Ana>", "a program gets JSON, the newest first: $program")
+  part = t.Raw("GET", "/notes?Starts=milk", headers = [{Name: "hx-request", Value: "true"}, {Name: "hx-target", Value: "rows"}])
+  bug.Assert(not text.Contains("<html", part.Body) and text.Contains("milk &amp; eggs", part.Body) and not text.Contains("Ana", part.Body), "htmx gets #rows: $(part.Body)")
+  sent = t.Raw("POST", "/notes", body = "Text=call+Bob", headers = list.Concat(browser, [{Name: "content-type", Value: "application/x-www-form-urlencoded"},
+    {Name: "origin", Value: "http://app.test"}, {Name: "referer", Value: "http://app.test/notes"}]))
+  bug.Assert(sent.Status == 303 and header("location", sent) == "/notes", "a form: Post/Redirect/Get")
+  id = program.Rows[2].Id
+  one = t.Raw("GET", "/notes/$id", headers = browser)
+  gone = t.Raw("GET", "/notes/$(id + 1000)", headers = browser)
+  bug.Assert(one.Status == 200 and text.Contains("<h1>Note $id</h1>", one.Body) and gone.Status == 404 and text.Contains("<title>404", gone.Body), "a note's page, and error.html: $(one.Status) $(gone.Status)")
+  map = t.Raw("GET", "/sitemap.xml").Body
+  text.Contains("<loc>http://app.test/notes</loc>", map) and t.Raw("GET", "/site.css").Status == 200
+end
+
+defn isStaticFiles()
+  t = started("static")
+  about = t.Raw("GET", "/about", headers = browser)
+  notes = t.Raw("GET", "/notes", headers = browser)
+  lost = t.Raw("GET", "/nowhere", headers = browser)
+  bug.Assert(about.Status == 200 and text.Contains("<h1>About</h1>", about.Body) and text.Contains("<link rel=\"canonical\" href=\"http://app.test/about\">", about.Body), "about.html at /about")
+  bug.Assert(text.Contains("<script type=\"module\" src=\"/notes.js\">", notes.Body) and lost.Status == 404 and text.Contains("Nothing here", lost.Body), "notes.html, 404.html")
+  json.Parse(t.Raw("GET", "/notes").Body).Value.Rows[2].Text == "milk & eggs"
+end
+
+defn isSpaGivenItsPage()
+  t = started("spa")
+  id = json.Parse(t.Raw("GET", "/notes").Body).Value.Rows[1].Id
+  deep = t.Raw("GET", "/notes/$id", headers = browser)
+  bug.Assert(deep.Status == 200 and text.Contains("<main id=\"root\"></main>", deep.Body) and text.Contains("og:url\" content=\"http://app.test/notes/$id\"", deep.Body), "the page at a client route")
+  bug.Assert(text.StartsWith("text/javascript", header("content-type", t.Raw("GET", "/assets/app.js"))), "its build")
+  json.Parse(t.Raw("GET", "/notes/$id").Body).Value.Text == "<call Ana>"
+end
+
+defn isCeresAtRealPaths()
+  t = started("ceres")
+  about = t.Raw("GET", "/about", headers = browser)
+  bug.Assert(about.Status == 200 and text.Contains("<title>Office notes</title>", about.Body), "the page of Ceres at /about: $(about.Body)")
+  t.Raw("GET", "/about", headers = [{Name: "accept", Value: "application/json"}]).Status == 404
+end

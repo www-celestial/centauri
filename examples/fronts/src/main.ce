@@ -1,0 +1,8 @@
+use deps/www-celestial/centauri/src/app
+use src/office
+use std/sys
+use std/value
+
+(* The front the environment names (FRONT: templates, static, spa or ceres), templates by default. *)
+front = sys.Env("FRONT")
+app.Run(office.App(if value.IsText(front) and front != "" front else "templates" end))

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{> _head}}
+<title>Notes</title>
+</head>
+<body>
+{{> _nav}}
+<main>
+<h1>Notes</h1>
+<form method="get" action="/notes" role="search">
+  <label for="starts">Notes that start with</label>
+  <input id="starts" type="search" name="Starts" value="{{Query.Starts}}" hx-get="/notes" hx-target="#rows" hx-trigger="input changed delay:300ms" hx-push-url="true">
+  <button>Search</button>
+</form>
+<ul id="rows">
+  {{#Rows}}
+  <li><a href="/notes/{{Id}}">{{Text}}</a></li>
+  {{/Rows}}
+  {{^Rows}}
+  <li>No notes yet.</li>
+  {{/Rows}}
+</ul>
+<form method="post" action="/notes">
+  <label for="text">A new note</label>
+  <input id="text" name="Text" required maxlength="200">
+  <button>Add</button>
+</form>
+</main>
+</body>
+</html>

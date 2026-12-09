@@ -1,0 +1,17 @@
+(* The page of Ceres of the office's notes: its routes are the paths of the address (/ and /about), as the data-base
+   of the canvas in the page that Centauri makes says. cesia build --target wasm web/page.ce, then FRONT=ceres
+   cesia do serve. *)
+use deps/www-celestial/ceres/src/browser
+use deps/www-celestial/ceres/src/web
+
+defn home(p)
+  web.Stack([web.Title("Office notes"), web.Text("What the office has to remember: things to buy, people to call."),
+    web.Link("About these pages", "/about")], gap = 8, pad = 16)
+end
+
+defn about(p)
+  web.Stack([web.Title("About"), web.Text("A page of Ceres, compiled to WebAssembly: each of its routes has its own address."),
+    web.Link("Back to the office notes", "/")], gap = 8, pad = 16)
+end
+
+browser.Run(web.App([web.Route("/", home), web.Route("/about", about)], title = "Office notes"))

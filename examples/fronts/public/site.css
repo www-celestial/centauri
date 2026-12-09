@@ -1,0 +1,6 @@
+body { font: 1rem/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 40rem; padding: 1rem; color: #1a1a1a; background: #fff; }
+nav a { margin-right: 1rem; color: #0b57d0; }
+a { color: #0b57d0; }
+input, button { font: inherit; padding: 0.3rem 0.5rem; }
+label { display: block; margin-top: 1rem; }
+ul { padding-left: 1.2rem; }

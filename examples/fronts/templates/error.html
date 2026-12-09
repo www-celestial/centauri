@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{> _head}}
+<title>{{Status}} {{Title}}</title>
+</head>
+<body>
+{{> _nav}}
+<main>
+<h1>{{Title}}</h1>
+<p>{{Detail}}</p>
+<ul>{{#Errors}}<li>{{Field}}: {{Message}}</li>{{/Errors}}</ul>
+<p><a href="/notes">Back to the notes</a></p>
+</main>
+</body>
+</html>
