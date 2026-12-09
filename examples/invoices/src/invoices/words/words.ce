@@ -35,6 +35,7 @@ Words = i18n.Catalog("fr", [
   ["Mark paid", "Marquer payée"],
   ["Unpaid", "Impayées"],
   ["Unpaid invoices", "Factures impayées"],
+  ["Search the invoices", "Chercher dans les factures"],
   ["Unpaid by office (€)", "Impayés par cabinet (€)"],
   ["Unpaid by office", "Impayés par cabinet"],
   ["office", "cabinet"],

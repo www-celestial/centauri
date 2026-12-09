@@ -1,8 +1,9 @@
 # Search
 
-The task: a search box at the top of the invoices that finds an invoice, a client or a note by its words as one types,
-the best first, the words found in bold, among the things of the user's own office only, and never one that his role
-may not read; and a search across the whole app for the super-admin. The code is `src/app/search.ce` (the endpoint),
+The task: find a client or an invoice of the office by its words as one types, the best first, the words found in
+bold, among the things of the user's own office only, and never one that his role may not read; and a search across
+every office for the super-admin, in the admin pages. The example is `examples/invoices`. The code is
+`src/app/search.ce` (the endpoint),
 `src/api/hits.ce` (its contract), `src/app/data` (`Match`, `Snippet`, `Highlight`) and, in the page, Ceres's
 `web.SearchBox`.
 
@@ -13,16 +14,24 @@ What it uses: a field of text that says its language, `data.Text(search = "en")`
 ## 1. Fields found by their words
 
 A field of text is searched when it says its language: `data.Text(search = "en")`, or `"fr"`, `"de"`... Its words are
-cut and brought to their stem by the analyzer of that language (*invoices* finds *invoice*), and kept in the index of
-each database: Cepheus's own (BM25F, with its plugin `cepheus_search`), PostgreSQL's `tsvector` with a GIN index,
-MySQL's `FULLTEXT`, SQLite's FTS5.
+cut, their accents and case folded (*elodie* finds *Élodie*), brought to their stem by the analyzer of that language
+(*invoices* finds *invoice*), and kept in the index of each database: Cepheus's own (BM25F, with its plugin
+`cepheus_search`), PostgreSQL's `tsvector` with a GIN index, MySQL's `FULLTEXT`, SQLite's FTS5. The invoices find a
+client by his name, and an invoice by the name it is billed to:
 
 ```cesia norun
-Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Text(search = "en"), Client: data.Text(search = "en"),
-  Note: data.Text(search = "en"), Total: data.Money(2)}, title = "Number")
-Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), City: data.Text()})
-Note = app.Kind("note", {Tenant: data.Link(), Author: data.Link(), Text: data.Text(search = "en")})
+(* src/invoices/kinds.ce *)
+Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), Search: data.Text(), Email: data.Text(),
+  Key: data.Text(unique = true), City: data.Text(), Overdue: data.Bool(), Country: data.Text()})
+Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Int(), Client: data.Link(), BillTo: data.Text(search = "en"),
+  Search: data.Text(), Date: data.Date(), Due: data.Date(), Status: data.Text(), Total: data.Money(2), PaidAt: data.Date(),
+  Scan: data.Link(), Acknowledged: data.Date()}, title = "Number")
 ```
+
+A field that becomes searchable needs no migration: as the app starts, the database indexes what the field holds
+already, on Cepheus as on SQL (SQLite's FTS5 table made again and filled, PostgreSQL's index, MySQL's). `app.Alter`
+is for a field that becomes unique or links elsewhere, whose values must be checked. `Search`, the name folded, stays
+the filter of the list of clients by the start of a name (`data.Prefix`).
 
 `data.Match(x, fields, q, s)` in a `Find` keeps the things whose fields hold the words of `q`, and gives their score
 in `s`, higher the better: the same question and the same order on every database ([Databases](databases.md)).
@@ -33,22 +42,27 @@ in `s`, higher the better: the same question and the same order on every databas
 an `app.Searchable` that says more of it.
 
 ```cesia norun
-Search = app.Search([app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id"),
-  app.Searchable(Client, label = "Client", path = id -> "/clients/$id"),
-  app.Searchable(Note, where = (x, r, v) -> [[x, Note.Author, r.User.Id]])])
-App = app.Of([auth.Module(), Invoices, Search], name = "invoices")
+(* src/invoices/module.ce *)
+Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", path = id -> "/clients/$id"),
+  app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id")])
+App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]),
+  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings, defaults = {...})
 ```
 
-`label` names the kind in a page, `path` gives the address of a hit's page, `title` the field that names a hit (the
-kind's `title` by default), `fields` the fields searched, each with a weight (`[Invoice.Number, 2]`), `role` the role
-whose users find the kind, `where` more conditions of `Where` that each hit meets (a note of its author only).
+`label` names the kind in a page; `path` gives the address of a hit's page; `role` the role whose users find the kind:
+an admin of the office, who reads the clients (`GET /clients` is his), while an accountant finds the invoices only.
+`title` is the field that names a hit: the kind's `title` by default (an invoice's `Number`, shown as its digits), else
+its first field of text (a client's `Name`). `fields` chooses the fields searched, each with a weight
+(`[Client.Name, 2]`), and `where` adds conditions of `Where` that each hit meets (`(x, r, v) -> [[x, Invoice.Status,
+"unpaid"]]`: the unpaid ones only).
 
 ```text
-GET /search?Q=brun&Kinds=invoice,client
-{"Rows": [{"Kind": "invoice", "Label": "Invoice", "Id": 1017, "Score": 3.21, "Path": "/invoices/1017",
-           "Title": {"Text": "1017", "Marks": []},
-           "Snippet": {"Text": "Atelier Brun, due on 13 December", "Marks": [[8, 12]], "Field": "Client"}}, ...],
- "Total": 11, "After": "..."}
+GET /search?Q=martin
+{"Rows": [{"Kind": "client", "Label": "Client", "Id": 65537, "Score": 1.73, "Path": "/clients/65537",
+           "Title": {"Text": "Ada Martin", "Marks": [[4, 10]]}, "Snippet": {"Text": "Ada Martin", "Marks": [[4, 10]], "Field": "Name"}},
+          {"Kind": "invoice", "Label": "Invoice", "Id": 65539, "Score": 1.73, "Path": "/invoices/65539",
+           "Title": {"Text": "1", "Marks": []}, "Snippet": {"Text": "Ada Martin", "Marks": [[4, 10]], "Field": "BillTo"}}, ...],
+ "Total": 4}
 ```
 
 The contract is `api.Search`, typed as any other:
@@ -73,7 +87,7 @@ backend:
 - **The tenant**: a kind of tenants (its field `Tenant`) is searched among the user's tenant's things only.
 - **The role**: a `Searchable` of a `role` is searched for its users only; a role of rights (`app.Of`'s `rights`,
   [Security](security.md)) never searches a kind it doesn't read: its hits are neither shown nor counted in `Total`.
-- **The kind's own rule**: `where` keeps more out (the notes of others).
+- **The kind's own rule**: `where` keeps more out (the invoices that are paid, the notes of others).
 - **The cursor**: `After` is sealed by the server for this endpoint, this tenant and this query; one of another search,
   of another tenant or made up is a `400`.
 - **The limit**: 120 calls a minute by one caller, then `429`; a search box asks once typing rests, not at each letter.
@@ -98,7 +112,8 @@ data.Snippet("The invoice of March is late; pay it.", "late", "en").Marks --> [[
 
 ## 5. The search box of the page
 
-Ceres's `web.SearchBox` is the field, and `web.Searching` wires it to this endpoint in one line:
+Ceres's `web.SearchBox` is the field, and `web.Searching` wires it to this endpoint in one line, in any page of Ceres
+of the app:
 
 ```cesia norun
 web.Header("Invoices", actions = [web.SearchBox(web.Searching(p), hint = "/")])
@@ -119,20 +134,29 @@ server of Cepheus carries it in its `cepheus` command. Without the plugin, a sea
 
 `GET /admin/search` (`api.AdminSearch`) is the super-admin's: every kind of the app that has a searchable field, across
 the tenants (`Tenant` keeps one), 50 hits a page, a hit's `Path` the page of the thing in the admin pages
-(`/data/invoice/1017`). The page *Data* of the admin has its search box over the list of kinds; `/` takes the focus to
-it.
+(`/data/invoice/65539`). The page *Data* of the admin has its search box over the list of kinds; `/` takes the focus to
+it. The invoices' own admin page, *Unpaid*, has one for the invoices alone, by `Kinds`, a hit opened in the data
+browser ([The admin pages](admin.md)):
+
+```cesia norun
+(* examples/invoices/admin/page.ce *)
+web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
+  label = pages.Say("Search the invoices"), placeholder = pages.Say("Search the invoices"), width = 300, hint = "/")])
+```
 
 ## 8. Tests
 
 ```cesia norun
-t = apptest.Start(App, settings = {DatabaseUrl: "sqlite"})?
-ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
-_ = ana.Call(AddInvoice, {Number: "1017", Client: "Atelier Brun"})?
-got = ana.Call(api.Search, {Q: "brun"})?
-got.Total --> 1
+(* examples/invoices/tests/invoices.test.ce: the office of Ada, her clients Ada Martin and Élodie Bo, three invoices *)
+s = office()?
+s.Ada.Call(api.Search, {Q: "martin"})?.Total --> 4             (* her client and his three invoices *)
+s.Ada.Call(api.Search, {Q: "elodie"})?.Rows[1].Title.Text --> "Élodie Bo"
+accountant(s)?.Call(api.Search, {Q: "martin"})?.Total --> 3    (* the invoices: an accountant doesn't read the clients *)
+s.T.Super()?.Call(api.AdminSearch, {Q: "martin", Kinds: "invoice"})?.Total --> 3
 ```
 
-`tests/search.test.ce` runs each test on a fork of Cepheus and on SQLite: a user finds his tenant's things only, a role
+The example's tests run on a fork of Cepheus, and on SQLite by Centauri's `tools/suite-on.sh`, in the example's
+folder: `sh ../../tools/suite-on.sh sqlite tests/invoices.test.ce`. Centauri's `tests/search.test.ce` runs each of its own on both: a user finds his tenant's things only, a role
 of rights never sees nor counts a kind it doesn't read, a kind's `where` holds, the pages come in order by the sealed
 cursor, which no other search takes, the limit holds, and the admin finds across tenants.
 

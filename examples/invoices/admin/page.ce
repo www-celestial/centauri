@@ -1,10 +1,12 @@
 (** The admin pages of the invoices: Centauri's, and the app's own, a page of the unpaid invoices of every office with
     their sum by office, the invoices in the data browser with their number, client, status and total, and the action
-    of the support, Mark paid, an endpoint of the role super (e.AdminPay). They speak English or French, as Centauri's
-    pages do: their texts said by pages.Say, their French in the invoices' catalogue (words.Words, which the server
-    uses too). Compiled to WebAssembly by cesia build --target wasm admin/page.ce, which writes page.wasm, its loader
-    page.js and their glue beside it; admin.Module(folder = "admin") serves them at /admin. *)
+    of the support, Mark paid, an endpoint of the role super (e.AdminPay); a search box finds an invoice of any office
+    by the name it is billed to (GET /admin/search), and opens it in the data browser. They speak English or French, as
+    Centauri's pages do: their texts said by pages.Say, their French in the invoices' catalogue (words.Words, which the
+    server uses too). Compiled to WebAssembly by cesia build --target wasm admin/page.ce, which writes page.wasm, its
+    loader page.js and their glue beside it; admin.Module(folder = "admin") serves them at /admin. *)
 use deps/www-celestial/centauri/src/admin/pages
+use deps/www-celestial/centauri/src/api
 use deps/www-celestial/ceres/src/web
 use src/invoices/endpoints as e
 use src/invoices/words
@@ -33,7 +35,8 @@ defn unpaid(p)
     web.Column(pages.Say("Bill to"), i -> i.BillTo, sort = "BillTo"), web.Column(pages.Say("Due"), i -> pages.Local(i.Due), sort = "Due", width = 120),
     web.Column(pages.Say("Total"), i -> pages.Money(i.Total, currency = "€"), sort = "Total", width = 140)], height = 340, label = pages.Say("Unpaid invoices"))
   web.Stack([
-    web.Header(pages.Say("Unpaid invoices")),
+    web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
+      label = pages.Say("Search the invoices"), placeholder = pages.Say("Search the invoices"), width = 300, hint = "/")]),
     web.Plot(() -> byOffice(web.Get(rows)), height = 200, width = 640, label = pages.Say("Unpaid by office")),
     table,
     pages.ListState(l, rows),

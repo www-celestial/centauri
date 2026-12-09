@@ -264,6 +264,7 @@ adminPay(r) = app.Retry(() -> adminPaying(r))
 ```cesia norun
 (* admin/page.ce; e is the package of the invoices' contracts, src/invoices/endpoints, and words their catalogue *)
 use deps/www-celestial/centauri/src/admin/pages
+use deps/www-celestial/centauri/src/api
 use deps/www-celestial/ceres/src/web
 use std/plot
 
@@ -276,7 +277,8 @@ defn unpaid(p)
     web.Column(pages.Say("Bill to"), i -> i.BillTo, sort = "BillTo"), web.Column(pages.Say("Due"), i -> pages.Local(i.Due), sort = "Due", width = 120),
     web.Column(pages.Say("Total"), i -> web.Money(i.Total), sort = "Total", width = 140)], height = 340, label = pages.Say("Unpaid invoices"))
   web.Stack([
-    web.Title(pages.Say("Unpaid invoices")),
+    web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
+      label = pages.Say("Search the invoices"), placeholder = pages.Say("Search the invoices"), width = 300, hint = "/")]),
     web.Plot(() -> byOffice(web.Get(rows)), height = 200, width = 640, label = pages.Say("Unpaid by office")),
     table,
     pages.ListState(l, rows),
@@ -291,7 +293,9 @@ pages.Run(title = "Invoices — admin", words = words.Words,
   more = [pages.Page("Unpaid", "/unpaid", unpaid)])
 ```
 
-The whole file is `examples/invoices/admin/page.ce` (with `byOffice` and `paying`). Each text goes through
+The whole file is `examples/invoices/admin/page.ce` (with `byOffice` and `paying`). The search box in its header
+finds an invoice of any office by the name it is billed to, through the admin's search (`GET /admin/search`, its
+`Kinds` the invoices), and opens it in the data browser ([Search](search.md)). Each text goes through
 `pages.Say`, so that the page speaks French too (step 4). What it gives:
 
 - `pages.Page(title, path, view)`: a page in the menu after Centauri's; `view(p)` gives its widgets, and calls the
@@ -358,6 +362,7 @@ for a text in both; the invoices give the one their server speaks (`src/invoices
 Words = i18n.Catalog("fr", [
   (* ... *)
   ["Unpaid invoices", "Factures impayées"],
+  ["Search the invoices", "Chercher dans les factures"],
   ["Mark invoice {Number} of office {Office} paid", "Marquer payée la facture {Number} du cabinet {Office}"],
 ])
 

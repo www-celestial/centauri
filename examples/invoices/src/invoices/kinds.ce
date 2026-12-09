@@ -2,16 +2,17 @@
 use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 
-(** A client. Search is its name folded (text.Fold), for the search as one types; Key, unique, is "tenant/e-mail";
-    Overdue is given by the rule Overdue, never written; Country, added after the first version, filled for the
-    clients made before by the migration Countries. *)
-Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(), Search: data.Text(), Email: data.Text(),
+(** A client. Name is found by its words (search = "en": GET /search, app.Search); Search is its name folded
+    (text.Fold), for the list's filter by the start of a name; Key, unique, is "tenant/e-mail"; Overdue is given by the
+    rule Overdue, never written; Country, added after the first version, filled for the clients made before by the
+    migration Countries. *)
+Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), Search: data.Text(), Email: data.Text(),
   Key: data.Text(unique = true), City: data.Text(), Overdue: data.Bool(), Country: data.Text()})
 
-(** An invoice: BillTo is the client's name when it was made, as an invoice keeps it; Status "unpaid", "late" or
-    "paid"; Total the sum of its lines; Scan the file of its scan; Acknowledged when the partner said he took its
-    payment. *)
-Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Int(), Client: data.Link(), BillTo: data.Text(),
+(** An invoice: BillTo is the client's name when it was made, as an invoice keeps it, found by its words; Status
+    "unpaid", "late" or "paid"; Total the sum of its lines; Scan the file of its scan; Acknowledged when the partner
+    said he took its payment. *)
+Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Int(), Client: data.Link(), BillTo: data.Text(search = "en"),
   Search: data.Text(), Date: data.Date(), Due: data.Date(), Status: data.Text(), Total: data.Money(2), PaidAt: data.Date(),
   Scan: data.Link(), Acknowledged: data.Date()}, title = "Number")
 

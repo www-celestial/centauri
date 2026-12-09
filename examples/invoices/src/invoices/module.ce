@@ -20,6 +20,12 @@ Countries = app.Migration("2026-11-26 clients get a country", app.Fill(Client, "
 (** The CSV export with the country of each client, a feature opened office by office from the admin pages. *)
 ExportCountry = flags.Flag("export.country", about = "The CSV export of the invoices with the country of the client.")
 
+(** The search of the invoices and the clients by their words (GET /search): a client by his name, for an admin of the
+    office, who reads the clients; an invoice by the name it is billed to, for any of its people; the office's own
+    only. A field that becomes searchable needs no migration: the database indexes what it holds already. *)
+Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", path = id -> "/clients/$id"),
+  app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id")])
+
 (** The roles, each with those it includes. *)
 Roles = {owner: ["admin"], admin: ["accountant"], accountant: []}
 
@@ -36,5 +42,5 @@ Settings = {PartnerSecret: check.Secret(10, 200, optional = true, default = "whs
 
 (** The app: an accountant is who joins an office by invitation; an address is checked by the link of its mail before
     a session, and the sign-up answers the same whether an address has an account or not. *)
-App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]), admin.Module(folder = "admin"), Module], name = "invoices", roles = Roles, settings = Settings,
+App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]), admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings,
   defaults = {MemberRoles: "accountant", EmailCheck: "required", SignUpAnswer: "neutral", Langs: "en,fr"})

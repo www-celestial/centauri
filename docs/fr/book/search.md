@@ -1,9 +1,9 @@
 # Recherche
 
-La tâche : un champ de recherche en haut des factures qui trouve une facture, un client ou une note par ses mots pendant
-qu'on tape, la meilleure d'abord, les mots trouvés en gras, parmi les choses du cabinet de l'utilisateur seulement, et
-jamais une que son rôle n'a pas le droit de lire ; et une recherche dans toute l'app pour le super-admin. Le code est
-`src/app/search.ce` (l'endpoint), `src/api/hits.ce` (son contrat), `src/app/data` (`Match`, `Snippet`, `Highlight`)
+La tâche : trouver un client ou une facture du cabinet par ses mots pendant qu'on tape, le meilleur d'abord, les mots
+trouvés en gras, parmi les choses du cabinet de l'utilisateur seulement, et jamais une que son rôle n'a pas le droit de
+lire ; et une recherche dans tous les cabinets pour le super-admin, dans les pages d'admin. L'exemple est
+`examples/invoices`. Le code est `src/app/search.ce` (l'endpoint), `src/api/hits.ce` (son contrat), `src/app/data` (`Match`, `Snippet`, `Highlight`)
 et, dans la page, le `web.SearchBox` de Ceres.
 
 Ce qu'elle utilise : un champ de texte qui dit sa langue, `data.Text(search = "fr")` ; `data.Match` ; `app.Search` et
@@ -13,16 +13,24 @@ Ce qu'elle utilise : un champ de texte qui dit sa langue, `data.Text(search = "f
 ## 1. Des champs trouvés par leurs mots
 
 Un champ de texte est cherché quand il dit sa langue : `data.Text(search = "fr")`, ou `"en"`, `"de"`... Ses mots sont
-découpés et ramenés à leur racine par l'analyseur de cette langue (*factures* trouve *facture*), et gardés dans l'index
-de chaque base : celui de Cepheus (BM25F, avec son plugin `cepheus_search`), le `tsvector` de PostgreSQL avec un index
-GIN, le `FULLTEXT` de MySQL, le FTS5 de SQLite.
+découpés, leurs accents et leur casse effacés (*elodie* trouve *Élodie*), ramenés à leur racine par l'analyseur de
+cette langue (*factures* trouve *facture*), et gardés dans l'index de chaque base : celui de Cepheus (BM25F, avec son
+plugin `cepheus_search`), le `tsvector` de PostgreSQL avec un index GIN, le `FULLTEXT` de MySQL, le FTS5 de SQLite. Les
+factures trouvent un client par son nom, et une facture par le nom à qui elle est facturée :
 
 ```cesia norun
-Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Text(search = "fr"), Client: data.Text(search = "fr"),
-  Note: data.Text(search = "fr"), Total: data.Money(2)}, title = "Number")
-Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "fr"), City: data.Text()})
-Note = app.Kind("note", {Tenant: data.Link(), Author: data.Link(), Text: data.Text(search = "fr")})
+(* src/invoices/kinds.ce *)
+Client = app.Kind("client", {Tenant: data.Link(), Name: data.Text(search = "en"), Search: data.Text(), Email: data.Text(),
+  Key: data.Text(unique = true), City: data.Text(), Overdue: data.Bool(), Country: data.Text()})
+Invoice = app.Kind("invoice", {Tenant: data.Link(), Number: data.Int(), Client: data.Link(), BillTo: data.Text(search = "en"),
+  Search: data.Text(), Date: data.Date(), Due: data.Date(), Status: data.Text(), Total: data.Money(2), PaidAt: data.Date(),
+  Scan: data.Link(), Acknowledged: data.Date()}, title = "Number")
 ```
+
+Un champ qui devient cherchable ne demande aucune migration : au démarrage de l'app, la base indexe ce que le champ
+contient déjà, sur Cepheus comme en SQL (la table FTS5 de SQLite refaite et remplie, l'index de PostgreSQL, celui de
+MySQL). `app.Alter` sert à un champ qui devient unique ou qui pointe ailleurs, dont les valeurs doivent être vérifiées.
+`Search`, le nom replié, reste le filtre de la liste des clients par le début d'un nom (`data.Prefix`).
 
 `data.Match(x, fields, q, s)` dans un `Find` garde les choses dont les champs contiennent les mots de `q`, et donne leur
 score dans `s`, d'autant plus haut qu'elles répondent mieux : la même question et le même ordre sur chaque base
@@ -34,23 +42,27 @@ score dans `s`, d'autant plus haut qu'elles répondent mieux : la même question
 ou un `app.Searchable` qui en dit plus.
 
 ```cesia norun
-Search = app.Search([app.Searchable(Invoice, label = "Facture", path = id -> "/invoices/$id"),
-  app.Searchable(Client, label = "Client", path = id -> "/clients/$id"),
-  app.Searchable(Note, where = (x, r, v) -> [[x, Note.Author, r.User.Id]])])
-App = app.Of([auth.Module(), Invoices, Search], name = "invoices")
+(* src/invoices/module.ce *)
+Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", path = id -> "/clients/$id"),
+  app.Searchable(Invoice, label = "Invoice", path = id -> "/invoices/$id")])
+App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]),
+  admin.Module(folder = "admin"), Module, Search], name = "invoices", roles = Roles, settings = Settings, defaults = {...})
 ```
 
-`label` nomme le kind dans une page, `path` donne l'adresse de la page d'un résultat, `title` le champ qui nomme un
-résultat (le `title` du kind par défaut), `fields` les champs cherchés, chacun avec un poids (`[Invoice.Number, 2]`),
-`role` le rôle dont les utilisateurs trouvent le kind, `where` d'autres conditions de `Where` que chaque résultat remplit
-(une note de son auteur seulement).
+`label` nomme le kind dans une page ; `path` donne l'adresse de la page d'un résultat ; `role` le rôle dont les
+utilisateurs trouvent le kind : un admin du cabinet, qui lit les clients (`GET /clients` est à lui), tandis qu'un
+comptable ne trouve que les factures. `title` est le champ qui nomme un résultat : le `title` du kind par défaut (le
+`Number` d'une facture, montré en chiffres), sinon son premier champ de texte (le `Name` d'un client). `fields` choisit
+les champs cherchés, chacun avec un poids (`[Client.Name, 2]`), et `where` ajoute des conditions de `Where` que chaque
+résultat remplit (`(x, r, v) -> [[x, Invoice.Status, "unpaid"]]` : les impayées seulement).
 
 ```text
-GET /search?Q=brun&Kinds=invoice,client
-{"Rows": [{"Kind": "invoice", "Label": "Facture", "Id": 1017, "Score": 3.21, "Path": "/invoices/1017",
-           "Title": {"Text": "1017", "Marks": []},
-           "Snippet": {"Text": "Atelier Brun, échéance le 13 décembre", "Marks": [[8, 12]], "Field": "Client"}}, ...],
- "Total": 11, "After": "..."}
+GET /search?Q=martin
+{"Rows": [{"Kind": "client", "Label": "Client", "Id": 65537, "Score": 1.73, "Path": "/clients/65537",
+           "Title": {"Text": "Ada Martin", "Marks": [[4, 10]]}, "Snippet": {"Text": "Ada Martin", "Marks": [[4, 10]], "Field": "Name"}},
+          {"Kind": "invoice", "Label": "Invoice", "Id": 65539, "Score": 1.73, "Path": "/invoices/65539",
+           "Title": {"Text": "1", "Marks": []}, "Snippet": {"Text": "Ada Martin", "Marks": [[4, 10]], "Field": "BillTo"}}, ...],
+ "Total": 4}
 ```
 
 Le contrat est `api.Search`, typé comme tous les autres :
@@ -77,7 +89,7 @@ backend :
 - **Le rôle** : un `Searchable` d'un `role` est cherché pour ses utilisateurs seulement ; un rôle à droits (les `rights`
   d'`app.Of`, [Sécurité](security.md)) ne cherche jamais dans un kind qu'il ne lit pas : ses résultats ne sont ni montrés
   ni comptés dans `Total`.
-- **La règle du kind** : `where` en écarte d'autres (les notes des autres).
+- **La règle du kind** : `where` en écarte d'autres (les factures payées, les notes des autres).
 - **Le curseur** : `After` est scellé par le serveur pour cet endpoint, ce tenant et cette question ; celui d'une autre
   recherche, d'un autre tenant ou fabriqué est un `400`.
 - **La limite** : 120 appels par minute pour un même appelant, puis `429` ; un champ de recherche demande une fois que
@@ -103,7 +115,8 @@ data.Snippet("The invoice of March is late; pay it.", "late", "en").Marks --> [[
 
 ## 5. Le champ de recherche de la page
 
-Le `web.SearchBox` de Ceres est le champ, et `web.Searching` le branche sur cet endpoint en une ligne :
+Le `web.SearchBox` de Ceres est le champ, et `web.Searching` le branche sur cet endpoint en une ligne, dans n'importe
+quelle page Ceres de l'app :
 
 ```cesia norun
 web.Header("Factures", actions = [web.SearchBox(web.Searching(p), hint = "/")])
@@ -126,20 +139,30 @@ jamais une réponse vide en silence ; `Prefix` trouve toujours par le début d'u
 
 `GET /admin/search` (`api.AdminSearch`) est celle du super-admin : chaque kind de l'app qui a un champ cherché, à travers
 les tenants (`Tenant` en garde un), 50 résultats par page, le `Path` d'un résultat étant la page de la chose dans les
-pages d'admin (`/data/invoice/1017`). La page *Données* de l'admin a son champ de recherche au-dessus de la liste des
-kinds ; `/` y amène le focus.
+pages d'admin (`/data/invoice/65539`). La page *Données* de l'admin a son champ de recherche au-dessus de la liste des
+kinds ; `/` y amène le focus. La page d'admin des factures elles-mêmes, *Impayées*, en a un pour les factures seules,
+par `Kinds`, un résultat ouvert dans le navigateur de données ([Les pages d'admin](admin.md)) :
+
+```cesia norun
+(* examples/invoices/admin/page.ce *)
+web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
+  label = pages.Say("Search the invoices"), placeholder = pages.Say("Search the invoices"), width = 300, hint = "/")])
+```
 
 ## 8. Tests
 
 ```cesia norun
-t = apptest.Start(App, settings = {DatabaseUrl: "sqlite"})?
-ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana", Tenant: "Ana & Co"})?
-_ = ana.Call(AddInvoice, {Number: "1017", Client: "Atelier Brun"})?
-got = ana.Call(api.Search, {Q: "brun"})?
-got.Total --> 1
+(* examples/invoices/tests/invoices.test.ce : le cabinet d'Ada, ses clients Ada Martin et Élodie Bo, trois factures *)
+s = office()?
+s.Ada.Call(api.Search, {Q: "martin"})?.Total --> 4             (* son client et ses trois factures *)
+s.Ada.Call(api.Search, {Q: "elodie"})?.Rows[1].Title.Text --> "Élodie Bo"
+accountant(s)?.Call(api.Search, {Q: "martin"})?.Total --> 3    (* les factures : un comptable ne lit pas les clients *)
+s.T.Super()?.Call(api.AdminSearch, {Q: "martin", Kinds: "invoice"})?.Total --> 3
 ```
 
-`tests/search.test.ce` lance chaque test sur un fork de Cepheus et sur SQLite : un utilisateur ne trouve que les choses
+Les tests de l'exemple tournent sur un fork de Cepheus, et sur SQLite par le `tools/suite-on.sh` de Centauri, dans le
+dossier de l'exemple : `sh ../../tools/suite-on.sh sqlite tests/invoices.test.ce`. Le `tests/search.test.ce` de
+Centauri lance chacun des siens sur les deux : un utilisateur ne trouve que les choses
 de son tenant, un rôle à droits ne voit ni ne compte jamais un kind qu'il ne lit pas, le `where` d'un kind tient, les
 pages viennent dans l'ordre par le curseur scellé, qu'aucune autre recherche n'accepte, la limite tient, et l'admin
 trouve à travers les tenants.

@@ -291,6 +291,7 @@ adminPay(r) = app.Retry(() -> adminPaying(r))
 ```cesia norun
 (* admin/page.ce; e is the package of the invoices' contracts, src/invoices/endpoints, and words their catalogue *)
 use deps/www-celestial/centauri/src/admin/pages
+use deps/www-celestial/centauri/src/api
 use deps/www-celestial/ceres/src/web
 use std/plot
 
@@ -303,7 +304,8 @@ defn unpaid(p)
     web.Column(pages.Say("Bill to"), i -> i.BillTo, sort = "BillTo"), web.Column(pages.Say("Due"), i -> pages.Local(i.Due), sort = "Due", width = 120),
     web.Column(pages.Say("Total"), i -> web.Money(i.Total), sort = "Total", width = 140)], height = 340, label = pages.Say("Unpaid invoices"))
   web.Stack([
-    web.Title(pages.Say("Unpaid invoices")),
+    web.Header(pages.Say("Unpaid invoices"), actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name, kinds = ["invoice"]),
+      label = pages.Say("Search the invoices"), placeholder = pages.Say("Search the invoices"), width = 300, hint = "/")]),
     web.Plot(() -> byOffice(web.Get(rows)), height = 200, width = 640, label = pages.Say("Unpaid by office")),
     table,
     pages.ListState(l, rows),
@@ -318,7 +320,10 @@ pages.Run(title = "Invoices — admin", words = words.Words,
   more = [pages.Page("Unpaid", "/unpaid", unpaid)])
 ```
 
-Le fichier entier est `examples/invoices/admin/page.ce` (avec `byOffice` et `paying`). Chaque texte passe par
+Le fichier entier est `examples/invoices/admin/page.ce` (avec `byOffice` et `paying`). Le champ de recherche de son
+en-tête trouve une facture de n'importe quel cabinet par le nom à qui elle est facturée, par la recherche de l'admin
+(`GET /admin/search`, ses `Kinds` les factures), et l'ouvre dans le navigateur de données ([Recherche](search.md)).
+Chaque texte passe par
 `pages.Say`, pour que la page parle aussi français (étape 4). Ce qu'il donne :
 
 - `pages.Page(title, path, view)` : une page dans le menu, après celles de Centauri. `view(p)` donne ses widgets (les
@@ -392,6 +397,7 @@ factures donnent celui que parle leur serveur (`src/invoices/words/words.ce`) :
 Words = i18n.Catalog("fr", [
   (* ... *)
   ["Unpaid invoices", "Factures impayées"],
+  ["Search the invoices", "Chercher dans les factures"],
   ["Mark invoice {Number} of office {Office} paid", "Marquer payée la facture {Number} du cabinet {Office}"],
 ])
 

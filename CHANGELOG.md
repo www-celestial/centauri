@@ -18,6 +18,10 @@ Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps
   box (Ceres's `web.SearchBox`), in English and in French.
 - `data.Highlight` marks a text by Cepheus's analyzer of its language; `data.Snippet` cuts between words, never inside
   a character.
+- A hit's title that is a number (an invoice's `Number`) is shown as its digits.
+- `examples/invoices` finds a client by his name and an invoice by the name it is billed to (`search = "en"`, no
+  migration: the database indexes what a field holds when it becomes searchable), the clients for an admin of the
+  office only; its admin page Unpaid has a search box of the invoices of every office.
 - Needs Cepheus's plugin `cepheus_search` for `Match` on Cepheus, and Ceres's `web.SearchBox` for the admin's page.
 
 Every front ships: an app chooses one value of `pages`, and its endpoints serve the page to a browser and JSON to a

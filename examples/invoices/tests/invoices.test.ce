@@ -136,6 +136,31 @@ defn isClientsByPagesAndSearch()
   value.Len(found.Rows) == 10 and found.Rows[1].Name == "Client 110" and value.Len(mail.Rows) == 7
 end
 
+defn isFoundByItsWords()
+  (** The search (GET /search): a client by his name, an invoice by the name it is billed to (its title its number),
+      the best first, the words marked, the office's own only; an accountant finds the invoices and never the clients,
+      which his role doesn't read, nor counts them; the admin finds them in every office. *)
+  s = office()?
+  found = s.Ada.Call(api.Search, {Q: "martin"})?
+  kinds = list.Sort([h.Kind for h in found.Rows])
+  client = list.FindFirst(h -> h.Kind == "client", found.Rows)
+  bills = [h for h in found.Rows if h.Kind == "invoice"]
+  bug.Assert(found.Total == 4 and value.Equal(kinds, ["client", "invoice", "invoice", "invoice"]), "Ada: her client and his three invoices: $found")
+  bug.Assert(client.Title.Text == "Ada Martin" and value.Equal(client.Title.Marks, [[4, 10]]) and client.Path == "/clients/$(s.Am)", "a client, his name marked, his path: $client")
+  bug.Assert(value.Equal(list.Sort([h.Title.Text for h in bills]), list.Sort(["$(x.Number)" for x in [s.One, s.Two, s.Three]])) and
+    list.All([h.Snippet.Text == "Ada Martin" and h.Path == "/invoices/$(h.Id)" and h.Label == "Invoice" for h in bills]), "an invoice, its number, its bill-to marked: $bills")
+  accented = s.Ada.Call(api.Search, {Q: "elodie"})?
+  bug.Assert(accented.Total == 1 and accented.Rows[1].Title.Text == "Élodie Bo", "a name found without its accent: $accented")
+  bo = accountant(s)?
+  theirs = bo.Call(api.Search, {Q: "martin"})?
+  bug.Assert(theirs.Total == 3 and list.All([h.Kind == "invoice" for h in theirs.Rows]), "an accountant: the invoices, no client: $theirs")
+  cy = s.T.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy", Tenant: "Cy Ltd"})?
+  other = cy.Call(api.Search, {Q: "martin"})?
+  boss = s.T.Super()?
+  everywhere = boss.Call(api.AdminSearch, {Q: "martin", Kinds: "invoice"})?
+  other.Total == 0 and everywhere.Total == 3 and list.All([h.Path == "/data/invoice/$(h.Id)" for h in everywhere.Rows])
+end
+
 defn isInvoicesFiltered()
   s = office()?
   invoices.MarkLate(now, s.T.Db)?
