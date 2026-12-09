@@ -27,6 +27,8 @@ window.adminPlay = (() => {
   }
   const say = s => (document.documentElement.lang.startsWith('fr') && FR[s]) || s
   const wait = ms => new Promise(r => setTimeout(r, ms))
+  // the page's canvas, which says its path (data-path): the canvases of the regions that scroll on their own come before it
+  const canvas = () => document.querySelector('canvas[data-path]') || document.querySelector('canvas')
   const tree = async () => { const m = await import('/admin/ceres.js'); const t = m.Tree(); return t ? JSON.parse(t) : null }
   const find = (n, f) => !n ? null : f(n) ? n : (n.Kids || []).map(k => find(k, f)).find(Boolean)
   const all = (n, f, acc = []) => { if (!n) return acc; if (f(n)) acc.push(n); (n.Kids || []).forEach(k => all(k, f, acc)); return acc }
@@ -35,7 +37,7 @@ window.adminPlay = (() => {
   const named = (role, name) => n => n.Role === role && (typeof name === 'function' ? name(n.Name || '')
     : name.endsWith('*') ? (n.Name || '').startsWith(say(name.slice(0, -1))) : n.Name === say(name))
   const node = async (role, name, ms) => until(async () => find(await tree(), named(role, name)), ms)
-  const click = n => { const c = document.querySelector('canvas'), r = c.getBoundingClientRect()
+  const click = n => { const c = canvas(), r = c.getBoundingClientRect()
     for (const type of ['pointerdown', 'pointerup'])
       // a row at its middle, where no box that checks it is; anything else near its start
       c.dispatchEvent(new PointerEvent(type, { clientX: r.left + n.X + (n.Role === 'row' ? n.W / 2 : Math.min(10, n.W / 2)), clientY: r.top + n.Y + Math.min(6, n.H / 2), button: 0, bubbles: true })) }
@@ -51,7 +53,7 @@ window.adminPlay = (() => {
       if (!panel) {
         // the layout of pages: the page scrolls under the top bar, a wheel over it (fit tables let it through)
         if (m.Y >= 50 && m.Y + m.H <= innerHeight - 4) return m
-        const c = document.querySelector('canvas'), r = c.getBoundingClientRect(), side = find(t, x => x.Role === 'navigation')
+        const c = canvas(), r = c.getBoundingClientRect(), side = find(t, x => x.Role === 'navigation')
         const x = side ? side.X + side.W + 40 : 300
         c.dispatchEvent(new WheelEvent('wheel', { clientX: r.left + x, clientY: r.top + innerHeight / 2, deltaY: m.Y < 50 ? -100 : 100, bubbles: true, cancelable: true }))
         await wait(80)
@@ -63,7 +65,7 @@ window.adminPlay = (() => {
       for (let at = panel.Y + 4; at < panel.Y + panel.H - 4 && y === null; at += 8)
         if (!tables.some(b => x >= b.X && x < b.X + b.W && at >= b.Y && at < b.Y + b.H)) y = at
       if (y === null) return m
-      const c = document.querySelector('canvas'), r = c.getBoundingClientRect()
+      const c = canvas(), r = c.getBoundingClientRect()
       c.dispatchEvent(new WheelEvent('wheel', { clientX: r.left + x, clientY: r.top + y, deltaY: m.Y < panel.Y ? -100 : 100, bubbles: true, cancelable: true }))
       await wait(80)
     }
@@ -128,7 +130,7 @@ window.adminPlay = (() => {
     let n = await node('treeitem', name, 3000)
     if (!n) return press('link', name)
     // the outliner scrolled by the wheel until the row is in sight, then a click on its label, past its triangle
-    const c = document.querySelector('canvas'), r = c.getBoundingClientRect()
+    const c = canvas(), r = c.getBoundingClientRect()
     for (let k = 0; k < 60 && (n.Y < 70 || n.Y > innerHeight - 120); k++) {
       c.dispatchEvent(new WheelEvent('wheel', { clientX: r.left + n.X + 60, clientY: r.top + innerHeight / 2, deltaY: n.Y < 70 ? -100 : 100, bubbles: true, cancelable: true }))
       await wait(80)

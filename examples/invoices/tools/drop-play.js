@@ -17,13 +17,15 @@ window.dropPlay = (() => {
   const was = console.error
   console.error = (...a) => { errors.push(a.map(String).join(' ')); was.apply(console, a) }
   const wait = ms => new Promise(r => setTimeout(r, ms))
+  // the page's canvas, which says its path (data-path): the canvases of the regions that scroll on their own come before it
+  const canvas = () => document.querySelector('canvas[data-path]') || document.querySelector('canvas')
   const tree = async () => { const m = await import('/admin/ceres.js'); const t = m.Tree(); return t ? JSON.parse(t) : null }
   const find = (n, f) => !n ? null : f(n) ? n : (n.Kids || []).map(k => find(k, f)).find(Boolean)
   const all = (n, f, acc = []) => { if (!n) return acc; if (f(n)) acc.push(n); (n.Kids || []).forEach(k => all(k, f, acc)); return acc }
   const until = async (f, ms = 15000) => { for (let t = 0; t < ms; t += 100) { const v = await f(); if (v) return v; await wait(100) } return null }
   const named = (role, name) => n => n.Role === role && (typeof name === 'function' ? name(n.Name || '') : n.Name === name)
   const node = async (role, name, ms) => until(async () => find(await tree(), named(role, name)), ms)
-  const click = n => { const c = document.querySelector('canvas'), r = c.getBoundingClientRect()
+  const click = n => { const c = canvas(), r = c.getBoundingClientRect()
     for (const type of ['pointerdown', 'pointerup'])
       // a row at its middle, where no box that checks it is; anything else near its start
       c.dispatchEvent(new PointerEvent(type, { clientX: r.left + n.X + (n.Role === 'row' ? n.W / 2 : Math.min(10, n.W / 2)), clientY: r.top + n.Y + Math.min(6, n.H / 2), button: 0, bubbles: true })) }
