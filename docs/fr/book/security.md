@@ -47,6 +47,12 @@ POST /invoices          cookie: __Host-sid=...   Origin: null             403
 POST /invoices          Authorization: Bearer 12.k...                     201 (a key: no cookie to steal)
 ```
 
+Ce que ça coûte : une requête qui n'écrit rien paie un test de plus, celui de sa méthode, environ 240 instructions des
+97 000 d'un GET dans le programme (0,25 %, le moindre de 11 processus) ; une écriture avec `Origin` ou `Sec-Fetch-Site`,
+ou sans cookie de session, rien de plus. La porte ne cherche le cookie que sur une écriture sans aucun des deux headers :
+1,4 µs (`app.Unproven`, le cookie d'une session parmi 4 cookies) ; refusée, avec son événement et son compte, une telle
+écriture coûte 16,1 µs, contre 58,2 µs pour une écriture qui passe (la médiane de 11 tours dans un processus).
+
 Les menaces de L2, le premier mois (les jobs, le courrier, les fichiers, les écrans en direct, les webhooks et les
 appels). Un job est un travail fait en arrière-plan, hors de la requête ; un webhook, un appel HTTP que l'app envoie à
 un partenaire quand quelque chose arrive. Chaque menace a son test dans `tests/jobs.test.ce`, `tests/mail.test.ce`,
