@@ -567,7 +567,7 @@ calls): the state's rate limits, the sessions it keeps and the values it remembe
 live in tables that a request reads and counts in place, with no message to the state's fiber; a test's clock is a
 table of one key. The same limits (GCRA, all of them or none), the same bounds, the same forget; a kept session holds
 its user's limits, made once. In the program (`bench/micro.ce`, 21 runs, medians): a signed-in request 38.0 µs instead
-of 44.8, a public one 22.5 instead of 24.9, a page 142 instead of 158 ([Speed](docs/book/speed.md)). Tests:
+of 44.8, a public one 22.5 instead of 24.9, a page 142 instead of 158 ([Speed](https://github.com/www-celestial/centauri/blob/dc7010fe9cb3/docs/book/speed.md)). Tests:
 `isSessionAtItsEndReadAgain`, `isSessionReadBeforeAForgetKeptOut`, `isForgedSessionKeyNobody`. Nothing an app writes
 changes; `env.State` is now a record of the state's channel and tables, where it was the channel.
 
