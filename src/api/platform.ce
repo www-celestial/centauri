@@ -148,6 +148,10 @@ AdminKeys = Get("/admin/keys", query = check.Record({Tenant: check.Id(optional =
 (** A key of a program revoked by a super-admin. *)
 AdminRevokeKey = Delete("/admin/keys/:id", role = Super, about = "Revokes a key of a program.")
 
+(** A user's account deleted and his data erased by a super-admin, for a request that came another way (a letter, a
+    mail): what DeleteAccount does, with the same refusals (409, the tenants he alone owns named). 202. *)
+AdminEraseUser = Delete("/admin/users/:id", role = Super, about = "Deletes a user's account and erases his data.")
+
 (** A user may no longer sign in, and his sessions end. *)
 AdminDisable = Post("/admin/users/:id/disable", role = Super, about = "Disables a user: his sessions end.")
 
@@ -256,4 +260,4 @@ AdminOfApp = [AdminApp, AdminSettings, AdminLogs, AdminEndpoints, AdminMetrics, 
 
 (** The endpoints of the accounts' part, served by package auth. *)
 AdminOfAccounts = [AdminStats, AdminUsers, AdminUser, AdminDisable, AdminEnable, AdminSignOut, AdminSuper, AdminTenants, AdminTenant, AdminRoles,
-  AdminEndSession, AdminResetFactors, AdminInvite, AdminKeys, AdminRevokeKey]
+  AdminEndSession, AdminResetFactors, AdminInvite, AdminKeys, AdminRevokeKey, AdminEraseUser]

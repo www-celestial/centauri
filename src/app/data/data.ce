@@ -293,9 +293,21 @@ end
 (** The files of a kind: an Ok of a list of {Id, Name, Size, Type}. *)
 List(kind, db) = Find(4, (f, n, s, t) -> {Where: [[f, kind.Name, n], [f, kind.Size, s], [f, kind.Type, t]], Give: {Id: f, Name: n, Size: s, Type: t}}, db)
 
-defn Erase(owner, db)
-  (** The key of an owner destroyed: no file sealed with it can be read again. An Ok of missing. *)
-  if isSql(db) traced("erase", db, () -> sqlErase(owner, db)) else cepheus.Erase(owner, db) end
+defn Erase(owner, db, kind = missing, by = 0, why = "")
+  (** Without a kind: the key of an owner destroyed: no file sealed with it can be read again. An Ok of missing.
+
+      With a kind: the thing erased, the right to be forgotten (GDPR art. 17): what Delete does (its fields of the kind
+      retracted, the links that name the kind following their onDelete), and its facts leave the history too. On
+      Cepheus it is Cepheus's Erase: they leave the journal, the runs and a replica's copy at the next compaction, and
+      the vault key of each erased thing that owns files is destroyed. On SQL, the rows deleted as Delete deletes them
+      (the thing's, and those of the things a cascade deletes with it), then in the same transaction their rows of the
+      audit tables before this group (the row of this group stays, its fields empty: who erased, when and why), and the
+      key of each that owns files destroyed. An Ok of the group's number; an Err of Code "missing" on SQL for a thing
+      with no fact of the kind. A backup taken before still holds them. *)
+  if value.IsMissing(kind)
+    return if isSql(db) traced("erase", db, () -> sqlErase(owner, db)) else cepheus.Erase(owner, db) end
+  end
+  if isSql(db) traced("erase", db, () -> sqlEraseThing(kind, owner, db, by, why)) else cepheus.Erase(owner, db, kind = kind, by = by, why = why) end
 end
 
 defn Fork(from, kinds = [])

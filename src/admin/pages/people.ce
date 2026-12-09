@@ -101,6 +101,7 @@ defn userView(u, p, asking, said, again)
       Confirm(asking, Say("Sign {Email} out everywhere", {Email: a.Email}), () -> done(Call(api.AdminSignOut, {id: a.Id}, p))),
       if a.Super Confirm(asking, Say("Take the role super from {Email}", {Email: a.Email}), () -> done(Call(api.AdminSuper, {id: a.Id, Super: false}, p)))
       else Confirm(asking, Say("Make {Email} a super-admin", {Email: a.Email}), () -> done(Call(api.AdminSuper, {id: a.Id, Super: true}, p))) end,
+      Confirm(asking, Say("Delete the account of {Email} and erase its data, for good", {Email: a.Email}), () -> done(Call(api.AdminEraseUser, {id: a.Id}, p))),
     ], gap = 8),
     web.Text(Say("Tenants and roles (comma between roles; none takes him out of the tenant)"), font = "strong"),
     web.Stack([roleLine(a.Id, t.Tenant, t.Name, t.Roles, p, said, again) for t in u.Tenants], gap = 4),

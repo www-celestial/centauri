@@ -87,7 +87,11 @@ Ce qu'un moteur ne sait pas faire est un `Err` de `Code` `"unavailable"` qui dit
 silencieuse. La table d'audit d'un kind, `invoice__history`, garde chaque changement d'une chose comme
 django-simple-history le garde : les champs après le changement, le groupe, quand, par qui et pourquoi. `Erase` détruit
 la clé d'un propriétaire : aucun fichier scellé avec elle ne peut plus être lu, ni du dossier, ni du bucket, ni d'une
-de leurs copies. Les règles en SQL sont justes, et plus lentes que sur Cepheus à mesure que la base grandit : chaque
+de leurs copies. `Erase(id, db, kind = K)` efface une chose, le droit à l'oubli : sur Cepheus ses faits quittent le
+journal, les runs et la copie d'une réplique à la compaction suivante ; en SQL sa ligne est supprimée comme `Delete`
+la supprime, avec les choses qu'un `cascade` emporte, et leurs lignes de la table d'audit d'avant partent dans la même
+transaction (la ligne de l'effacement reste, ses champs vides : qui, quand et pourquoi), la clé de chacune qui possède
+des fichiers détruite. La fin d'un compte s'en sert ([s'inscrire et se connecter](sign-up.md#8-le-compte-de-chacun)). Les règles en SQL sont justes, et plus lentes que sur Cepheus à mesure que la base grandit : chaque
 groupe redemande chaque règle.
 
 Chaque kind est une table, `client`, ses champs des colonnes en minuscules avec `_` (`paid_at`), un champ à plusieurs

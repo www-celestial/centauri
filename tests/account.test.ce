@@ -1,0 +1,268 @@
+(** The user's own account, on a fork of Cepheus and on SQLite: proving again that it is him before what can't be taken
+    back; the profile and its fields of the app's, a sensitive one asked fresh; a new e-mail address by its link (the
+    address unchanged until then, a notice to the old one, a way back, a link used twice refused); the export of his
+    data (its content, other users' absent, its end, one at a time); the end of his account (refused to the only owner
+    of a tenant, then his data gone, the history of SQL too, every session ended, a goodbye mail, what his tenant needs
+    kept), the end of a tenant, the end of an account by a super-admin, and its job run again after a crash. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use src/jobs
+use std/bug
+use std/check
+use std/dict
+use std/encode
+use std/json
+use std/list
+use std/result
+use std/text
+use std/value
+
+Note = app.Kind("note", {Tenant: data.Link(), Author: data.Link(), Text: data.Text()})
+Person = app.Kind("person", {Phone: data.Text(), City: data.Text()})
+Photo = app.Files("photo")
+NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
+AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
+AddPhoto = api.Post("/photos", body = check.Record({Text: check.Text(1, 1000)}), out = check.Record({Id: check.Id()}), role = "member")
+Extra = {Phone: check.Text(6, 20, optional = true), City: check.Text(0, 60, optional = true)}
+
+defn addNote(r, x)
+  made = data.Insert(Note, {Tenant: r.User.Tenant, Author: r.User.Id, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  {Id: made, Text: x.Text}
+end
+
+defn addPhoto(r, x)
+  (* a file of the user's own: sealed under his key *)
+  id = app.Store(Photo, app.FileOf(x.Text, name = "me.txt", type = "text/plain"), r, owner = r.User.Id)?
+  {Id: id}
+end
+
+App = app.Of([auth.Module(person = Person, sensitive = ["Phone"], mine = [Note.Author], profile = api.ProfileOf(Extra), editProfile = api.EditProfileOf(Extra)),
+  app.Module("notes", kinds = [Note, Person, Photo], serve = [app.Serve(AddNote, addNote), app.Serve(AddPhoto, addPhoto)])], name = "notes")
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "another long secret", Name: "Bo"}
+
+(* Each test runs on a fork of Cepheus, then on SQLite. *)
+backends = [{}, {DatabaseUrl: "sqlite"}]
+
+status(got) = if result.IsOk(got) 200 else got.Error.Status end
+
+defn mailsTo(t, email)
+  (** The mails sent to an address. *)
+  [m for m in t.Mails() if email in m.To]
+end
+
+defn withBo(t)
+  (** Ana's tenant with Bo in it as a second owner: Ana, Bo and the tenant. *)
+  a = t.SignUp(ana)?
+  code = a.Call(api.Invite, {Email: bo.Email, Roles: ["owner"]})?.Code
+  b = t.SignUp(dict.Put("Invite", code, bo))?
+  result.Ok({A: a, B: b})
+end
+
+defn isFreshAsked(s)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  t.Advance(400)
+  late = a.Call(api.DeleteAccount)
+  bug.Assert(status(late) == 403 and late.Error.Problem.again == true, "a session of 400 s is not fresh: $late")
+  wrong = a.Call(api.Reauthenticate, {Password: "not my password"})
+  bug.Assert(status(wrong) == 403, "a wrong password: $wrong")
+  none = a.Call(api.Reauthenticate, {})
+  bug.Assert(status(none) == 422, "neither: $none")
+  ok = a.Call(api.Reauthenticate, {Password: ana.Password})?
+  bug.Assert(value.IsText(ok.Until), "fresh until: $ok")
+  t.Advance(301)
+  bug.Assert(status(a.Call(api.ChangeEmail, {Email: "ana2@example.com"})) == 403, "fresh no more after ReauthTime")
+  true
+end
+
+defn isFreshAskedOnBoth()
+  list.All([isFreshAsked(s) for s in backends])
+end
+
+defn isProfileEdited(s)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  t.Advance(400)
+  p = a.Call(api.EditProfileOf(Extra), {Name: "Ana B", City: "Lyon"})?
+  bug.Assert(p.Name == "Ana B" and p.City == "Lyon" and p.Email == ana.Email, "name and city, not sensitive: $p")
+  phone = a.Call(api.EditProfileOf(Extra), {Phone: "0600000000"})
+  bug.Assert(status(phone) == 403 and phone.Error.Problem.again == true, "the phone is sensitive: $phone")
+  a.Call(api.Reauthenticate, {Password: ana.Password})?
+  a.Call(api.EditProfileOf(Extra), {Phone: "0600000000", City: ""})?
+  got = a.Call(api.ProfileOf(Extra))?
+  bug.Assert(got.Phone == "0600000000" and value.IsMissing(dict.Get("City", got)) and got.Name == "Ana B", "the profile: $got")
+  bug.Assert(status(a.Call(api.EditProfileOf(Extra), {Lang: "xx"})) == 422, "a language of the app's only")
+  bug.Assert(a.Call(api.Me)?.Name == "Ana B", "Me shows the new name")
+  boss = t.Super()?
+  value.Len(boss.Call(api.AdminEvents, {Kind: "profile"})?.Rows) == 2
+end
+
+defn isProfileEditedOnBoth()
+  list.All([isProfileEdited(s) for s in backends])
+end
+
+defn isEmailChangedByItsLink(s)
+  t = apptest.Start(App, settings = s)?
+  w = withBo(t)?
+  a = w.A
+  bug.Assert(status(a.Call(api.ChangeEmail, {Email: bo.Email})) == 409, "an address taken")
+  a.Call(api.ChangeEmail, {Email: "ana2@example.com"})?
+  t.RunJobs()?
+  code = t.Code("ana2@example.com")
+  bug.Assert(value.IsText(code), "a link to the new address: $(t.Mails())")
+  bug.Assert(a.Call(api.Me)?.Email == ana.Email, "unchanged until the link is used")
+  got = t.Anyone().Call(api.EmailConfirm, {Code: code})?
+  bug.Assert(got.Email == "ana2@example.com" and a.Call(api.Me)?.Email == "ana2@example.com", "changed: $got")
+  bug.Assert(status(t.Anyone().Call(api.EmailConfirm, {Code: code})) == 403, "a link used twice")
+  t.RunJobs()?
+  notice = mailsTo(t, ana.Email)
+  last = notice[value.Len(notice)]
+  bug.Assert(text.Contains("ana2@example.com", last.Text) and text.Contains("http://app.test/undo-email#code=", last.Text), "the notice to the old address: $(last.Text)")
+  undo = t.Code(ana.Email)
+  back = t.Anyone().Call(api.EmailUndo, {Code: undo})?
+  bug.Assert(back.Email == ana.Email, "the old address back: $back")
+  bug.Assert(status(a.Call(api.Me)) == 401, "every session ended by the undo")
+  bug.Assert(status(t.Anyone().Call(api.EmailUndo, {Code: undo})) == 403, "an undo used twice")
+  t.RunJobs()?
+  reset = mailsTo(t, ana.Email)
+  bug.Assert(text.Contains("/reset-password#code=", reset[value.Len(reset)].Text), "a link to set a new password")
+  result.IsOk(t.SignIn(ana.Email, ana.Password))
+end
+
+defn isEmailChangedByItsLinkOnBoth()
+  list.All([isEmailChangedByItsLink(s) for s in backends])
+end
+
+defn isExported(s)
+  t = apptest.Start(App, settings = s)?
+  w = withBo(t)?
+  a = w.A
+  a.Call(AddNote, {Text: "Ana's own note"})?
+  w.B.Call(AddNote, {Text: "Bo's note"})?
+  a.Call(AddPhoto, {Text: "the bytes of Ana's file, 41 of them....."})?
+  a.Call(api.EditProfileOf(Extra), {City: "Lyon"})?
+  a.Call(api.AskExport)?
+  bug.Assert(status(a.Call(api.AskExport)) == 409, "one export at a time")
+  bug.Assert(status(a.Call(api.Export)) == 404, "none ready before its job")
+  t.RunJobs()?
+  m = mailsTo(t, ana.Email)
+  bug.Assert(text.Contains("http://app.test/account", m[value.Len(m)].Text), "the mail of the export: $(m[value.Len(m)].Text)")
+  out = a.Send(api.Export)
+  body = apptest.Drained(out)
+  bug.Assert(out.Status == 200 and text.Contains("attachment", header(out, "content-disposition")), "a download: $(out.Status)")
+  x = json.Parse(body)?
+  bug.Assert(x.Format == "centauri-export/1" and x["centauri_user"][1].Email == ana.Email and value.IsMissing(dict.Get("Hash", x["centauri_user"][1])), "the user, no hash: $(x["centauri_user"])")
+  bug.Assert(value.Equal([n.Text for n in x.note], ["Ana's own note"]) and x.person[1].City == "Lyon", "her note and her person: $(x.note) $(x.person)")
+  bug.Assert(value.Len(x["centauri_member"]) == 1 and value.Len(x["centauri_session"]) >= 1 and value.Len(x["centauri_event"]) >= 1, "memberships, sessions, events")
+  bug.Assert(encode.Unbase64(x.files[1].Content)? == "the bytes of Ana's file, 41 of them.....", "her file: $(x.files)")
+  theirs = [one for one in list.Flatten([x[k] for k in ["centauri_member", "centauri_session", "centauri_event"]]) if not value.Equal(one.User, a.User)]
+  bug.Assert(value.Len(theirs) == 0 and not text.Contains("Bo's note", body) and not text.Contains("$$argon2", body), "nobody else's data, no secret: $theirs")
+  again = a.Call(api.AskExport)
+  bug.Assert(status(again) == 200, "a new ask replaces a ready one: $again")
+  t.RunJobs()?
+  t.Advance(86401)
+  back = t.SignIn(ana.Email, ana.Password)?
+  bug.Assert(status(back.Call(api.Export)) == 404, "ended after ExportTime")
+  auth.Sweep(t.Env)?
+  value.Len(data.Find(1, e -> {Where: [[e, auth.Export.User, a.User]], Give: {Id: e}}, t.Db)?) == 0
+end
+
+header(out, name) = dict.GetOr("Value", "", list.FindFirst(h -> h.Name == name, out.Headers))
+
+defn isExportedOnBoth()
+  list.All([isExported(s) for s in backends])
+end
+
+defn isDeleteRefusedToTheOnlyOwner(s)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  refused = a.Call(api.DeleteAccount)
+  bug.Assert(status(refused) == 409 and refused.Error.Problem.tenants[1].Name == "Ana" and text.Contains("Ana", refused.Error.Message), "the tenant named: $refused")
+  a.Call(api.DeleteTenant)?
+  t.RunJobs()?
+  bug.Assert(status(a.Call(api.Me)) == 401, "the session in the tenant ended")
+  again = t.SignIn(ana.Email, ana.Password)?
+  bug.Assert(value.IsMissing(again.Tenant), "no tenant left: $(again.Account)")
+  again.Call(api.DeleteAccount)?
+  t.RunJobs()?
+  value.IsMissing(data.Get(auth.User, a.User, t.Db)?) and value.IsMissing(data.Get(auth.Tenant, a.Tenant, t.Db)?)
+end
+
+defn isDeleteRefusedToTheOnlyOwnerOnBoth()
+  list.All([isDeleteRefusedToTheOnlyOwner(s) for s in backends])
+end
+
+defn isAccountErased(s)
+  t = apptest.Start(App, settings = s)?
+  w = withBo(t)?
+  a = w.A
+  other = t.SignIn(ana.Email, ana.Password)?
+  mine = a.Call(AddNote, {Text: "Ana's own note"})?
+  kept = w.B.Call(AddNote, {Text: "Bo's note"})?
+  a.Call(AddPhoto, {Text: "Ana's bytes"})?
+  a.Call(api.EditProfileOf(Extra), {City: "Lyon"})?
+  user = a.User
+  a.Call(api.DeleteAccount)?
+  bug.Assert(status(a.Call(api.Me)) == 401 and status(other.Call(api.Me)) == 401, "every session ended at once")
+  t.RunJobs()?
+  bug.Assert(value.IsMissing(data.Get(auth.User, user, t.Db)?), "the user erased")
+  for k in [auth.Session, auth.Member, auth.Code, app.Event]
+    left = data.Find(1, x -> {Where: [[x, k.User, user]], Give: {Id: x}}, t.Db)?
+    bug.Assert(value.Len(left) == (if dict.Get("name", k) == "centauri_event" 1 else 0 end), "$(dict.Get("name", k)) of hers: $left")
+  end
+  bug.Assert(value.IsMissing(data.Get(Note, mine.Id, t.Db)?) and data.Get(Note, kept.Id, t.Db)?.Text == "Bo's note", "her note gone, Bo's kept")
+  bug.Assert(value.IsMissing(data.Get(Person, user, t.Db)?), "her person gone")
+  bug.Assert(value.Len(data.Find(1, f -> {Where: [[f, Photo.Owner, user]], Give: {Id: f}}, t.Db)?) == 0, "her file gone")
+  bug.Assert(data.Get(auth.Tenant, w.A.Tenant, t.Db)?.Name == "Ana", "the tenant stays, Bo owns it")
+  bye = mailsTo(t, ana.Email)
+  bug.Assert(text.Contains("is deleted", bye[value.Len(bye)].Subject), "a goodbye mail: $(bye[value.Len(bye)].Subject)")
+  bug.Assert(status(t.SignIn(ana.Email, ana.Password)) == 401, "no sign-in")
+  if dict.Has("DatabaseUrl", s)
+    (* SQL: the audit table holds her no more, but the row of the erasure, its fields empty *)
+    h = data.History(auth.User, user, t.Db)?
+    bug.Assert(value.Len(h) == 1 and h[1].Type == "deleted" and not text.Contains(ana.Email, json.Text(h)), "her history: $h")
+    notes = data.History(Note, mine.Id, t.Db)?
+    bug.Assert(not text.Contains("Ana's own note", json.Text(notes)), "her note's history: $notes")
+  end
+  boss = t.Super()?
+  events = boss.Call(api.AdminEvents, {Kind: "account-deleted"})?.Rows
+  bug.Assert(value.Len(events) == 1 and events[1].User == user, "the event of the end: $events")
+  auth.Sweep(t.Env)?
+  value.Len([j for j in jobs.List("done", t.Db)? if j.Kind == "centauri.goodbye"]) == 0
+end
+
+defn isAccountErasedOnBoth()
+  list.All([isAccountErased(s) for s in backends])
+end
+
+defn isErasedByASuperAdmin()
+  t = apptest.Start(App)?
+  w = withBo(t)?
+  boss = t.Super()?
+  bug.Assert(status(boss.Call(api.AdminEraseUser, {id: boss.User})) == 409, "not himself")
+  bug.Assert(status(t.SignIn(bo.Email, bo.Password)?.Call(api.AdminEraseUser, {id: w.A.User})) == 403, "a super-admin's only")
+  boss.Call(api.AdminEraseUser, {id: w.A.User})?
+  t.RunJobs()?
+  value.IsMissing(data.Get(auth.User, w.A.User, t.Db)?) and value.Len(boss.Call(api.AdminEvents, {Kind: "user-erased"})?.Rows) == 1
+end
+
+defn isErasureGoingOnAfterACrash()
+  (* the job of the end killed after part of its work: what it erased stays erased, a run again ends it, once *)
+  t = apptest.Start(App)?
+  w = withBo(t)?
+  user = w.A.User
+  w.A.Call(AddNote, {Text: "one"})?
+  w.A.Call(AddNote, {Text: "two"})?
+  w.A.Call(api.DeleteAccount)?
+  first = data.Find(1, n -> {Where: [[n, Note.Author, user]], Give: {Id: n}}, t.Db)?[1].Id
+  data.Erase(first, t.Db, kind = Note)?
+  t.RunJobs()?
+  t.RunJobs()?
+  bye = [m for m in mailsTo(t, ana.Email) if text.Contains("is deleted", m.Subject)]
+  value.IsMissing(data.Get(auth.User, user, t.Db)?) and value.Len(data.Find(1, n -> {Where: [[n, Note.Author, user]], Give: {Id: n}}, t.Db)?) == 0 and value.Len(bye) == 1
+end

@@ -15,10 +15,13 @@ headers of security.
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of
    examples/invoices, unknown here. *)
+use deps/www-celestial/centauri/src/api
 use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/apptest
 use deps/www-celestial/centauri/src/auth
 use std/bug
+use std/check
 use std/result
 use std/value
 use std/json
@@ -194,3 +197,84 @@ session (`isSignedOutForGood`, `isSessionIdleAndOld`, `isForgedCookieNobody`), s
 (`isDisabledBySuper`), what each process keeps of the sessions (`isRoleTakenSeenAtOnce`,
 `isChangeOutsideSeenWithinSessionCache`, `isForgedCookieNobodyBesideAKeptOne`), and the settings of tenancy and sign-up
 (`isSingleTenant`, `isByInvitationOnly`).
+
+## 8. The user's own account
+
+The rights of the GDPR, as the CNIL's guidance asks them: to see his data and take it with him (articles 15 and 20),
+and to be forgotten (article 17); and what every account needs beside: his profile, and a new e-mail address. The flows
+are django-allauth's (MIT): a change of address by a link mailed to the new one, a notice to the old one, a session
+fresh after a sign-in or a password given again; the end of an account and its export are GitLab's (MIT, its design):
+the only owner of a group refused until he gives it or deletes it, a job that erases, an export made by a job and
+mailed. OWASP ASVS 4.0 V3.7.1 asks the re-authentication before each of them.
+
+| endpoint | what it does |
+|---|---|
+| `POST /auth/reauthenticate {Password}` or `{Code}` | the password, or a code of the second factor, given again: the session is fresh for `APP_REAUTH_TIME` (300 s, as django-allauth); a wrong one counts as a failed sign-in |
+| `GET /auth/profile`, `PATCH /auth/profile` | the name, the address, the language, and the fields of the app's person; a field the app calls sensitive asks a fresh session |
+| `POST /auth/email {Email}` | a fresh session, then a link to the new address (`APP_EMAIL_TIME`, an hour); the address changes only when it is used |
+| `POST /auth/email/confirm {Code}` | the code of that link: the address changes, a notice goes to the old one |
+| `POST /auth/email/undo {Code}` | the code of the notice (`APP_UNDO_TIME`, a week): the old address back, every session ended, a link to set a new password |
+| `POST /auth/account/export`, `GET /auth/account/export` | a fresh session, then a job writes all his data as JSON and mails a link to `APP_EXPORT_PAGE`; the download is his, signed in, for `APP_EXPORT_TIME` (a day), streamed; one export at a time |
+| `DELETE /auth/account` | a fresh session; refused (409) while he is the only owner of a tenant, which the error names, or the last super-admin; then the account is disabled, every session ends, a job erases his data and mails him goodbye |
+| `DELETE /auth/tenant` | an owner, a fresh session: the tenant and every thing of it erased, its files unreadable |
+| `DELETE /admin/users/:id` | a super-admin does the same for a user who asked another way (a letter, a mail) |
+
+A page that gets a 403 whose `again` is true asks the password, sends it to `/auth/reauthenticate`, and sends its
+request again. A user who signs in with a passkey or a provider alone signs in again: a session that began less than
+`APP_REAUTH_TIME` ago is fresh. The pages of the links, `APP_EMAIL_PAGE` (`/change-email`) and `APP_UNDO_PAGE`
+(`/undo-email`), read the code in the fragment, as the page of the check of an address does.
+
+The fields the app adds to its users are a kind of its own whose facts are on the user's thing, its person; the
+module shows them in the profile, changes them, exports them and erases them, and asks a fresh session for the
+sensitive ones. `mine` names what else is a user's own, the notes he wrote:
+
+```cesia norun
+Person = app.Kind("person", {Phone: data.Text(), City: data.Text()})
+Extra = {Phone: check.Text(6, 20, optional = true), City: check.Text(0, 60, optional = true)}
+Accounts = auth.Module(person = Person, sensitive = ["Phone"], mine = [invoices.Note.Author], profile = api.ProfileOf(Extra),
+  editProfile = api.EditProfileOf(Extra))
+```
+
+What the end of an account erases, on Cepheus by its `Erase` (the facts leave the journal, the runs and a replica's
+copy at the next compaction) and on SQL by a `DELETE` of the rows and of their rows of the audit tables: the user, every
+thing of Centauri that links to him (his memberships, sessions, codes, second factors, passkeys, providers, flags,
+events, the telemetry of his pages, his exports), the things of mine, his person, his files and their vault key, the
+invitations to his address, the failures of his login and the jobs that named him. What stays: the things of his
+tenants that name him, an invoice he made, a key of a program, an invitation he sent; they are the tenant's, others
+need them (an invoice is kept ten years by law), and their link now holds a number that names nobody. The event
+`account-deleted` stays too, with that number and no address. A link to the users of the kind `refuse` holds the
+erasure back: its job is tried again and shows in the dead jobs, so a link to `centauri_user` says `clear` or
+`cascade`.
+
+The export is one JSON object: `Format` (`centauri-export/1`), `Made`, `App`, then a list for each kind,
+`centauri_user`, the person's kind, `centauri_member`, `centauri_session`, `centauri_event` and the others, then
+`files`, each with its bytes in base64. Secret fields (a password's hash, a secret of TOTP) are never in it, nor
+another user's things. The admin pages show each step as an event: `reauthenticated`, `profile`, `email-asked`,
+`email-changed`, `email-undone`, `export-asked`, `tenant-delete`, `tenant-deleted`, `user-erased`, `account-deleted`.
+
+| setting | default | what it is |
+|---|---|---|
+| `APP_REAUTH_TIME` | 300 | the seconds a session stays fresh |
+| `APP_EMAIL_TIME`, `APP_UNDO_TIME` | 3600, 604800 | the life of the link to a new address, and of the one that takes it back |
+| `APP_EXPORT_TIME` | 86400 | the life of an export once ready |
+| `APP_EMAIL_PAGE`, `APP_UNDO_PAGE`, `APP_EXPORT_PAGE` | `/change-email`, `/undo-email`, `/account` | the pages the links open |
+
+```cesia norun
+defn isEmailChangedByItsLink()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  a.Call(api.ChangeEmail, {Email: "ana2@example.com"})?
+  t.RunJobs()?
+  bug.Assert(a.Call(api.Me)?.Email == "ana@example.com", "unchanged until the link is used")
+  t.Anyone().Call(api.EmailConfirm, {Code: t.Code("ana2@example.com")})?
+  a.Call(api.Me)?.Email == "ana2@example.com"
+end
+```
+
+`tests/account.test.ce` runs each on a fork of Cepheus and on SQLite: a fresh session asked (`isFreshAskedOnBoth`),
+the profile (`isProfileEditedOnBoth`), the address, its notice, its undo and a link used twice
+(`isEmailChangedByItsLinkOnBoth`), the export, its content, others' data absent, its end and one at a time
+(`isExportedOnBoth`), the only owner refused then the tenant deleted (`isDeleteRefusedToTheOnlyOwnerOnBoth`), the
+data gone, the audit table of SQL too, every session ended, the goodbye mail, Bo's note kept (`isAccountErasedOnBoth`),
+a super-admin's erasure (`isErasedByASuperAdmin`), and a job of erasure killed half-way then run again
+(`isErasureGoingOnAfterACrash`).

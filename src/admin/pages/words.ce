@@ -161,6 +161,7 @@ Words = i18n.Of([i18n.Catalog("fr", [
   ["Enable {Email}", "Activer {Email}"],
   ["Disable {Email}", "Désactiver {Email}"],
   ["Sign {Email} out everywhere", "Déconnecter {Email} partout"],
+  ["Delete the account of {Email} and erase its data, for good", "Supprimer le compte de {Email} et effacer ses données, pour de bon"],
   ["Take the role super from {Email}", "Retirer le rôle super à {Email}"],
   ["Make {Email} a super-admin", "Faire de {Email} un super-admin"],
   ["User {Id}", "Utilisateur {Id}"],

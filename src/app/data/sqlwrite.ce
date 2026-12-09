@@ -105,8 +105,9 @@ defn counter(name, by, db)
   one("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", [name], db) then result.MapOk(r -> numberOf(r.Last))
 end
 
-defn sqlWrite(ops, db, by, why)
-  (** Write on SQL: the operations checked, then one transaction. *)
+defn sqlWrite(ops, db, by, why, erase = false)
+  (** Write on SQL: the operations checked, then one transaction; with erase, the things it deletes are erased too
+      (forgotten). *)
   if not value.IsArray(ops) or value.Len(ops) == 0
     return fault("invalid", "a group needs at least one operation")
   end
@@ -114,7 +115,7 @@ defn sqlWrite(ops, db, by, why)
   for op in ops
     checked = list.Append(checkOp(op, db)?, checked)
   end
-  out = tx(t -> group(checked, t, by, why), db)
+  out = tx(t -> group(checked, t, by, why, erase), db)
   if result.IsOk(out)
     wake(db)
   end
@@ -409,8 +410,8 @@ defn historyRows(st, g, at, by, why, db)
   result.Ok(missing)
 end
 
-defn group(checked, db, by, why)
-  (** The group inside its transaction: an Ok of {Group, Things}. *)
+defn group(checked, db, by, why, erase = false)
+  (** The group inside its transaction: an Ok of {Group, Things}; with erase, the things it deleted forgotten. *)
   g = counter("group", 1, db)?
   news = newsOf(checked)
   last = if news > 0 counter("thing", news, db)? else counter("thing", 0, db)? end
@@ -438,6 +439,9 @@ defn group(checked, db, by, why)
   nevers(db)?
   at = toInt(sys.Now() * 1000)
   historyRows(st, g, at, by, if value.IsText(why) why else value.Text(why) end, db)?
+  if erase
+    forgotten(st, g, db)?
+  end
   if value.IsMissing(db.Fork)
     d = db.Dialect
     run("insert into $(tbl("centauri_groups", db)) ($(q("id", d)), $(q("at", d)), $(q("by", d)), $(q("why", d))) values (?, ?, ?, ?)", [g, at, by, why], db)?
@@ -518,6 +522,47 @@ defn sqlDelete(kind, id, db, by, why)
     end
   end
   out = sqlWrite(ops, db, by, why) then result.MapOk(w -> w.Group)
+  if result.IsOk(out) and k.Files and value.IsText(now.Content) and value.IsMissing(db.Fork)
+    _ = unstore(now.Content, db.Store)
+  end
+  out
+end
+
+defn forgotten(st, g, db)
+  (** The things a group of Erase deleted (the thing, and those its links cascaded to), forgotten in its transaction:
+      their rows of the audit tables before this group deleted, as PostgreSQL's DELETE then VACUUM takes a row's bytes
+      away (the row of this group stays, its fields empty: who erased, when and why), and the key of each that owns
+      files destroyed, as Cepheus's Erase destroys it. *)
+  d = db.Dialect
+  for x in st.Gone
+    if db.Kinds[x.Kind].Audit
+      run("delete from $(tbl("$(x.Kind)__history", db)) where $(q("id", d)) = ? and $(q("history_group", d)) < ?", [x.Id, g], db)?
+    end
+    k = one("select $(q("key", d)) as k from $(tbl("centauri_file_keys", db)) where $(q("owner", d)) = ?", [x.Id], db)?
+    if not value.IsMissing(k) and k.K != ""
+      erased(x.Id, db)?
+    end
+  end
+  result.Ok(missing)
+end
+
+defn sqlEraseThing(kind, id, db, by, why)
+  (** Erase of a thing of a kind on SQL: Delete's group (every fact of the thing retracted, each Expected, the links
+      that name it following their onDelete), whose things deleted are forgotten in the same transaction; a file's
+      bytes go after. A thing that has no fact of the kind: an Err of Code "missing". *)
+  k = kindOf(kind, db)?
+  now = rowOf(k.Name, id, db)?
+  if value.IsMissing(now)
+    return fault("missing", "#$id has no fact of $(k.Name)")
+  end
+  ops = []
+  for f in k.Fields
+    v = now[f.Field]
+    for x in (if f.Many v else (if value.IsMissing(v) [] else [v] end) end)
+      ops = list.Concat(ops, [{Op: "expect", Thing: id, Property: kind[f.Field], Value: x}, {Op: "retract", Thing: id, Property: kind[f.Field], Value: x}])
+    end
+  end
+  out = sqlWrite(ops, db, by, why, erase = true) then result.MapOk(w -> w.Group)
   if result.IsOk(out) and k.Files and value.IsText(now.Content) and value.IsMissing(db.Fork)
     _ = unstore(now.Content, db.Store)
   end

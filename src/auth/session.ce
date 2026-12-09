@@ -160,4 +160,5 @@ SessionsOf(user, db) = data.Find(5, (s, st, se, ip, ag) -> {Where: [[s, Session.
   [s, Session.Ip, ip], [s, Session.Agent, ag]], Give: {Id: s, Started: st, Seen: se, Ip: ip, Agent: ag}, Sort: [data.Desc(st), data.Desc(s)]}, db)
 
 (** The kinds of package auth (this file is read last of the package: each kind is defined before). *)
-Kinds = [User, Tenant, Member, Session, Invite, Failure, Proof, Code, Key, Totp, Recovery, Step, Passkey, Ceremony, Identity, Flow]
+Kinds = [User, Tenant, Member, Session, Invite, Failure, Proof, Code, Key, Totp, Recovery, Step, Passkey, Ceremony, Identity, Flow, Export,
+  ExportFile]

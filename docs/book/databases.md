@@ -86,7 +86,11 @@ statuses (409 for a conflict).
 What a backend can't do is an `Err` of `Code` `"unavailable"` that says why, never a silent difference. The audit
 table of a kind, `invoice__history`, keeps each change of a thing as django-simple-history keeps it: the fields after
 it, the group, when, by whom and why. `Erase` destroys the key of an owner: no file sealed with it can be read again,
-from the folder, the bucket or a copy of them. Rules on SQL are right, and slower than on Cepheus as the database grows:
+from the folder, the bucket or a copy of them. `Erase(id, db, kind = K)` erases a thing, the right to be forgotten: on
+Cepheus its facts leave the journal, the runs and a replica's copy at the next compaction; on SQL its row is deleted as
+`Delete` deletes it, with the things a `cascade` takes, and their rows of the audit table before it go in the same
+transaction (the row of the erasure stays, its fields empty: who, when and why), the key of each that owns files
+destroyed. The end of an account uses it ([sign up and sign in](sign-up.md#8-the-users-own-account)). Rules on SQL are right, and slower than on Cepheus as the database grows:
 each group asks every rule again.
 
 Each kind is a table, `client`, its fields columns in small letters with `_` (`paid_at`), a field of many values a table

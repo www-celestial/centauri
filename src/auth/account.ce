@@ -1,0 +1,859 @@
+(* The user's own account: proving again that it is him, his profile, a new e-mail address by the link of a mail, the
+   export of all his data, the end of his account with his data, and the end of a tenant by its owner. The rights of
+   the GDPR: access (art. 15) and portability (art. 20) by the export, erasure (art. 17) by the end of the account,
+   as the CNIL's guidance on them asks (a request answered without delay, the data in a common machine-readable
+   format, an identity checked again before).
+
+   Built on: django-allauth (MIT; allauth/account/views.py, reauthentication.py, models.py EmailAddress): the change of
+   address by a mail to the new one, the address changed only when its link is used, a notice to the old one, a session
+   fresh for 300 seconds after a sign-in or a re-authentication; Django's auth views (BSD) for the codes that serve
+   once; GitLab's account deletion and export (MIT, the design: Users::DestroyService, the sole owner of a group
+   refused until he transfers it or deletes it, a job that erases, the export made by a job and mailed as a link);
+   OWASP ASVS 4.0 V2 and V3 (V3.7.1, a re-authentication before a sensitive change; V3.3, every session ended).
+
+   What the end of an account erases, on Cepheus by its Erase (gone from the journal, the runs and a replica's copy at
+   the next compaction) and on SQL by a DELETE of the rows and of their rows of the audit tables: the user, every
+   thing of a kind of Centauri that links to him by its field User (his memberships, sessions, codes, second factors,
+   passkeys, providers, flags, events, the telemetry of his pages, his exports), the things of the app's kinds that
+   the module names his (mine), the facts of the app's person on him, his files (their Owner), the invitations to his
+   address, the failures of his login and the jobs that named him; and the vault key of his files. What stays: the
+   things of his tenants that name him (an invoice he made, a key of a program, an invitation he sent): they are the
+   tenant's, and their link holds a number that names nobody now; and the event of the end, with that number. *)
+use src/app/data
+use src/api
+use src/app
+use src/jobs
+use src/mail
+use std/check
+use std/date
+use std/dict
+use std/encode
+use std/fiber
+use std/json
+use std/list
+use std/math
+use std/result
+use std/text
+use std/value
+
+(** An export of a user's data: its user, Key (unique, his id: one export at a time), its state ("making", then
+    "ready"), when it was asked, when it ends once ready, and its file. *)
+Export = app.Kind("centauri_export", {User: data.Link(), Key: data.Text(unique = true), State: data.Text(), Asked: data.Date(),
+  Ends: data.Date(), File: data.Link()})
+
+(** The files of the exports: JSON, sealed under the key of their user (Owner), so that erasing him makes them
+    unreadable everywhere. *)
+ExportFile = app.Files("centauri_export_file")
+
+(** The settings of the user's own account: ReauthTime, the seconds a session stays fresh after it began or proved
+    again that it is its user; EmailTime, the life of the link to a new address; UndoTime, that of the link of the
+    notice to the old one; ExportTime, that of an export once ready; EmailPage, UndoPage and ExportPage, the pages of
+    the front their links open (EmailPage and UndoPage read the code in the fragment, as CheckPage does). *)
+AccountSettings = {
+  ReauthTime: check.Int(30, 86400, optional = true, default = 300),
+  EmailTime: check.Int(300, 604800, optional = true, default = 3600),
+  UndoTime: check.Int(3600, 2592000, optional = true, default = 604800),
+  ExportTime: check.Int(300, 604800, optional = true, default = 86400),
+  EmailPage: check.Text(1, 200, optional = true, default = "/change-email"),
+  UndoPage: check.Text(1, 200, optional = true, default = "/undo-email"),
+  ExportPage: check.Text(1, 200, optional = true, default = "/account"),
+}
+
+(* The kinds of Centauri that link to a user by User but hold nothing to export: codes, steps and ceremonies under way,
+   their secrets hashed; the exports themselves. *)
+unexported = ["centauri_code", "centauri_step", "centauri_ceremony", "centauri_oidc", "centauri_export"]
+
+(* The kinds of jobs of the accounts whose arguments name a user, by User or by Email: erased with him. *)
+userJobs = ["centauri.check", "centauri.reset", "centauri.taken", "centauri.email", "centauri.email-notice", "centauri.export",
+  "centauri.goodbye"]
+
+(* ---- re-authentication ---- *)
+
+defn fieldOr(key, default, d)
+  (** A field of a record, or the default when it has none or holds missing (data.Get gives every field of a kind, a
+      missing one as missing). *)
+  v = dict.Get(key, d)
+  if value.IsMissing(v) default else v end
+end
+
+defn fresh(r)
+  (** Is the session of a request fresh: begun, or proved again (Reauthenticate), less than ReauthTime seconds ago. A
+      key of a program never is: its owner acts on his account in a browser. *)
+  id = dict.Get("Session", r.User)
+  if value.IsMissing(id)
+    return false
+  end
+  s = data.Get(Session, id, r.Db)
+  if result.IsErr(s) or value.IsMissing(s.Value)
+    return false
+  end
+  last = list.Max([fieldOr("Started", 0, s.Value), fieldOr("Again", 0, s.Value)])
+  r.Env.Now() - last <= r.Settings.ReauthTime
+end
+
+defn freshNeeded(r)
+  (** An Ok when the session is fresh, else a 403 whose again is true: Reauthenticate first. *)
+  if fresh(r)
+    return result.Ok(true)
+  end
+  result.Err({Kind: "api", Status: 403, Message: "Confirm that it is you first: your password, or a code of your second factor.", Again: true})
+end
+
+defn reauthenticate(r, x)
+  (** POST /auth/reauthenticate: the password, or a code of the second factor (of the app, or a recovery code), checked
+      as a sign-in checks them: a wrong one counts as a failed sign-in of the login, which then waits as a sign-in does.
+      The session is fresh for ReauthTime seconds. *)
+  env = r.Env
+  s = r.Settings
+  if value.IsMissing(dict.Get("Session", r.User))
+    return app.Fail(403, "A key of a program can't do this: sign in.")
+  end
+  password = dict.Get("Password", x)
+  code = dict.Get("Code", x)
+  if value.IsMissing(password) and value.IsMissing(code)
+    return app.Fail(422, "Check the fields.", fields = {Password: "Your password, or a code of your second factor."})
+  end
+  u = data.Get(User, r.User.Id, r.Db)?
+  key = "login:$(u.Email)"
+  f = failureOf(key, env.Db)?
+  if not value.IsMissing(f)
+    wait = f.Last + lockWait(f, s) - env.Now()
+    if wait > 0
+      note(r, "locked", key)
+      return result.Err({Kind: "api", Status: 429, Message: "Too many failed sign-ins: wait $(math.Ceil(wait)) seconds.", Retry: math.Ceil(wait)})
+    end
+  end
+  ok = false
+  if value.IsText(password) and value.IsText(dict.Get("Hash", u)) and u.Hash != "" and s.Passwords != "off"
+    ok = matches(password, u.Hash, env)?
+  end
+  if not ok and value.IsText(code)
+    ok = not value.IsMissing(taken(r.User.Id, code, env, r.User.Id, r.Why)?)
+  end
+  if not ok
+    failing(key, f, r)
+    return app.Fail(403, "This is neither your password nor a code of yours.")
+  end
+  if not value.IsMissing(f) and f.Count > 0
+    _ = data.Write([data.Add(f.Id, Failure.Count, 0)], env.Db, why = "proved again")
+  end
+  now = env.Now()
+  data.Write([data.Add(r.User.Session, Session.Again, now)], r.Db, by = r.User.Id, why = r.Why)?
+  note(r, "reauthenticated", "Proved again that it is him.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  {Until: now + s.ReauthTime}
+end
+
+(* ---- the profile ---- *)
+
+defn profileOf(user, person, db)
+  (** The profile of a user: his name, address and language, and the fields of the app's person on him, its secret
+      fields left out. *)
+  u = data.Get(User, user, db)?
+  out = {Name: fieldOr("Name", "", u), Email: u.Email}
+  if value.IsText(dict.Get("Lang", u))
+    out.Lang = u.Lang
+  end
+  if not value.IsMissing(person)
+    p = data.Get(person, user, db)?
+    if value.IsDict(p)
+      hidden = fieldOr("secret", [], person)
+      for pair in dict.Pairs(p)
+        if not value.IsMissing(pair.Value) and not (pair.Key in hidden)
+          out[pair.Key] = pair.Value
+        end
+      end
+    end
+  end
+  result.Ok(out)
+end
+
+defn changed(thing, kind, field, was, now)
+  (** The operations that change one field of a thing to now, Expecting it as it was: none when it is the same; a text
+      given empty takes the value away. *)
+  if value.Equal(was, now) or (value.IsMissing(was) and now == "")
+    return []
+  end
+  ops = [data.Expect(thing, kind[field], was)]
+  if now == ""
+    return list.Append(data.Retract(thing, kind[field], was), ops)
+  end
+  list.Append(data.Add(thing, kind[field], now), ops)
+end
+
+defn editingProfile(r, x, person, sensitive)
+  (** PATCH /auth/profile: the fields given, Name and Lang on the user and the app's on its person, in one group, each
+      Expected as it was (two edits at once: one is refused, 409); a field of sensitive asks a fresh session. *)
+  given = [p for p in dict.Pairs(x) if not value.IsMissing(p.Value)]
+  if list.Any([p.Key in sensitive for p in given])
+    freshNeeded(r)?
+  end
+  lang = dict.Get("Lang", x)
+  if value.IsText(lang) and lang != "" and not (lang in r.Env.Words.Langs)
+    return app.Fail(422, "Check the fields.", fields = {Lang: "One of: $(text.Join(", ", r.Env.Words.Langs))."})
+  end
+  u = data.Get(User, r.User.Id, r.Db)?
+  held = if value.IsMissing(person) missing else data.Get(person, r.User.Id, r.Db)? end
+  ops = []
+  names = []
+  for p in given
+    more = []
+    if p.Key == "Name" or p.Key == "Lang"
+      more = changed(r.User.Id, User, p.Key, dict.Get(p.Key, u), p.Value)
+    else if not value.IsMissing(person) and dict.Has(p.Key, person.fields)
+      more = changed(r.User.Id, person, p.Key, if value.IsDict(held) dict.Get(p.Key, held) else missing end, p.Value)
+    end
+    if value.Len(more) > 0
+      ops = list.Concat(ops, more)
+      names = list.Append(p.Key, names)
+    end
+  end
+  if value.Len(ops) > 0
+    data.Write(ops, r.Db, by = r.User.Id, why = r.Why)?
+    app.ForgetSessions(r.Env.State)
+    note(r, "profile", "The profile changed: $(text.Join(", ", names)).", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  end
+  profileOf(r.User.Id, person, r.Db)
+end
+
+(* ---- a new e-mail address ---- *)
+
+defn changeEmail(r, x, kinds)
+  (** POST /auth/email: a fresh session; the job of the mail with the link to the new address, which changes nothing
+      until it is used. *)
+  freshNeeded(r)?
+  u = data.Get(User, r.User.Id, r.Db)?
+  if x.Email == u.Email
+    return app.Fail(422, "Check the fields.", fields = {Email: "This is your address already."})
+  end
+  gate("mail:$(x.Email)", r.Settings.MailsPerHour, 3600, r)?
+  if not value.IsMissing(userOf(x.Email, r.Db)?)
+    if r.Settings.SignUpAnswer == "neutral"
+      note(r, "email-taken", "A new address that has an account already was asked.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+      return sent
+    end
+    return app.Fail(409, "Check the fields.", fields = {Email: "This e-mail has an account already."})
+  end
+  data.Write(jobs.Later(kinds.Email, {User: r.User.Id, Email: x.Email}), r.Db, by = r.User.Id, why = r.Why)?
+  note(r, "email-asked", "A new address was asked: a link went to it.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  sent
+end
+
+defn pending(user, kind, db)
+  (** The ids of a user's codes of a kind, still kept. *)
+  rows = data.Find(1, c -> {Where: [[c, Code.User, user], [c, Code.Kind, kind]], Give: {Id: c}}, db)?
+  result.Ok([x.Id for x in rows])
+end
+
+defn coded(user, kind, email, seconds, env)
+  (** A code of a mail with the address it is about (the new one, or the old one to go back to): {Ops, Code}. *)
+  c = newCode(user, kind, seconds, env)
+  {Ops: list.Append(data.Add(data.New(1), Code.Email, email), c.Ops), Code: c.Code}
+end
+
+defn mailedTo(to, u, texts, x, env)
+  (** A mail of the accounts to an address, in the user's language (else the app's first), its texts from x: an Ok, an
+      Err to try again, or the Stop of an address refused. *)
+  lang = dict.Get("Lang", u)
+  x.Name = fieldOr("Name", "", u)
+  x.App = env.App.Name
+  x.Lang = if value.IsText(lang) and lang in env.Words.Langs lang else env.Words.Lang end
+  x.Say = t -> app.SayIn(env, x.Lang, t, args = x)
+  words = texts(x)
+  m = {To: [to], Subject: words.Subject, Text: words.Text}
+  if dict.Has("Html", words)
+    m.Html = words.Html
+  end
+  out = mail.Send(env, m)
+  if result.IsErr(out) and dict.Get("Code", out.Error) == "refused"
+    return jobs.Stop(out.Error.Message)
+  end
+  out
+end
+
+defn emailJob(job, env, texts)
+  (** The job of the mail to a new address: its code made (the user's older ones of this kind ended: only the newest
+      link works), then the link mailed to the new address. A user disabled or gone gets nothing. *)
+  u = data.Get(User, job.User, env.Db)?
+  if value.IsMissing(u) or u.Disabled == true
+    return result.Ok(missing)
+  end
+  ops = []
+  for id in pending(job.User, "email", env.Db)?
+    ops = list.Concat(ops, app.Gone(Code, id, env.Db)?)
+  end
+  c = coded(job.User, "email", job.Email, env.Settings.EmailTime, env)
+  data.Write(list.Concat(c.Ops, ops), env.Db, why = env.Why)?
+  mailedTo(job.Email, u, texts, {Link: link(env, env.Settings.EmailPage, c.Code), Email: job.Email, Hours: math.Ceil(env.Settings.EmailTime / 3600)}, env)
+end
+
+defn emailConfirm(r, x, kinds)
+  (** POST /auth/email/confirm: the address of the account changes to the code's (checked: the mail reached it), the
+      code ends, and the job of the notice to the old address is written in the same group. *)
+  env = r.Env
+  gate("signin:$(r.Ip)", r.Settings.SignInPerIp, 60, r)?
+  c = codeOf(x.Code, "email", env)?
+  held = data.Get(Code, c.Id, env.Db)?
+  u = data.Get(User, c.User, env.Db)?
+  bad = app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
+  if value.IsMissing(u) or u.Disabled == true or not value.IsText(dict.Get("Email", held))
+    return bad
+  end
+  now = env.Now()
+  ops = list.Concat(c.Gone, [data.Expect(c.User, User.Email, u.Email), data.Add(c.User, User.Email, held.Email), data.Add(c.User, User.Checked, now)])
+  ops = list.Concat(ops, jobs.Later(kinds.Notice, {User: c.User, Email: u.Email, New: held.Email}))
+  done = data.Write(ops, env.Db, by = c.User, why = r.Why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) == "unique"
+    return app.Fail(409, "Check the fields.", fields = {Email: "This e-mail has an account already."})
+  end
+  if result.IsErr(done)
+    return bad
+  end
+  app.ForgetSessions(env.State)
+  note(r, "email-changed", "The e-mail address changed by the link mailed to it.", user = c.User, every = 0)
+  {Email: held.Email}
+end
+
+defn noticeJob(job, env, texts)
+  (** The job of the notice to the old address: a code that takes the change back (UndoTime), and the mail. *)
+  u = data.Get(User, job.User, env.Db)?
+  if value.IsMissing(u)
+    return result.Ok(missing)
+  end
+  c = coded(job.User, "undo-email", job.Email, env.Settings.UndoTime, env)
+  data.Write(c.Ops, env.Db, why = env.Why)?
+  mailedTo(job.Email, u, texts, {Link: link(env, env.Settings.UndoPage, c.Code), Email: job.Email, New: job.New,
+    Days: math.Ceil(env.Settings.UndoTime / 86400)}, env)
+end
+
+defn emailUndo(r, x, kinds)
+  (** POST /auth/email/undo: the old address back, the code ended and so is every change of address under way, every
+      session of the user ended, and a link to set a new password mailed to the old address (someone else may hold the
+      password). *)
+  env = r.Env
+  gate("signin:$(r.Ip)", r.Settings.SignInPerIp, 60, r)?
+  c = codeOf(x.Code, "undo-email", env)?
+  held = data.Get(Code, c.Id, env.Db)?
+  u = data.Get(User, c.User, env.Db)?
+  bad = app.Fail(403, "This link is not valid, or it has ended: ask for a new one.")
+  if value.IsMissing(u) or not value.IsText(dict.Get("Email", held))
+    return bad
+  end
+  old = held.Email
+  ops = c.Gone
+  for id in pending(c.User, "email", env.Db)?
+    ops = list.Concat(ops, app.Gone(Code, id, env.Db)?)
+  end
+  if u.Email != old
+    ops = list.Concat(ops, [data.Expect(c.User, User.Email, u.Email), data.Add(c.User, User.Email, old)])
+  end
+  if r.Settings.Passwords != "off"
+    ops = list.Concat(ops, jobs.Later(kinds.Reset, {Email: old}))
+  end
+  done = data.Write(ops, env.Db, by = c.User, why = r.Why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) == "unique"
+    return app.Fail(409, "The old address has another account now: write to the app's support.")
+  end
+  if result.IsErr(done)
+    return bad
+  end
+  EndSessions([s.Id for s in SessionsOf(c.User, env.Db)?], c.User, r.Why, env.Db)?
+  app.ForgetSessions(env.State)
+  note(r, "email-undone", "A change of e-mail address was taken back; every session ended.", user = c.User, every = 0)
+  {Email: old}
+end
+
+(* ---- what is the user's: the same list for the export and the erasure ---- *)
+
+defn isLink(kind, field)
+  (** Is a field of a kind a link? *)
+  f = dict.Get(field, fieldOr("fields", {}, kind))
+  value.IsDict(f) and dict.Get("Type", f) == "link"
+end
+
+isFiles(kind) = dict.Has("Parts", fieldOr("fields", {}, kind)) and isLink(kind, "Owner")   (* A kind of package app's Files. *)
+
+defn kindOf(property, env)
+  (** The kind of the app that a property belongs to, and the field's name: {Kind, Field}, or missing. *)
+  for k in env.App.Kinds
+    for f in dict.Keys(fieldOr("fields", {}, k))
+      if value.Equal(k[f], property)
+        return {Kind: k, Field: f}
+      end
+    end
+  end
+  missing
+end
+
+defn sections(mine, env)
+  (** What is a user's, as {Kind, Field}, each thing of Kind whose Field links to him: every kind of Centauri with a
+      link User (centauri_...), then the app's own (the properties of mine). *)
+  out = []
+  for k in env.App.Kinds
+    name = fieldOr("name", "", k)
+    if text.StartsWith("centauri_", name) and name != "centauri_user" and isLink(k, "User")
+      out = list.Append({Kind: k, Field: "User"}, out)
+    end
+  end
+  for p in mine
+    found = kindOf(p, env)
+    if not value.IsMissing(found)
+      out = list.Append(found, out)
+    end
+  end
+  out
+end
+
+defn linked(kind, field, id, db)
+  (** The ids of the things of a kind whose field links to id, in order. *)
+  rows = data.Find(1, x -> {Where: [[x, kind[field], id]], Give: {Id: x}, Sort: [x]}, db)?
+  result.Ok([one.Id for one in rows])
+end
+
+defn shown(kind, id, db)
+  (** A thing as an export gives it: its id and its fields, its secret fields left out; missing when it has none. *)
+  t = data.Get(kind, id, db)?
+  if not value.IsDict(t)
+    return result.Ok(missing)
+  end
+  hidden = fieldOr("secret", [], kind)
+  out = {Id: id}
+  for p in dict.Pairs(t)
+    if not value.IsMissing(p.Value) and not (p.Key in hidden)
+      out[p.Key] = p.Value
+    end
+  end
+  result.Ok(out)
+end
+
+defn erased(kind, id, r)
+  (** A thing of a kind erased (data.Erase): an Ok, also when it is gone already. *)
+  got = data.Erase(id, r.Db, kind = kind, by = 0, why = r.Why)
+  if result.IsOk(got)
+    return result.Ok(true)
+  end
+  there = data.Get(kind, id, r.Db)?
+  if value.IsMissing(there) result.Ok(false) else got end
+end
+
+defn jobRequest(env, why)
+  (** What the functions of a request need (files.ce's Store and EraseFile among them), in a job: no user. *)
+  {Env: env, Db: env.Db, Settings: env.Settings, User: missing, Why: why, Now: env.Now(), Headers: []}
+end
+
+(* ---- the export ---- *)
+
+defn askExport(r, kinds)
+  (** POST /auth/account/export: a fresh session; one export at a time (Key, unique, the user's id): one being made is
+      a 409, one ready is erased for the new one. *)
+  freshNeeded(r)?
+  user = r.User.Id
+  rows = linked(Export, "User", user, r.Db)?
+  for id in rows
+    e = data.Get(Export, id, r.Db)?
+    if value.IsDict(e) and e.State == "making" and e.Asked > r.Env.Now() - r.Settings.ExportTime
+      return app.Fail(409, "Your export is being made: a mail tells you when it is ready.")
+    end
+  end
+  for id in rows
+    exportGone(id, r)?
+  end
+  ops = list.Concat(app.Facts(Export, data.New(1), {User: user, Key: "$user", State: "making", Asked: r.Env.Now()}), jobs.Later(kinds.Export, {User: user}, thing = 2))
+  done = data.Write(ops, r.Db, by = user, why = r.Why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) == "unique"
+    return app.Fail(409, "Your export is being made: a mail tells you when it is ready.")
+  end
+  done?
+  note(r, "export-asked", "An export of his data was asked.", user = user, tenant = r.User.Tenant, every = 0)
+  app.Reply(missing, status = 202)
+end
+
+defn exportGone(id, r)
+  (** An export erased, and its file. *)
+  e = data.Get(Export, id, r.Db)?
+  if not value.IsDict(e)
+    return result.Ok(missing)
+  end
+  if value.IsSome(dict.Get("File", e))
+    app.EraseFile(ExportFile, e.File, r)?
+  end
+  erased(Export, id, r)
+end
+
+defn making(user, db)
+  (** The export of a user being made: an Ok of its id, or of missing. *)
+  for id in linked(Export, "User", user, db)?
+    e = data.Get(Export, id, db)?
+    if value.IsDict(e) and e.State == "making"
+      return result.Ok(id)
+    end
+  end
+  result.Ok(missing)
+end
+
+defn exportJob(job, env, texts, mine, person)
+  (** The job of an export: its JSON written as it goes into a file sealed under the user's key, part after part
+      (never whole in memory: a fiber writes its pieces into a channel of four), then the export ready for
+      ExportTime seconds and its mail. A user disabled or gone, or an export no longer asked: nothing. *)
+  u = data.Get(User, job.User, env.Db)?
+  if value.IsMissing(u) or u.Disabled == true
+    return result.Ok(missing)
+  end
+  e = making(job.User, env.Db)?
+  if value.IsMissing(e)
+    return result.Ok(missing)
+  end
+  r = jobRequest(env, env.Why)
+  ch = fiber.Channel(size = 4)
+  writer = fiber.Spawn(() -> producing(job.User, mine, person, ch, r))
+  day = date.FormatDate(date.FromUnix(math.Div(math.Floor(env.Now()), 1)))
+  file = {Name: "export-$day.json", Type: "application/json", Size: missing, Read: () -> piece(ch)}
+  stored = app.Store(ExportFile, file, r, owner = job.User)
+  fiber.Cancel(writer)
+  id = stored?
+  now = env.Now()
+  done = data.Write([data.Expect(e, Export.State, "making"), data.Add(e, Export.State, "ready"), data.Add(e, Export.File, id), data.Add(e, Export.Ends, now + env.Settings.ExportTime)],
+    env.Db, why = env.Why)
+  if result.IsErr(done)
+    _ = app.EraseFile(ExportFile, id, r)
+    return if dict.Get("Code", done.Error) == "conflict" result.Ok(missing) else done end
+  end
+  mailedTo(u.Email, u, texts, {Link: "$(env.Settings.Origin)$(env.Settings.ExportPage)", Email: u.Email, Hours: math.Ceil(env.Settings.ExportTime / 3600)}, env)
+end
+
+defn piece(ch)
+  (** The next piece of an export: an Ok of its bytes, "" once the writer closed the channel, or the Err it met. *)
+  got = fiber.Receive(ch)
+  if result.IsErr(got) result.Ok("") else got.Value end
+end
+
+defn producing(user, mine, person, ch, r)
+  (** The writer of an export: its pieces into ch, an Err there if it fails, then ch closed. *)
+  out = written(user, mine, person, t -> sendPiece(t, ch), r)
+  if result.IsErr(out)
+    fiber.Send(out, ch)
+  end
+  fiber.Close(ch)
+end
+
+defn sendPiece(t, ch)
+  (** A piece of an export into its channel, none for an empty one (which would end the file). *)
+  if t != ""
+    fiber.Send(result.Ok(t), ch)
+  end
+end
+
+defn written(user, mine, person, send, r)
+  (** The JSON of an export, piece after piece: Format, Made and App, then the user (centauri_user), the app's person
+      on him, a list of things for each kind of what is his (sections: his memberships, sessions, second factors,
+      passkeys, providers, flags, events, the telemetry of his pages, the app's own), and his files, their bytes in
+      base64. *)
+  send("{\"Format\":\"centauri-export/1\",\"Made\":$(json.Text(r.Env.Now())),\"App\":$(json.Text(r.Env.App.Name)),\"centauri_user\":[")
+  send(json.Text(shown(User, user, r.Db)?))
+  send("]")
+  if not value.IsMissing(person)
+    p = shown(person, user, r.Db)?
+    send(",$(json.Text(fieldOr("name", "person", person))):[$(if value.IsMissing(p) "" else json.Text(p) end)]")
+  end
+  for s in sections(mine, r.Env)
+    name = fieldOr("name", "", s.Kind)
+    if not (name in unexported)
+      send(",$(json.Text(name)):[")
+      first = true
+      for id in linked(s.Kind, s.Field, user, r.Db)?
+        t = shown(s.Kind, id, r.Db)?
+        if not value.IsMissing(t)
+          send("$(if first "" else "," end)$(json.Text(t))")
+          first = false
+        end
+      end
+      send("]")
+    end
+  end
+  send(",\"files\":[")
+  first = true
+  for k in r.Env.App.Kinds
+    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file"
+      for id in linked(k, "Owner", user, r.Db)?
+        f = data.Get(k, id, r.Db)?
+        if value.IsDict(f)
+          head = json.Text({Kind: fieldOr("name", "", k), Id: id, Name: fieldOr("Name", "", f), Size: fieldOr("Size", 0, f),
+            Type: fieldOr("Type", "", f), Created: dict.Get("Created", f)})
+          send("$(if first "" else "," end)$(text.ByteSlice(1, text.ByteLength(head) - 1, head)),\"Content\":\"")
+          base64Of(f, send, r)?
+          send("\"}")
+          first = false
+        end
+      end
+    end
+  end
+  send("]}")
+  result.Ok(missing)
+end
+
+defn base64Of(f, send, r)
+  (** The bytes of a file in base64, sent part after part: each piece a multiple of 3 bytes, the rest carried, so that
+      the pieces together are the base64 of the whole. *)
+  carry = ""
+  ids = [x for x in text.Split(" ", fieldOr("Parts", "", f)) if x != ""]
+  size = fieldOr("Size", 0, f)
+  part = fieldOr("PartSize", 0, f)
+  for k in 1..value.Len(ids)
+    n = list.Min([part, size - (k - 1) * part])
+    bytes = "$carry$(app.Contents({Parts: ids[k], Size: n, PartSize: n}, r)?)"
+    cut = text.ByteLength(bytes) - math.Mod(text.ByteLength(bytes), 3)
+    if cut > 0
+      send(encode.Base64(text.ByteSlice(1, cut, bytes)))
+    end
+    carry = if cut < text.ByteLength(bytes) text.ByteSlice(cut + 1, text.ByteLength(bytes), bytes) else "" end
+  end
+  if carry != ""
+    send(encode.Base64(carry))
+  end
+  result.Ok(missing)
+end
+
+defn exportOf(r)
+  (** GET /auth/account/export: the user's export, ready and not ended, as an attachment, streamed (Range too). *)
+  for id in linked(Export, "User", r.User.Id, r.Db)?
+    e = data.Get(Export, id, r.Db)?
+    if value.IsDict(e) and e.State == "ready" and fieldOr("Ends", 0, e) > r.Env.Now() and value.IsSome(dict.Get("File", e))
+      f = data.Get(ExportFile, e.File, r.Db)?
+      if value.IsDict(f)
+        return app.Sent(f, e.File, r, [{Name: "content-type", Value: "application/json"}, {Name: "content-disposition", Value: "attachment; filename=\"$(f.Name)\""},
+          {Name: "x-content-type-options", Value: "nosniff"}, {Name: "content-security-policy", Value: "sandbox; default-src 'none'"},
+          {Name: "accept-ranges", Value: "bytes"}, {Name: "cache-control", Value: "private, no-store"}])
+      end
+    end
+  end
+  app.Missing("No export of yours is ready: ask for one.")
+end
+
+(* ---- the end of an account ---- *)
+
+defn supers(db)
+  (** How many super-admins the app has, disabled ones left out. *)
+  rows = data.Find(1, u -> {Where: [[u, User.Super, true]], Give: {Id: u}}, db)?
+  n = 0
+  for row in rows
+    u = data.Get(User, row.Id, db)?
+    if value.IsDict(u) and u.Disabled != true
+      n += 1
+    end
+  end
+  result.Ok(n)
+end
+
+defn refusals(user, db)
+  (** An Ok when a user's account may end: he owns no tenant alone, and is not the last super-admin; else a 409 that
+      names the tenants (Tenants: their ids and names), as GitLab refuses the sole owner of a group. *)
+  rows = data.Find(2, (m, t) -> {Where: [[m, Member.User, user], [m, Member.Tenant, t], [m, Member.Roles, "owner"]], Give: {Tenant: t}, Sort: [t]}, db)?
+  alone = []
+  for row in rows
+    if owners(row.Tenant, db)? <= 1
+      alone = list.Append({Tenant: row.Tenant, Name: tenantName(row.Tenant, db)}, alone)
+    end
+  end
+  if value.Len(alone) > 0
+    names = text.Join(", ", [a.Name for a in alone])
+    return result.Err({Kind: "api", Status: 409, Message: "You are the only owner of $names: give the role owner to another member, or delete the tenant, first.",
+      Tenants: alone})
+  end
+  u = data.Get(User, user, db)?
+  if value.IsDict(u) and u.Super == true and supers(db)? <= 1
+    return app.Fail(409, "You are the last super-admin: make another one first.")
+  end
+  result.Ok(true)
+end
+
+defn ending(user, r, kinds, why)
+  (** The start of the end of an account, in one group: the user disabled (Who then opens none of his sessions, and
+      his live screens end: Ends watches it), and the job that erases him, sessions too (its key, unique: one at a
+      time). *)
+  ops = list.Concat([data.Add(user, User.Disabled, true)], jobs.Later(kinds.Erase, {User: user}, key = "erase:$user"))
+  done = data.Write(ops, r.Db, by = r.User.Id, why = why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) == "unique"
+    return result.Ok(missing)   (* its erasure is under way already *)
+  end
+  done?
+  app.ForgetSessions(r.Env.State)
+  result.Ok(missing)
+end
+
+defn deleteAccount(r, kinds)
+  (** DELETE /auth/account: a fresh session, the refusals, then the end: 202, the cookie cleared. *)
+  freshNeeded(r)?
+  refusals(r.User.Id, r.Db)?
+  ending(r.User.Id, r, kinds, r.Why)?
+  app.Reply(missing, status = 202, headers = [Cookie("", r.Env, 0)])
+end
+
+defn adminEraseUser(r, kinds)
+  (** DELETE /admin/users/:id: what DeleteAccount does, for a super-admin, but for himself (his own account ends by
+      DeleteAccount). *)
+  id = app.IdOf(r.Params.id)
+  u = if value.IsMissing(id) missing else data.Get(User, id, r.Db)? end
+  if value.IsMissing(u)
+    return app.Missing()
+  end
+  if id == r.User.Id
+    return app.Fail(409, "You may not erase yourself here: delete your own account instead.")
+  end
+  refusals(id, r.Db)?
+  ending(id, r, kinds, r.Why)?
+  note(r, "user-erased", "The account of $id was deleted, and its data erased.", user = r.User.Id, every = 0)
+  app.Reply(missing, status = 202)
+end
+
+defn eraseJob(job, env, mine, person, goodbye)
+  (** The job of the end of an account: every thing that is his erased (sections, his files, the app's person, the
+      invitations to his address, the failures of his login, the jobs that named him), the sections in rounds while a
+      round erases more (a link that refuses waits for what links to it), then the job of the goodbye mail, then the
+      user (his vault key with him), then the event of the end, which holds his number only. Run again after a crash,
+      it goes on where it stopped. *)
+  user = job.User
+  u = data.Get(User, user, env.Db)?
+  if value.IsMissing(u)
+    return result.Ok(missing)
+  end
+  r = jobRequest(env, "the account was deleted")
+  rounds = 0
+  left = 1
+  while left > 0 and rounds < 10
+    rounds += 1
+    left = 0
+    for s in sections(mine, env)
+      for id in linked(s.Kind, s.Field, user, env.Db)?
+        if result.IsErr(erased(s.Kind, id, r))
+          left += 1
+        end
+      end
+    end
+  end
+  if left > 0
+    return result.Err({Kind: "job", Message: "$left things of the user could not be erased: a link to them refuses it."})
+  end
+  for k in env.App.Kinds
+    if isFiles(k)
+      for id in linked(k, "Owner", user, env.Db)?
+        app.EraseFile(k, id, r)?
+      end
+    end
+  end
+  if not value.IsMissing(person)
+    erased(person, user, r)?
+  end
+  for i in data.Find(1, i -> {Where: [[i, Invite.Email, u.Email]], Give: {Id: i}}, env.Db)?
+    erased(Invite, i.Id, r)?
+  end
+  f = failureOf("login:$(u.Email)", env.Db)?
+  if not value.IsMissing(f)
+    erased(Failure, f.Id, r)?
+  end
+  jobsNaming(user, u.Email, env)?
+  g = data.Write(jobs.Later(goodbye, {Email: u.Email, Name: fieldOr("Name", "", u), Lang: dict.Get("Lang", u)}, key = "goodbye:$user"), env.Db, why = r.Why)
+  if result.IsErr(g) and dict.Get("Code", g.Error) != "unique"
+    return g
+  end
+  erased(User, user, r)?
+  app.ForgetSessions(env.State)
+  app.Note(env, "account-deleted", "An account was deleted, and its data erased.", user = user)
+end
+
+defn jobsNaming(user, email, env)
+  (** The jobs of the accounts that named a user, by his id or his address, erased, but one that runs (this one). *)
+  me = dict.Get("Id", fieldOr("Job", {}, env))
+  r = jobRequest(env, "the account was deleted")
+  for kind in userJobs
+    for row in data.Find(2, (j, a) -> {Where: [[j, jobs.Job.Kind, kind], [j, jobs.Job.Args, a]], Give: {Id: j, Args: a}}, env.Db)?
+      args = json.Parse(row.Args)
+      named = result.IsOk(args) and value.IsDict(args.Value) and (value.Equal(dict.Get("User", args.Value), user) or dict.Get("Email", args.Value) == email)
+      j = data.Get(jobs.Job, row.Id, env.Db)?
+      if named and row.Id != me and value.IsDict(j) and j.State != "running"
+        erased(jobs.Job, row.Id, r)?
+      end
+    end
+  end
+  result.Ok(missing)
+end
+
+defn goodbyeJob(job, env, texts)
+  (** The job of the goodbye mail, to the address the account had: the keeper erases it once sent. *)
+  mailedTo(job.Email, {Name: job.Name, Lang: job.Lang}, texts, {Email: job.Email}, env)
+end
+
+(* ---- the end of a tenant ---- *)
+
+defn deleteTenant(r, kinds)
+  (** DELETE /auth/tenant: a fresh session; the memberships of the tenant erased at once (every session in it then
+      ends: Who finds no membership), then the job that erases the rest. 202, this session's cookie cleared. *)
+  freshNeeded(r)?
+  tenant = r.User.Tenant
+  done = data.Write(jobs.Later(kinds.TenantErase, {Tenant: tenant}, key = "erase-tenant:$tenant"), r.Db, by = r.User.Id, why = r.Why)
+  if result.IsErr(done) and dict.Get("Code", done.Error) != "unique"
+    return done
+  end
+  for id in linked(Member, "Tenant", tenant, r.Db)?
+    erased(Member, id, r)?
+  end
+  app.ForgetSessions(r.Env.State)
+  note(r, "tenant-delete", "The tenant $tenant is being deleted: its data is being erased.", user = r.User.Id, every = 0)
+  app.Reply(missing, status = 202, headers = [Cookie("", r.Env, 0)])
+end
+
+defn eraseTenantJob(job, env)
+  (** The job of the end of a tenant: every thing of every kind with a link Tenant to it erased (its files with their
+      parts), in rounds while a round erases more, its counters, then the tenant (its vault key with it, so every file
+      sealed under it is unreadable everywhere), then the event of the end. *)
+  tenant = job.Tenant
+  t = data.Get(Tenant, tenant, env.Db)?
+  if value.IsMissing(t)
+    return result.Ok(missing)
+  end
+  r = jobRequest(env, "the tenant was deleted")
+  rounds = 0
+  left = 1
+  while left > 0 and rounds < 10
+    rounds += 1
+    left = 0
+    for k in env.App.Kinds
+      if fieldOr("name", "", k) != "centauri_tenant" and isLink(k, "Tenant")
+        for id in linked(k, "Tenant", tenant, env.Db)?
+          got = if isFiles(k) app.EraseFile(k, id, r) else erased(k, id, r) end
+          if result.IsErr(got)
+            left += 1
+          end
+        end
+      end
+    end
+  end
+  if left > 0
+    return result.Err({Kind: "job", Message: "$left things of the tenant could not be erased: a link to them refuses it."})
+  end
+  for c in data.Find(2, (c, k) -> {Where: [[c, app.Counter.Key, k], data.Prefix(k, "$tenant/")], Give: {Id: c}}, env.Db)?
+    erased(app.Counter, c.Id, r)?
+  end
+  erased(Tenant, tenant, r)?
+  app.Note(env, "tenant-deleted", "A tenant was deleted, and its data erased.", tenant = tenant)
+end
+
+(* ---- the keeper ---- *)
+
+defn SweepAccounts(env)
+  (** The keeper's round of the accounts' own: the exports ended (or made too long ago), and the goodbye mails sent,
+      erased. An Ok of how many. *)
+  r = jobRequest(env, "ended")
+  now = env.Now()
+  n = 0
+  for row in data.Find(2, (e, a) -> {Where: [[e, Export.Asked, a], data.Below(a, now - env.Settings.ExportTime)], Give: {Id: e}, Limit: 500}, env.Db)?
+    e = data.Get(Export, row.Id, env.Db)?
+    if value.IsDict(e) and (e.State != "ready" or fieldOr("Ends", 0, e) < now)
+      exportGone(row.Id, r)?
+      n += 1
+    end
+  end
+  for row in data.Find(2, (j, s) -> {Where: [[j, jobs.Job.Kind, "centauri.goodbye"], [j, jobs.Job.State, s], data.In(s, ["done", "dead"])], Give: {Id: j}, Limit: 500}, env.Db)?
+    erased(jobs.Job, row.Id, r)?
+    n += 1
+  end
+  result.Ok(n)
+end

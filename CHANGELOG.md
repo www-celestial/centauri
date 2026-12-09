@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+The user's own account: his profile, a new e-mail address, the export of his data and the end of his account, on every
+backend through `data`, as the GDPR asks (articles 15, 17 and 20); the chapter Sign up and sign in says it all. Nothing
+breaks: `auth.Module()` takes new parameters with defaults, and serves new endpoints beside the old ones.
+
+- `POST /auth/reauthenticate` takes the password, or a code of the second factor, again: the session is fresh for
+  `APP_REAUTH_TIME` (300 s). A change of address, an export, the end of an account or a tenant, and the fields an app
+  calls sensitive ask a fresh session; else a 403 whose Problem Details say `again`.
+- `GET` and `PATCH /auth/profile`: the name, the language, and the fields of the app's own kind of person
+  (`auth.Module(person = Person, sensitive = [...], profile = api.ProfileOf(Extra), editProfile = api.EditProfileOf(Extra))`).
+- `POST /auth/email` mails a link to the new address; `POST /auth/email/confirm` changes it and sends the old one a
+  notice; `POST /auth/email/undo`, by the notice's link, takes it back, ends every session and mails a link to set a new
+  password. A link serves once.
+- `POST /auth/account/export` makes the export by a job, one at a time, and mails a link; `GET /auth/account/export`
+  streams it, as JSON, to its owner signed in, for `APP_EXPORT_TIME` (a day). Others' data and secret fields are never
+  in it.
+- `DELETE /auth/account` is refused, with the tenants named (`tenants`), to the only owner of a tenant, and to the last
+  super-admin; else every session ends and a job erases his data (`centauri_*` things that link to him, the things of
+  `auth.Module(mine = [...])`, his person, his files and their key, invitations to him, jobs that named him), then mails
+  him goodbye. The things of his tenants stay. `DELETE /auth/tenant` erases a tenant; `DELETE /admin/users/:id` is the
+  super-admin's, and the admin page of a user has its button.
+- `data.Erase(id, db, kind = K, by, why)` erases a thing: Cepheus's `Erase`; on SQL a `DELETE` and its rows of the
+  audit table in the same transaction, and the vault key of a thing that owns files. `data.Erase(owner, db)` is as before.
+- `app.Store` takes a file of unknown size (`Size` missing); `app.EraseFile(kind, id, r)` erases a file and its parts.
+- The French catalogue has the new messages and mails.
+
 Services by name, and routes and commands declared by annotation (the chapter Services, routes and commands by
 annotation, and `examples/tasks`). It needs the Cesia that ships annotations and `std/inject`. Nothing breaks: a handler
 of today, which takes `r`, or `r` and its input, is called as before, and an app without commands serves whatever its

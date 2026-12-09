@@ -84,28 +84,55 @@ Settings = {
     Hours, Lang, Say} (Invite: of {Link, Tenant, By, App, Days, Email, Lang, Say}) that gives {Subject, Text}, and Html if it has one; Lang is the language of the user (his own, else
     the app's first), and Say(template) the template in it, from the app's catalogue, its {Names} filled from x. Check is the link that checks an address, Reset the
     one that sets a new password, Taken the mail to the owner of an address that someone tried to sign up with again,
-    when the sign-up answers the same for every address (SignUpAnswer neutral). *)
+    when the sign-up answers the same for every address (SignUpAnswer neutral); ChangeEmail the link to a new address,
+    EmailChanged the notice to the old one ({New} the new address, {Days} the life of its link that takes the change
+    back), ExportReady the mail of an export ready (its Link the page ExportPage), Goodbye the mail of the end of an
+    account (no Link). *)
 Mails = {
   Check: x -> {Subject: x.Say("Check your e-mail address for {App}"), Text: x.Say("Hello {Name},\n\nTo check that this address is yours, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't sign up for {App}, ignore this mail.\n")},
   Reset: x -> {Subject: x.Say("A new password for {App}"), Text: x.Say("Hello {Name},\n\nTo set a new password, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, ignore this mail: your password stays as it is.\n")},
   Invite: x -> {Subject: x.Say("You are invited to {Tenant} on {App}"), Text: x.Say("Hello,\n\n{By} invites you to {Tenant} on {App}. To accept, open this link within {Days} days:\n\n{Link}\n\nIf you don't know {App}, ignore this mail.\n")},
   Taken: x -> {Subject: x.Say("Someone tried to sign up with your address at {App}"), Text: x.Say("Hello {Name},\n\nSomeone tried to sign up for {App} with this address, which has an account already. If it was you, sign in, or set a new password here:\n\n{Link}\n\nIf it wasn't you, ignore this mail: nothing changed.\n")},
+  ChangeEmail: x -> {Subject: x.Say("Confirm your new e-mail address for {App}"), Text: x.Say("Hello {Name},\n\nTo make this address the one of your account at {App}, open this link within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, ignore this mail: nothing changes.\n")},
+  EmailChanged: x -> {Subject: x.Say("The e-mail address of your account at {App} changed"), Text: x.Say("Hello {Name},\n\nThe address of your account at {App} is now {New}. If you didn't make this change, open this link within {Days} days to take it back; every session of your account will end:\n\n{Link}\n")},
+  ExportReady: x -> {Subject: x.Say("Your data from {App} is ready"), Text: x.Say("Hello {Name},\n\nThe export of your data that you asked for is ready. Sign in and download it here within {Hours} hours:\n\n{Link}\n\nIf you didn't ask for it, change your password.\n")},
+  Goodbye: x -> {Subject: x.Say("Your account at {App} is deleted"), Text: x.Say("Hello {Name},\n\nYour account at {App} is deleted, and your data is erased. Goodbye, and thank you.\n\nIf you didn't ask for it, answer this mail.\n")},
 }
 
-defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [])
-  (** The module of the accounts: its kinds, its endpoints (api.Accounts and api.AdminOfAccounts), the session of
-      each request (Who, kept SessionCache seconds by the state of the process under SessionKey), its settings, and a
-      keeper that forgets ended sessions, challenges, invitations and codes. signUp is api.SignUp or one of
-      api.SignUpOf; mails the texts of its mails (Mails, or the app's own, as dict.Put("Check", f, auth.Mails)),
+defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [], person = missing, sensitive = [], mine = [],
+  profile = api.Profile, editProfile = api.EditProfile)
+  (** The module of the accounts: its kinds, its endpoints (api.Accounts, api.MyAccount and api.AdminOfAccounts), the
+      session of each request (Who, kept SessionCache seconds by the state of the process under SessionKey), its
+      settings, and a keeper that forgets ended sessions, challenges, invitations and codes. signUp is api.SignUp or one
+      of api.SignUpOf; mails the texts of its mails (Mails, or the app's own, as dict.Put("Check", f, auth.Mails)),
       sent by the jobs of the module of jobs, which the app lists with this one; providers, the providers of OpenID
-      Connect of the app's own (Provider), beside Google, Microsoft, Apple, GitHub and the one of the settings. *)
+      Connect of the app's own (Provider), beside Google, Microsoft, Apple, GitHub and the one of the settings.
+
+      The user's own account (account.ce): person, a kind of the app's whose facts are on the user's own thing (his
+      phone, his address: the fields the app adds to its user), which the profile shows and changes (profile and
+      editProfile, api.ProfileOf and api.EditProfileOf of its fields), the export gives and the end of the account
+      erases; sensitive, the names of its fields whose change asks a fresh session; mine, properties of the app's
+      kinds that make a thing the user's own (Note.Author: the notes he wrote), exported and erased with him. *)
   m = dict.Merge(Mails, mails)
   checking = jobs.Kind("centauri.check", check.Record({User: check.Id(optional = true), Email: check.Email(optional = true)}), (job, env) -> checkJob(job, env, m.Check), tries = 10, lease = 120)
   resetting = jobs.Kind("centauri.reset", check.Record({Email: check.Email()}), (job, env) -> resetJob(job, env, m.Reset), tries = 10, lease = 120)
   taken = jobs.Kind("centauri.taken", check.Record({Email: check.Email()}), (job, env) -> takenJob(job, env, m.Taken), tries = 10, lease = 120)
   inviting = jobs.Kind("centauri.invite", check.Record({Tenant: check.Id(), Email: check.Email(), Roles: check.List(check.Text(1, 40), 1, 20), By: check.Id(optional = true)}),
     (job, env) -> inviteJob(job, env, m.Invite), tries = 10, lease = 120)
-  kinds = {Check: checking, Reset: resetting, Taken: taken, Invite: inviting}
+  goodbye = jobs.Kind("centauri.goodbye", check.Record({Email: check.Email(), Name: check.Text(0, 120), Lang: check.Text(0, 35, optional = true)}),
+    (job, env) -> goodbyeJob(job, env, m.Goodbye), tries = 10, lease = 120)
+  own = [jobs.Kind("centauri.email", check.Record({User: check.Id(), Email: check.Email()}), (job, env) -> emailJob(job, env, m.ChangeEmail), tries = 10, lease = 120),
+    jobs.Kind("centauri.email-notice", check.Record({User: check.Id(), Email: check.Email(), New: check.Email()}), (job, env) -> noticeJob(job, env, m.EmailChanged), tries = 10, lease = 120),
+    jobs.Kind("centauri.export", check.Record({User: check.Id()}), (job, env) -> exportJob(job, env, m.ExportReady, mine, person), tries = 5, lease = 600, most = 3600),
+    jobs.Kind("centauri.erase", check.Record({User: check.Id()}), (job, env) -> eraseJob(job, env, mine, person, goodbye), tries = 10, lease = 600, most = 3600),
+    jobs.Kind("centauri.erase-tenant", check.Record({Tenant: check.Id()}), (job, env) -> eraseTenantJob(job, env), tries = 10, lease = 600, most = 3600), goodbye]
+  kinds = {Check: checking, Reset: resetting, Taken: taken, Invite: inviting, Email: own[1], Notice: own[2], Export: own[3], Erase: own[4], TenantErase: own[5]}
+  sense = if value.IsMissing(person) [] else sensitive end
+  mineServe = [app.Serve(api.Reauthenticate, reauthenticate), app.Serve(profile, r -> profileOf(r.User.Id, person, r.Db)),
+    app.Serve(editProfile, (r, x) -> editingProfile(r, x, person, sense)), app.Serve(api.ChangeEmail, (r, x) -> changeEmail(r, x, kinds)),
+    app.Serve(api.EmailConfirm, (r, x) -> emailConfirm(r, x, kinds)), app.Serve(api.EmailUndo, (r, x) -> emailUndo(r, x, kinds)),
+    app.Serve(api.AskExport, r -> askExport(r, kinds)), app.Serve(api.Export, exportOf), app.Serve(api.DeleteAccount, r -> deleteAccount(r, kinds)),
+    app.Serve(api.DeleteTenant, r -> deleteTenant(r, kinds)), app.Serve(api.AdminEraseUser, r -> adminEraseUser(r, kinds))]
   serve = [app.Serve(signUp, (r, x) -> signingUp(r, x, facts, kinds)), app.Serve(api.SignIn, (r, x) -> signingIn(r, x, kinds)), app.Serve(api.SignOut, signingOut),
     app.Serve(api.SignOutAll, signingOutAll), app.Serve(api.Me, me), app.Serve(api.Sessions, sessions), app.Serve(api.EndSession, endSession),
     app.Serve(api.ChangePassword, changePassword), app.Serve(api.Challenge, challenge), app.Serve(api.Members, members),
@@ -120,10 +147,10 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [])
     app.Serve(api.PasskeySignUp, (r, x) -> passkeySignUp(r, x, facts, kinds)),
     app.Serve(api.Providers, providerList), app.Serve(api.OidcStart, oidcStart), app.Serve(api.OidcBack, oidcBack), app.Serve(api.OidcBackPost, oidcBackPost),
     app.Serve(api.OidcFinish, (r, x) -> oidcFinish(r, x, facts, kinds)), app.Serve(api.Unlink, unlink)]
-  made = app.Module("auth", kinds = Kinds, serve = list.Concat(serve, adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
+  made = app.Module("auth", kinds = Kinds, serve = list.Concat(list.Concat(serve, mineServe), adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
     first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
-    settings = dict.Merge(dict.Merge(dict.Merge(Settings, mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
-    jobs = [checking, resetting, taken, inviting, mail.Job], verify = verified)
+    settings = dict.Merge(dict.Merge(dict.Merge(dict.Merge(Settings, AccountSettings), mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
+    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job], own), verify = verified)
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
 end
 
@@ -809,7 +836,7 @@ defn Sweep(env)
   if value.Len(ops) > 0
     data.Write(ops, env.Db, why = "challenges and invitations ended")?
   end
-  result.Ok(value.Len(ids) + value.Len(ops))
+  result.Ok(value.Len(ids) + value.Len(ops) + SweepAccounts(env)?)
 end
 
 defn Admin(a)

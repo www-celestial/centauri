@@ -317,7 +317,8 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
       given: an Ok of its id. ops are more operations written in the group that makes the thing (data.New(1)): an
       Expect that the group is refused without, a link to it, the facts of a job (jobs.Later) that exists if and only
       if the file does. The file is never whole in memory: one part at most. A file cut short, or a part or a group
-      the database refuses, leaves no file (its parts written are deleted). *)
+      the database refuses, leaves no file (its parts written are deleted). A file the server makes as it goes (an
+      export) may give its Size as missing: its size is then the bytes its Read gave. *)
   resume = dict.Get("Resume", file)
   size = if value.IsSome(resume) and value.Len(resume.Ids) > 0 partSizeOf(resume, r) else r.Settings.UploadPart end
   key = if value.IsMissing(owner) dict.GetOr("Tenant", 0, if value.IsMissing(r.User) {} else r.User end) else owner end
@@ -362,7 +363,7 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
       ids = list.Append(made.Value, ids)
     end
   end
-  if value.IsMissing(failed) and total != file.Size
+  if value.IsMissing(failed) and value.IsSome(dict.Get("Size", file)) and total != file.Size
     failed = Fail(400, "The file was cut short: $total of its $(file.Size) bytes came.")
   end
   if not value.IsMissing(failed) and value.IsSome(resume) and value.IsDict(failed.Error) and dict.Get("Status", failed.Error) == 400
@@ -580,6 +581,19 @@ defn Remove(kind, id, r, ops = [])
   end
   gone = Gone(kind, id, r.Db)?
   data.Write(list.Concat(gone, ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
+  dropParts(partIds(f), r)
+  result.Ok(missing)
+end
+
+defn EraseFile(kind, id, r)
+  (** Erases a file of a kind of Files, the right to be forgotten: its thing erased (data.Erase with its kind: its
+      facts leave the history too), then its parts. An Ok, or the Err of the erasure, and then its parts stay. It checks
+      no right: the caller read the file through the thing that names it. *)
+  f = data.Get(kind, id, r.Db)?
+  if value.IsMissing(f)
+    return result.Ok(missing)
+  end
+  data.Erase(id, r.Db, kind = kind, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
   dropParts(partIds(f), r)
   result.Ok(missing)
 end

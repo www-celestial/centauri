@@ -1,0 +1,77 @@
+(* The contracts of the user's own account: proving again that it is him (re-authentication), his profile, a new
+   e-mail address by the link of a mail, the export of all his data, and the end of his account with its data; and the
+   end of a tenant by its owner. GDPR articles 15 (access), 17 (erasure) and 20 (portability); the flows of
+   django-allauth (MIT) for the e-mail and the re-authentication, GitLab's (MIT) for the deletion and the export. *)
+use std/check
+use std/dict
+
+(** Re-authentication (OWASP ASVS 4.0, V3.7.1): the password of the user, or a code of his second factor (a code of
+    his authenticator app, or a recovery code), proves again that it is him. The session is then fresh for the setting
+    ReauthTime (300 seconds, as django-allauth's ACCOUNT_REAUTHENTICATION_TIMEOUT), and so is one that began that
+    recently: deleting the account, a new e-mail address, an export and a sensitive field of the profile ask a fresh
+    session, else a 403 whose again is true. A user without a password nor a second factor (passkeys, a provider)
+    signs in again instead. Until, when it stops being fresh. *)
+Reauthenticate = Post("/auth/reauthenticate", body = check.Record({Password: check.Secret(1, 128, optional = true), Code: check.Text(6, 40, optional = true)}),
+  out = check.Record({Until: check.Time()}), role = Signed, about = "Proves again that it is the user: his password, or a code of his second factor.")
+
+(** The profile of the user: his name, his address, his language, and the fields of the app's own (ProfileOf). *)
+ProfileFields = {Name: check.Text(0, 120), Email: check.Email(), Lang: check.Text(1, 35, optional = true)}
+
+(** The changes of a profile: each field given changes, each one absent stays. *)
+ProfileChanges = {Name: check.Text(1, 120, optional = true), Lang: check.Text(0, 35, optional = true)}
+
+(** The profile endpoint of an app whose users have fields of its own (the module's person, a kind whose facts are on
+    the user's own thing): extra, a map of names to shapes, each optional, as {Phone: check.Text(6, 20, optional = true)}. *)
+ProfileOf(extra) = Get("/auth/profile", out = check.Record(dict.Merge(ProfileFields, extra)), role = Signed, about = "The profile of the user.")
+
+(** The edit of a profile with the app's fields (ProfileOf): a field of the module's sensitive list asks a fresh
+    session (Reauthenticate); a text given empty takes its value away. *)
+EditProfileOf(extra) = Patch("/auth/profile", body = check.Record(dict.Merge(ProfileChanges, extra)), out = check.Record(dict.Merge(ProfileFields, extra)),
+  role = Signed, about = "Changes the profile of the user.")
+
+(** The profile of an app without fields of its own. *)
+Profile = ProfileOf({})
+
+(** The edit of a profile without fields of the app's own. *)
+EditProfile = EditProfileOf({})
+
+(** A new e-mail address, as django-allauth changes one: a fresh session, then a mail with a link (a code, single use,
+    good for the setting EmailTime) goes to the new address; the address changes only when that link is used
+    (EmailConfirm), and the old one then gets a notice with a link that takes the change back (EmailUndo). The answer
+    is 202, a mail on its way; 409 when the address has an account already, unless the sign-up answers the same for
+    every address (SignUpAnswer neutral), when it is 202 and no mail goes. *)
+ChangeEmail = Post("/auth/email", body = check.Record({Email: check.Email()}), role = Signed,
+  about = "Sends a link to a new e-mail address, which changes when the link is used.")
+
+(** The code of the link mailed to the new address (its page, EmailPage, reads it in the fragment and sends it here):
+    the address of the account changes, and a notice goes to the old one. Whoever holds the link may use it, signed in
+    or not, once. *)
+EmailConfirm = Post("/auth/email/confirm", body = check.Record({Code: check.Text(1, 200)}), out = check.Record({Email: check.Email()}),
+  role = Public, about = "Changes the e-mail address by the code of the link mailed to it.")
+
+(** The code of the link of the notice to the old address (its page, EmailUndoPage): the old address back, every
+    session of the user ended, and a link to set a new password mailed to it, in case someone else made the change. *)
+EmailUndo = Post("/auth/email/undo", body = check.Record({Code: check.Text(1, 200)}), out = check.Record({Email: check.Email()}),
+  role = Public, about = "Takes a change of e-mail address back, by the code of the notice to the old address.")
+
+(** An export of all the user's data, as JSON (GDPR art. 15 and 20): a fresh session, then a job makes it and mails a
+    link to the page that downloads it (ExportPage). One at a time: a second ask while one is being made is a 409; an
+    ask when one is ready makes a new one, the old one gone. *)
+AskExport = Post("/auth/account/export", role = Signed, about = "Asks for an export of all the user's data; a mail tells when it is ready.")
+
+(** The export of the user, ready: JSON, as an attachment, streamed (and its ranges, a download cut goes on); a 404
+    when none is ready, or when it ended (the setting ExportTime after it was made). *)
+Export = Get("/auth/account/export", role = Signed, about = "Downloads the export of the user's data, once it is ready.")
+
+(** The end of the account (GDPR art. 17): a fresh session; refused (409) while the user is the only owner of a
+    tenant, which the error's tenants name (give the role owner to another member, or delete the tenant first), or
+    the last super-admin. The account is disabled and every session of the user ends at once; a job then erases his
+    data and mails him goodbye. 202. *)
+DeleteAccount = Delete("/auth/account", role = Signed, about = "Deletes the account of the user and erases his data.")
+
+(** The end of the tenant of the session, by an owner, with a fresh session: its members' memberships and sessions end
+    at once, then a job erases every thing of the tenant, its files too. It cannot be undone. 202. *)
+DeleteTenant = Delete("/auth/tenant", role = "owner", about = "Deletes this tenant and erases its data.")
+
+(** The endpoints of the user's own account. *)
+MyAccount = [Reauthenticate, Profile, EditProfile, ChangeEmail, EmailConfirm, EmailUndo, AskExport, Export, DeleteAccount, DeleteTenant]
