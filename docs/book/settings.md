@@ -56,7 +56,9 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_DATABASE_URL`, `APP_FILES_URL`, `APP_SETTINGS_FILE` | | the database, Cepheus, PostgreSQL, MySQL, MariaDB or SQLite, and where the bytes of files go on SQL ([Databases](databases.md)); the file of settings the setup page writes |
 | `APP_CEPHEUS_URL`, `APP_CEPHEUS_TOKEN`, `APP_CEPHEUS_CA` | | the database on Cepheus, its token, the certificate of its cluster's authority (TLS off its machine) |
 | `APP_CEPHEUS_READ_TOKEN`, `APP_GET_DB` | `fork` in dev and test, `read` in prod with the token, else `same` | the database of a GET: a fork whose writes are caught, or a token that only reads |
-| `APP_SECRET` | random at each start | the key of the cursors, of the challenges and of the secrets of TOTP and the recovery codes, 32 bytes at least, the same for every worker and at every start: with another, no secret of TOTP can be read ([passkeys](passkeys.md#4-totp-and-recovery-codes)) |
+| `APP_ROLE_TOKENS` | none | `role=token,...`: on Cepheus, the token of each role of `app.Of`'s `rights`, which reads and adds only its kinds; required in prod ([security](security.md#roles-that-see-only-some-kinds)) |
+| `APP_SECRET` | random at each start | the key of the cursors, of the challenges and of the secrets of TOTP and the recovery codes, 32 bytes at least, the same for every worker and at every start: with another, no secret of TOTP can be read, unless the one before is in `APP_SECRET_OLD` ([passkeys](passkeys.md#4-totp-and-recovery-codes)) |
+| `APP_SECRET_OLD` | none | the secrets before `APP_SECRET`, separated by commas, during a rotation: what they sealed or signed still opens, and the app seals it again under the new one ([security](security.md#rotating-app_secret)) |
 | `APP_CERT`, `APP_KEY` | | a certificate and its key in PEM: https |
 | `APP_HTTP3`, `APP_HTTP3_PORT` | `off`, 0 | `on`: HTTP/3 over QUIC beside TCP, the same routes, on UDP `APP_HTTP3_PORT` (0: `APP_PORT`); needs `APP_CERT` and `APP_KEY`; a system without QUIC (no ngtcp2 on OpenSSL 3.5 or later) leaves TCP alone, with a warning ([what QUIC adds](connection.md#11-what-quic-adds-and-when-it-falls-back)) |
 | `APP_HTTP3_CONGESTION` | `bbr` | how fast HTTP/3 sends as the path allows: `bbr` (the fastest on every link that Cesia's book measures), `cubic` or `reno` |
@@ -65,6 +67,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_TRUST_PROXY` | false | the client's address is the last of `X-Forwarded-For`, which the proxy in front writes |
 | `APP_NO_ORIGIN` | `refuse` | a request that changes something with the cookie of a session and neither `Origin` nor `Sec-Fetch-Site`: refused (`403`), as OWASP's fail-safe says, or `allow`ed as the app's own, for old clients that send neither, at the risk of a forgery by another site ([security](security.md)) |
 | `APP_LIMIT_IP`, `APP_LIMIT_USER`, `APP_LIMIT_TENANT` | 600, 1200, 6000 | requests a minute, bursts of a quarter; every request counts, one refused by its role too |
+| `APP_LIMITS`, `APP_LIMITS_SYNC` | `server`, 1 | where the limits are counted: in the memory of the server (its workers together), or in the `database` too, for every server of the app; with `database`, the seconds between two syncs of a server (0: each request in the database) ([sign-up](sign-up.md#limits-shared-by-the-servers)) |
 | `APP_MAX_BODY`, `APP_TIMEOUT` | 1 MiB, 60 s | the largest body; the time of a request, from its first byte to its answer |
 | `APP_LOG_REQUESTS`, `APP_LOG_LINES` | true (false in test), 1000 | one line of the log a request; the lines the administration keeps |
 | `APP_ADMIN_PORT` | 0 (none) | `/metrics` for Prometheus, on 127.0.0.1 only |
@@ -93,6 +96,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_LANGS` | `en` | the languages the app speaks, with commas, its first the default; `en` alone translates nothing; the admin pages speak them too, English and French ([languages](languages.md)) |
 | `APP_KEY_LIMIT` | 600 | the requests a minute of each key of a program, a burst of a quarter, apart from the users' ([partner API](partner-api.md)) |
 | `APP_PASSWORDS` | `on` | `off`: no sign-up nor sign-in by password, only passkeys and providers |
+| `APP_BREACHED`, `APP_BREACHED_URL`, `APP_BREACHED_TIMEOUT`, `APP_BREACHED_FAIL` | `hibp` in prod, else `off`; Have I Been Pwned's range API; 2000 ms; `allow` | a new password checked against the leaked ones: `hibp` (the first 5 hexadecimal digits of its SHA-1 sent, the answers padded), `file:PATH` (a list of the app's own) or `off`; the address of the range API (a mirror of the app's own); its deadline; when it can't answer, the password `allow`ed or a 503 (`refuse`) ([sign-up](sign-up.md#2-passwords)) |
 | `APP_TWO_FACTOR`, `APP_TWO_FACTOR_ROLES` | `optional`, none | TOTP `off`, `optional` (a user turns it on) or `required` of everyone; the roles, with commas, that must have a second factor (`super` for the super-admins) ([passkeys](passkeys.md)) |
 | `APP_TOTP_ALGORITHM`, `APP_TOTP_DIGITS`, `APP_TOTP_PERIOD`, `APP_TOTP_SKEW`, `APP_TOTP_ISSUER` | `SHA1`, 6, 30 s, 1, the app's name | the codes of TOTP: `SHA1` or `SHA256`, 6 to 8 digits, 15 to 120 seconds a code, 0 to 3 codes before and after now; the name the app of codes shows |
 | `APP_STEP_TIME`, `APP_STEP_TRIES` | 300 s, 5 | how long the second step of a sign-in waits (60 to 1,800), and the codes a ticket takes (1 to 20) |
@@ -159,7 +163,8 @@ APP_ADMIN_EMAIL=ops@invoices.example APP_ADMIN_PASSWORD=... cesia do admin    # 
 ```
 
 - `--workers 4` serves the port with 4 processes, each its own copy of the database in memory; the limits, the
-  sessions kept, the log of the admin and `/metrics` are the server's, in the memory the workers share;
+  sessions kept, the log of the admin and `/metrics` are the server's, in the memory the workers share (with
+  `APP_LIMITS=database`, the limits are every server's, counted in the database too);
   `kill -HUP` replaces them without losing a connection; `kill -TERM` stops taking new ones, lets those in progress
   end, each by its deadline, and exits.
 - An image: a base with the libc, `cesia` and its `lib/`, the app's folder with its `deps/` (checked by `cesia.lock`):

@@ -135,6 +135,36 @@ has none: `app.Rename`, `app.Retype` and `app.Drop` stopped the start, and now m
 - On SQL, `Get` and `History` name the columns they read: a column that a newer version adds (a field, a change of
   type under way) leaves the statements of an older process as they were, where PostgreSQL refused its cached plan.
 
+Security: leaked passwords refused, a mail after each change of a way to sign in, `APP_SECRET` rotated, limits shared
+by the servers, and roles that see only some kinds; the chapters Security, Settings and Sign up say it all. Nothing
+breaks: each is a new setting or parameter whose default is as before, but the check of leaked passwords, on in prod
+(`APP_BREACHED=off` turns it off).
+
+- A new password (sign-up, change, reset) is refused (422) when it leaked: Have I Been Pwned's range API under
+  k-anonymity (the first 5 hexadecimal digits of its SHA-1 sent, `Add-Padding`), or a list of the app's own
+  (`APP_BREACHED=hibp | file:PATH | off`, `hibp` in prod); `APP_BREACHED_TIMEOUT` (2 s) and `APP_BREACHED_FAIL`
+  (`allow` or `refuse`) when the service doesn't answer; `APP_BREACHED_URL` for a mirror. As Spring Security's and
+  Django's password checks; NIST SP 800-63B, OWASP ASVS 5.0 6.2.12.
+- A mail after a password changed or reset, TOTP turned on or off, new recovery codes, a recovery code used, a passkey
+  added or removed, the factors reset by an administrator: what changed, and a link that sets a new password and ends
+  every session if it wasn't the user (the job `centauri.changed`, `auth.Module`'s `Mails.Changed`), in his language.
+- `APP_SECRET_OLD`: the secrets before `APP_SECRET`, whose seals and signatures still open (TOTP, webhooks' secrets,
+  recovery codes, cursors, proof of work, images), as Django's `SECRET_KEY_FALLBACKS` and Rails' rotations;
+  `app.Reseal` seals everything again under the new one at the start, says `secret rotation: done` and writes an
+  event `secret`; recovery codes kept by a keyring in the database (`centauri_keyring`) until none older is left. New:
+  `app.Seal`, `app.Unseal`, `app.SealedField`, `app.HashedField`, `Module(..., sealed)`, `Of(..., sealed)`,
+  `app.SecretKeys`, `app.HashKeys`; `apptest.Start(..., on = t)` starts an app on another test's database.
+- `APP_LIMITS=database`: every limit counted in the database too, through the data API on every backend, so that it is
+  one for all the servers (a counter a key and a window, as Rack::Attack and django-ratelimit, its edge smoothed by
+  Cloudflare's sliding window; `APP_LIMITS_SYNC`, 1 s, syncs as Kong's "cluster" policy, 0 counts each request). The
+  memory of the server stays the first check. New: the kind `centauri_hits`, `app.SharedAdmit`, `app.SyncLimits`,
+  `app.PruneHits`; `app.Kind(..., audit)`.
+- `app.Of(..., rights = {accountant: app.Rights(read = [Client, Invoice], add = [Invoice])})`: the requests of that
+  role get a database that reads and adds only its kinds (`data.Restrict`, `data.Rights`: the rules of Cepheus's token
+  per kind on every backend, a 403 past them); on Cepheus, `APP_ROLE_TOKENS` gives the role its own token, required in
+  prod, the start naming the `cepheus token add` that makes it. On SQL the check is Centauri's (a database user per
+  role with GRANTs is the counterpart, not made by Centauri).
+
 ## 0.5.0 (2026-12-03)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg

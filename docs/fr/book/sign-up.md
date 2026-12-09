@@ -96,6 +96,46 @@ conseille aucune). Un login (l'identifiant de connexion) qui n'existe pas est v�
 tiré au hasard : il prend donc autant de temps, et reçoit la même réponse. Le temps et les mots d'une réponse ne disent
 à personne quels comptes existent (`isUnknownLoginAnsweredAsAWrongPassword`).
 
+Un nouveau mot de passe, à l'inscription, à un changement ou à une réinitialisation, est aussi refusé quand il fait
+partie des mots de passe qui ont fuité ailleurs, ceux qu'un attaquant essaie en premier (NIST SP 800-63B, 5.1.1.2 ;
+OWASP ASVS 5.0, 6.2.12) : un 422, son champ disant « Ce mot de passe figure dans une liste de mots de passe divulgués :
+choisissez-en un autre. » `APP_BREACHED` dit contre quoi :
+
+- `hibp`, le défaut en prod : l'API par plage (range API) de Have I Been Pwned, un service qui recense les mots de
+  passe fuités. Elle ne reçoit que les 5 premiers chiffres hexadécimaux du SHA-1 du mot de passe (une empreinte de
+  40 chiffres), rien d'autre, et répond tous les hashs qui commencent ainsi, avec de faux hashs en plus
+  (`Add-Padding`) pour que la taille de sa réponse ne dise rien non plus : c'est le k-anonymat (Junade Ali, 2018 ;
+  Li, Pal, Ali, Sullivan, Chatterjee et Ristenpart, « Protocols for Checking Compromised Credentials », CCS 2019). Elle
+  répond en `APP_BREACHED_TIMEOUT` (2 000 ms), sinon `APP_BREACHED_FAIL` décide : `allow` (le défaut : le mot de passe
+  est pris, un avertissement dans le journal et la métrique `centauri_breached_total{result="unchecked"}`) ou `refuse`
+  (un 503 : réessayez dans un moment). `APP_BREACHED_URL` nomme un miroir propre à l'app.
+- `file:CHEMIN` : une liste propre à l'app, lue une fois au démarrage, un mot de passe par ligne ou le SHA-1 de l'un en
+  hexadécimal (`HASH` ou `HASH:NOMBRE`, comme les fichiers de Pwned Passwords), `#` pour un commentaire ; un mot de
+  passe est aussi vérifié en minuscules, sans espaces autour.
+- `off`, le défaut en dev et en test.
+
+Les modèles sont le `HaveIBeenPwnedRestApiPasswordChecker` de Spring Security (Apache-2.0) et le
+`CommonPasswordValidator` de Django (BSD). Un refus fait un événement `breached` ; la métrique compte `found` (trouvé),
+`clean` (propre) et `unchecked` (pas vérifié).
+
+```cesia norun
+defn isRefusedByAList()
+  path = "$(test.Temp())/leaked.txt"
+  sys.Write(path, "# passwords that leaked\ncorrect horse 12\n")?
+  t = apptest.Start(App, settings = {Breached: "file:$path"})?
+  got = t.Anyone().Call(api.SignUp, {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})
+  result.IsErr(got) and got.Error.Status == 422 and got.Error.Fields.Password != ""
+end
+```
+
+Après chaque changement de la façon dont un compte se connecte, son utilisateur reçoit un mail qui dit ce qui a changé,
+et quoi faire si ce n'était pas lui : un mot de passe changé ou remis par une réinitialisation, TOTP activé ou retiré,
+de nouveaux codes de secours, un code de secours utilisé, une passkey ajoutée ou retirée, les facteurs remis à zéro
+par un administrateur. Le mail, dans la langue de l'utilisateur, porte un lien qui fixe un nouveau mot de passe (il vit
+`APP_RESET_TIME`, et met fin à toutes les sessions quand il sert), puis demande de remettre le second facteur. C'est un
+job (une tâche de fond : `centauri.changed`, réessayé tant que le mail échoue) écrit avec le changement, pour qu'aucun
+changement ne parte sans son mail ; son texte est le `Mails.Changed` du module, qu'une app remplace comme les autres.
+
 ## 3. Les sessions
 
 Le cookie est `id.secret` : `id` est la chose (*thing* dans le code) de la session dans Cepheus, `secret` 32 octets
@@ -178,10 +218,13 @@ owner. Un tenant garde au moins un owner (`isNoRaiseOfOwnRoles`).
 | preuve de travail | `APP_POW` (`attack`), `APP_POW_BITS` (18), `APP_POW_AFTER` (50) | sous attaque (50 connexions ratées dans la dernière minute, ou 3 pour ce login), un 428 (le code « condition préalable requise ») avec un défi : 2^18 hashs pour le client, un pour le serveur, une réponse qui ne sert qu'une fois |
 | champ piège | `APP_HONEYPOT` (`Website`) | une inscription dont le champ caché est rempli est refusée, et fait un événement `bot` |
 | limites de chaque requête | `APP_LIMIT_IP` (600), `APP_LIMIT_USER` (1 200), `APP_LIMIT_TENANT` (6 000) par minute | un 429 |
+| un mot de passe qui a fuité | `APP_BREACHED` (`hibp` en prod) | un 422 : en choisir un autre ([mots de passe](#2-les-mots-de-passe)) |
 
-Les échecs d'un login sont comptés dans Cepheus, donc chaque worker les voit. Les limites sont comptées en mémoire,
-dans la mémoire que partagent les workers de `--workers` (GCRA, le generic cell rate algorithm : un seul nombre par
-clé) : 600 par minute, c'est 600 par minute pour le serveur, quel que soit son nombre de workers. Le blocage retarde plutôt qu'il ne ferme : un attaquant qui essaie
+Les échecs d'un login sont comptés dans la base, donc chaque worker et chaque serveur les voit. Les limites sont
+comptées d'abord en mémoire, dans la mémoire que partagent les workers de `--workers` (GCRA, le generic cell rate
+algorithm : un seul nombre par clé) : 600 par minute, c'est 600 par minute pour le serveur, quel que soit son nombre de
+workers. Avec `APP_LIMITS=database`, ce qui passe là est compté aussi dans la base, pour que 20 connexions par minute
+soient 20 pour tous les serveurs de l'app, et pas 20 chacun (plus bas). Le blocage retarde plutôt qu'il ne ferme : un attaquant qui essaie
 le login d'une victime ne peut pas la tenir dehors longtemps, et chaque essai lui coûte une preuve de travail dès que
 l'attaque est vue.
 
@@ -195,6 +238,42 @@ La preuve de travail, du côté du client, quand une connexion répond un 428 :
 
 `auth.Solve(challenge, keys)` fait l'étape 2 en Cesia, pour un test ou un programme ; une page la fait en WebAssembly
 (le code compilé que le navigateur exécute).
+
+### Des limites partagées par les serveurs
+
+`APP_LIMITS=database` compte chaque limite, celles de chaque requête et celles du tableau plus haut, aussi dans la base
+de l'app, par l'API des données : Cepheus, PostgreSQL, MySQL et SQLite pareil. Un compteur par clé et par fenêtre de la
+période de la limite, comme Rack::Attack (MIT) et django-ratelimit (Apache-2.0) les gardent dans un stockage partagé ;
+le bord de la fenêtre, où des fenêtres fixes laisseraient passer deux fois la limite, est adouci par le compteur à
+fenêtre glissante de Cloudflare (la fenêtre d'avant compte pour la part que la fenêtre glissante couvre encore). La clé
+d'un compteur est un BLAKE2b avec la clé d'`APP_SECRET` : la base ne garde ni adresse ni identifiant. Un compteur part
+deux périodes après le début de sa fenêtre.
+
+`APP_LIMITS_SYNC` dit à quel rythme chaque serveur écrit :
+
+- 1 (seconde, le défaut) : chaque serveur compte dans sa mémoire, et chaque seconde ajoute ce qu'il a compté dans la
+  base et lit les totaux des autres, comme la politique « cluster » de la limitation de débit de Kong et son
+  `sync_rate` (Apache-2.0) : une écriture par clé et par seconde ; pendant cette seconde, les serveurs peuvent laisser
+  passer ensemble ce que chacun compte avant d'avoir des nouvelles des autres.
+- 0 : chaque requête s'ajoute dans la base et lit le total, exact ; une écriture par limite et par requête.
+
+Ce que la mémoire du serveur refuse ne demande jamais rien à la base. Une base qui échoue laisse passer les requêtes
+(une limite n'arrête jamais une app dont la base est en panne), c'est écrit dans le journal une fois par minute, et
+chaque serveur compte seul en attendant. Le défaut, `server`, compte dans la mémoire du serveur seulement, comme avant.
+
+```cesia norun
+defn isSharedExactly()
+  (* deux serveurs de l'app sur une même base : un endpoint de 3 par minute, 3 pour les deux *)
+  s = {Limits: "database", LimitsSync: 0}
+  t1 = apptest.Start(App, settings = s)?
+  t1.SignUp(ana)?
+  t2 = apptest.Start(App, settings = s, on = t1)?
+  a1 = t1.SignIn(ana.Email, ana.Password)?
+  a2 = t2.SignIn(ana.Email, ana.Password)?
+  got = [status(c.Call(Hello, {Name: "Ana"})) for c in [a1, a2, a1, a2]]
+  value.Equal(got, [200, 200, 200, 429])
+end
+```
 
 ## 6. Les autres sites, et les headers
 
@@ -232,6 +311,15 @@ dans les logs, les journaux où le serveur écrit ce qui se passe (`isNoSecretKe
 que chaque processus garde des sessions (`isRoleTakenSeenAtOnce`, `isChangeOutsideSeenWithinSessionCache`,
 `isForgedCookieNobodyBesideAKeptOne`), et les réglages des tenants et de l'inscription (`isSingleTenant`,
 `isByInvitationOnly`).
+
+`tests/breached.test.ce`, sur un fork de Cepheus et sur SQLite : un mot de passe d'une liste refusé à l'inscription, au
+changement et à la réinitialisation (`isRefusedByAListOnBoth`), l'API par plage à travers un faux serveur, qui voit 5
+chiffres et le remplissage demandé (`isRefusedByTheRangeApiOnBoth`), le service en panne comme `APP_BREACHED_FAIL` le
+dit (`isServiceDownAsTheSettingsSay`), éteint hors de la prod (`isOffByDefaultOutOfProd`), et les mails de chaque
+changement, leur lien qui fixe un nouveau mot de passe (`isChangeMailedOnBoth`), dans la langue de l'utilisateur
+(`isNoticeInTheUsersLanguage`). `tests/limits.test.ce` : deux apps sur une même base, exactement
+(`isSharedExactlyOnBoth`), à chaque synchronisation (`isSharedAtEachSyncOnBoth`), les connexions d'une adresse
+(`isSignInLimitShared`), et chaque serveur seul par défaut (`isServerAloneByDefault`).
 
 ## 8. Le compte de chacun
 

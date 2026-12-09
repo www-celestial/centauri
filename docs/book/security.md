@@ -2,7 +2,9 @@
 
 Each threat of the OWASP Top 10:2025, and the others an app of accounts and tenants meets, with Centauri's defense, on
 by default, and the test that proves it. The tests are in `src/app/app.test.ce` (app), `tests/auth.test.ce` (auth),
-`tests/apptest.test.ce` (apptest) and `examples/invoices/tests/invoices.test.ce` (invoices).
+`tests/apptest.test.ce` (apptest), `tests/breached.test.ce` (breached), `tests/rotation.test.ce` (rotation),
+`tests/limits.test.ce` (limits), `tests/rights.test.ce` (rights) and `examples/invoices/tests/invoices.test.ce`
+(invoices).
 
 | threat | defense | test |
 |---|---|---|
@@ -19,7 +21,11 @@ by default, and the test that proves it. The tests are in `src/app/app.test.ce` 
 | **A09** logging and alerting failures | every write with who and why (Cepheus); sign-ins, failures, lockouts, refusals, invitations, roles as events; metrics of refusals; no secret, body, cookie or query in a log | auth `isEventsAndAdministration`, `isNoSecretKept` (the logs too) |
 | **A10** exceptional conditions | errors are values, sent as Problem Details; a panic stops its fiber alone and answers 500 with no detail in prod; a deadline for each request | `apptest.Fuzz` (no 500), and it catching a handler that fails (apptest `isCrashCaught`) |
 | cross-site request forgery | a write from another site refused (the browser's `Sec-Fetch-Site`, else `Origin`; `Origin: null` counts as another site), its cookie never read; a write that carries the cookie of a session with neither header refused too, as OWASP's fail-safe says (below); SameSite=Strict | app `isOtherSiteRefused`, `isCookieWithoutOriginRefused`; invoices `isOtherOriginRefused` |
-| denial of service | limits per address (IPv6 by /64), user, tenant, endpoint, a request refused by its role counted too; the bounds of std/http (head, body, time, memory); password hashes in bounded slots; events of refusals written once a minute a key; the limits counted for the whole server, in the memory its workers share, so `--workers 4` doesn't give four times each limit; the tables of the limits and of the sessions kept bounded, pruned with a quarter to spare, so that a flood of new addresses or cookies never prunes at each request | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded`; auth `isSignUpLimitedByAddressAndTenantsByHour` |
+| denial of service | limits per address (IPv6 by /64), user, tenant, endpoint, a request refused by its role counted too; the bounds of std/http (head, body, time, memory); password hashes in bounded slots; events of refusals written once a minute a key; the limits counted for the whole server, in the memory its workers share, so `--workers 4` doesn't give four times each limit; the tables of the limits and of the sessions kept bounded, pruned with a quarter to spare, so that a flood of new addresses or cookies never prunes at each request; with `APP_LIMITS=database`, the limits counted in the database too, so that ten servers don't give ten times each limit ([sign-up](sign-up.md#limits-shared-by-the-servers)) | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded`; auth `isSignUpLimitedByAddressAndTenantsByHour`; limits `isSharedExactlyOnBoth`, `isSharedAtEachSyncOnBoth`, `isSignInLimitShared` |
+| a password that leaked elsewhere, tried first by every attacker (credential stuffing) | a new password (sign-up, change, reset) checked against the leaked ones: Have I Been Pwned's range API under k-anonymity (5 hexadecimal digits of its SHA-1 sent, the answers padded), or a list of the app's own; a 422 on its field; when the service doesn't answer, `APP_BREACHED_FAIL` (`allow` by default, logged, or `refuse`) ([sign-up](sign-up.md#2-passwords)) | breached `isRefusedByAListOnBoth`, `isRefusedByTheRangeApiOnBoth`, `isServiceDownAsTheSettingsSay`, `isOffByDefaultOutOfProd` |
+| an account taken over unseen: its password or its second factor changed by another | a mail after each change of a password (changed, reset), of TOTP (on, off, new recovery codes, a code used), of a passkey (added, removed), of the factors reset by an administrator, in the user's language: what changed, and if it wasn't him, a link that sets a new password and ends every session | breached `isChangeMailedOnBoth`, `isNoticeInTheUsersLanguage` |
+| `APP_SECRET` leaked, or due to change | `APP_SECRET_OLD`: what the old secret sealed or signed opens still, `app.Reseal` seals it again under the new one and says when it is done; recovery codes kept by a keyring until none older is left (below) | rotation `isRotatedOnBoth`, `isCursorOpenedByTheOldKeyOnly`, `isOldSecretChecked` |
+| a role that must never see some kinds (an outside accountant) | `app.Of`'s `rights`: the requests of that role get a database that reads and adds only its kinds, the rules of Cepheus's token per kind on every backend, and on Cepheus the role's own token (`APP_ROLE_TOKENS`) (below) | rights `isWalledOnBoth`, `isRestrictedAsCepheusTokens`, `isTokenOfTheRoleAskedInProd`, `isRightsCheckedAtTheStart` |
 | bots | proof of work under attack, answers serving once; the trap field; new tenants capped an hour | auth `isProofOfWorkAsked`, `isProofOfWorkUnderAttack`, `isBotTrapped`, `isSignUpLimitedByAddressAndTenantsByHour` |
 | token theft | no token in the page; the cookie unreadable by a script; a session ended is ended at once, in every worker of `--workers` too (their kept sessions are emptied together), and within `APP_SESSION_CACHE` seconds (2) when it is ended straight in Cepheus, by another server | auth `isSignedOutForGood`, `isSessionsListedAndEnded`, `isChangeOutsideSeenWithinSessionCache` |
 | API breaks (never break user space) | the surface compared at each test | `apptest.Surface`, and it catching what breaks (apptest `isSurfaceKept`) |
@@ -173,7 +179,87 @@ The threats of the issues (a flood of one error, groups made up, personal data i
 makes up, a spam of alerts, a tenant reading the platform's issues), each with its defense and its test in
 `tests/issues.test.ce`, are in [Issues](issues.md#8-what-an-attacker-or-a-flood-tries).
 
-What Centauri does not do yet: the third wall, a token of Cepheus per role that reads only its kinds (G16), for roles
-that must never see some kinds (an outside accountant); checking a new password against the lists of leaked ones. The
-neutral answer of a sign-up came with L2 (`SignUpAnswer`, with mail); multi-factor and passkeys (L3) are done now:
-TOTP and recovery codes, passkeys, signing in with a provider, and the second factor on every way in.
+The neutral answer of a sign-up came with L2 (`SignUpAnswer`, with mail); multi-factor and passkeys (L3) are done:
+TOTP and recovery codes, passkeys, signing in with a provider, and the second factor on every way in; and now the
+third wall (roles that see only some kinds), new passwords checked against the leaked ones, a mail after each change
+of a password or of a second factor, `APP_SECRET` rotated, and limits shared by the servers.
+
+## Rotating APP_SECRET
+
+Every key of the app comes from `APP_SECRET`: the secrets of TOTP and of the webhooks' endpoints sealed in the
+database, the recovery codes kept as a keyed BLAKE2b, the cursors of the pages, the challenges of proof of work, the
+signed addresses of images. A new secret alone would make all of them unreadable at once. `APP_SECRET_OLD` gives the
+secrets that came before it, separated by commas, as Django's `SECRET_KEY_FALLBACKS` and Rails' rotations of its
+message encryptors do: what an old secret sealed or signed still opens, and everything new is sealed and signed under
+the new one only. At its start, a process that has `APP_SECRET_OLD` seals again under the new secret every value an
+old one sealed (`app.Reseal`; each write expects the value it read, so every process may run it at once), then says
+it is done: a line of the log, `secret rotation: done, APP_SECRET_OLD can be taken away`, and an event `secret` in
+the admin. A recovery code can't be hashed again without the code, which the user alone has: the old keys go into a
+keyring in the database, sealed under the new secret, and serve those codes only, until none older than the rotation
+is left. The sessions and the keys of programs are hashes of their own random secrets, and the bytes of files on SQL
+are sealed with a key of their owner's kept in the database: none of them comes from `APP_SECRET`, and a rotation leaves
+them as they are. OWASP ASVS 5.0 (V13) asks that secrets be kept apart from the code, and that they can be rotated.
+
+When the secret leaked (a copy of the settings, a log, a former employee), or once a year:
+
+1. Make a new secret: `openssl rand -base64 48`.
+2. Start every server with `APP_SECRET` the new one and `APP_SECRET_OLD` the old one (all of them at once, or one
+   after another: each opens what the others seal).
+3. Wait for the line `secret rotation: done` (or the event `secret` in the admin). `Unopened` above 0 counts values
+   sealed under a secret that neither gives: they came from a secret lost before; the log names none of them.
+4. Start every server again without `APP_SECRET_OLD`. Everything opens, recovery codes too; the cursors of pages and
+   the signed addresses of images made before are refused (a page asks again, a cursor lives for minutes).
+5. After a leak, also: the sessions don't come from the secret and stay, but what leaked with it may need the same
+   care: new tokens of Cepheus and new keys of the providers if the same copy held them, the sessions of a user
+   ended (`POST /admin/users/:id/signout`) if his account is in doubt, and the events of the days before read.
+
+```sh
+export APP_SECRET="$(openssl rand -base64 48)" APP_SECRET_OLD="$(cat /etc/invoices/secret)"
+cesia run --workers 4 --allow ... src/main.ce    # then, once "secret rotation: done" shows, again without APP_SECRET_OLD
+```
+
+A module declares the fields it seals with `app.SealedField(Kind.Field, "purpose")` (`Module(..., sealed = [...])`),
+and an app its own (`app.Of(..., sealed = [...])`); `app.Seal(text, "purpose", env)` and `app.Unseal(text, "purpose",
+env)` seal and open them, under the key of that purpose drawn from the secret. The test, on a fork of Cepheus and on
+SQLite:
+
+```cesia norun
+t1 = apptest.Start(App, settings = {Secret: old})?
+...TOTP turned on, recovery codes, a webhook's secret sealed
+t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?   (* the same database, a new secret *)
+done = app.Reseal(t2.Env)?          (* {Resealed: 2, Unopened: 0, Kept: 1, Done: true} *)
+t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?   (* the old one gone: TOTP and recovery codes still work *)
+```
+
+## Roles that see only some kinds
+
+The third wall, after the role of each endpoint and the tenant of each thing: a role whose requests read and add only
+some kinds, whatever its handlers do. An outside accountant reads the clients and the invoices, adds invoices, and the
+salaries are never his, even through an endpoint open to every signed-in user by mistake:
+
+```cesia norun
+App = app.Of([auth.Module(), Books], roles = {owner: ["admin"], admin: ["accountant"], accountant: []},
+  rights = {accountant: app.Rights(read = [Client, Invoice], add = [Invoice])})
+```
+
+The requests of a user whose roles all fall under roles of rights (here, an accountant alone; an admin includes the
+accountant, and is not restricted) get as `r.Db` a database that does only what the rights allow, with the rules of
+Cepheus's token per kind (G16): `Get` gives the facts of the kinds read only (a salary by its id is a 404), a `Find` or
+a `Watch` that names a kind not read, inside `Not`, `Or`, `And`, `Optional` or `Match` too, is a 403, a write adds to
+the kinds added to only, an `Incr` into another kind and a link to a kind not read are refused, and rules, SQL
+transactions and the SQL under the database are refused (they read every kind). The routes of Centauri's own modules
+(the accounts, the admin, the jobs...) keep the app's database; a super-admin is never restricted. A role or a kind
+of `rights` that the app lacks stops it at its start.
+
+On Cepheus, each such role has its own token, whose rights the server holds, so that even a bug of the app can't reach
+past them: `APP_ROLE_TOKENS` gives them, and in prod a role without its token stops the start, naming the command:
+
+```sh
+cepheus token add books-accountant --database "books=read:client,invoice;add:invoice" --config /etc/cepheus/cluster.toml > /etc/books/accountant.token
+export APP_ROLE_TOKENS="accountant=$(cat /etc/books/accountant.token)"
+```
+
+On PostgreSQL, MySQL and SQLite the check is Centauri's alone: SQL has no token per kind. Its counterpart there is a
+user of the database per role with `GRANT`s on the role's tables (`GRANT SELECT ON client, invoice TO accountant;
+GRANT INSERT ON invoice TO accountant;`), which PostgreSQL and MySQL have and Centauri does not make; SQLite has no
+users at all.

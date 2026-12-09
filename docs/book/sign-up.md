@@ -73,6 +73,42 @@ no rule of composition (NIST SP 800-63B, 5.1.1.2, advises none). A login that do
 of a random password, so it takes as long, and gets the same answer: the time and the words of a reply tell nobody
 which accounts exist (`isUnknownLoginAnsweredAsAWrongPassword`).
 
+A new password, at a sign-up, a change or a reset, is refused too when it is among the passwords that leaked elsewhere,
+those an attacker tries first (NIST SP 800-63B, 5.1.1.2; OWASP ASVS 5.0, 6.2.12): a 422, its field saying "This
+password is in a list of leaked passwords: choose another." `APP_BREACHED` says against what:
+
+- `hibp`, the default in prod: the range API of Have I Been Pwned. It gets the first 5 hexadecimal digits of the
+  password's SHA-1, nothing else, and answers every hash that starts so, padded with fake ones (`Add-Padding`) so that
+  the size of its answer tells nothing either: k-anonymity (Junade Ali, 2018; Li, Pal, Ali, Sullivan, Chatterjee and
+  Ristenpart, "Protocols for Checking Compromised Credentials", CCS 2019). It answers within `APP_BREACHED_TIMEOUT`
+  (2,000 ms), else `APP_BREACHED_FAIL` decides: `allow` (the default: the password is taken, a warning in the log and
+  the metric `centauri_breached_total{result="unchecked"}`) or `refuse` (a 503: try again in a moment).
+  `APP_BREACHED_URL` names a mirror of the app's own.
+- `file:PATH`: a list of the app's own, read once at the start, a password a line or the SHA-1 of one in hexadecimal
+  (`HASH` or `HASH:COUNT`, as the files of Pwned Passwords), `#` a comment; a password is also checked in small
+  letters, trimmed.
+- `off`, the default in dev and test.
+
+Spring Security's `HaveIBeenPwnedRestApiPasswordChecker` (Apache-2.0) and Django's `CommonPasswordValidator` (BSD) are
+the models. A refusal is an event `breached`; the metric counts `found`, `clean` and `unchecked`.
+
+```cesia norun
+defn isRefusedByAList()
+  path = "$(test.Temp())/leaked.txt"
+  sys.Write(path, "# passwords that leaked\ncorrect horse 12\n")?
+  t = apptest.Start(App, settings = {Breached: "file:$path"})?
+  got = t.Anyone().Call(api.SignUp, {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})
+  result.IsErr(got) and got.Error.Status == 422 and got.Error.Fields.Password != ""
+end
+```
+
+After each change of the way an account signs in, its user gets a mail that says what changed and what to do if it
+wasn't him: a password changed or set again by a reset, TOTP turned on or off, new recovery codes, a recovery code
+used, a passkey added or removed, the factors reset by an administrator. The mail, in the user's language, holds a
+link that sets a new password (it lives `APP_RESET_TIME`, and ends every session when used), then asks to turn the
+second factor on again. It is a job (`centauri.changed`, tried again while the mail fails) written with the change, so
+that no change goes without its mail; its text is the module's `Mails.Changed`, which an app replaces as the others.
+
 ## 3. Sessions
 
 The cookie is `id.secret`: `id` the session's thing in Cepheus, `secret` 32 random bytes of the kernel. The database
@@ -149,10 +185,13 @@ owner at least (`isNoRaiseOfOwnRoles`).
 | proof of work | `APP_POW` (`attack`), `APP_POW_BITS` (18), `APP_POW_AFTER` (50) | under attack (50 failed sign-ins in the last minute, or 3 of this login), a 428 with a challenge: 2^18 hashes for the client, one for the server, an answer serving once |
 | trap field | `APP_HONEYPOT` (`Website`) | a sign-up whose hidden field is filled is refused, and is an event `bot` |
 | limits of every request | `APP_LIMIT_IP` (600), `APP_LIMIT_USER` (1200), `APP_LIMIT_TENANT` (6000) a minute | 429 |
+| a password that leaked | `APP_BREACHED` (`hibp` in prod) | 422: choose another ([passwords](#2-passwords)) |
 
-The failures of a login are counted in Cepheus, so every worker sees them; the limits are counted in memory, in the
-memory that the workers of `--workers` share (GCRA, one number a key: 600 a minute is 600 a minute for the server,
-whatever the number of its workers). The lockout delays rather than
+The failures of a login are counted in the database, so every worker and every server sees them. The limits are
+counted in memory first, in the memory that the workers of `--workers` share (GCRA, one number a key: 600 a minute is
+600 a minute for the server, whatever the number of its workers); with `APP_LIMITS=database`, what passes there is
+counted in the database too, so that 20 sign-ins a minute is 20 for all the servers of the app, not 20 each (below).
+The lockout delays rather than
 locks, so an attacker who tries a victim's login can't keep him out for long, and each try costs him a proof of work
 once the attack is seen.
 
@@ -165,6 +204,41 @@ Proof of work, the client's side, when a sign-in answers 428:
 ```
 
 `auth.Solve(challenge, keys)` does step 2 in Cesia, for a test or a program; a page does it in WebAssembly.
+
+### Limits shared by the servers
+
+`APP_LIMITS=database` counts every limit, those of every request and those of the table above, in the app's database
+too, through the data API: Cepheus, PostgreSQL, MySQL and SQLite alike. A counter a key and a window of the limit's
+period, as Rack::Attack (MIT) and django-ratelimit (Apache-2.0) keep them in a shared store; the window's edge, where
+fixed windows let twice the limit pass, smoothed by Cloudflare's sliding window counter (the window before counts for
+the part of it the sliding window still covers). The key of a counter is a BLAKE2b keyed by `APP_SECRET`: the
+database keeps no address nor id. A counter goes two periods after its window starts.
+
+`APP_LIMITS_SYNC` says how often each server writes:
+
+- 1 (seconds, the default): each server counts in its memory, and every second adds what it counted in the database
+  and reads the totals of the others, as the "cluster" policy of Kong's rate limiting and its `sync_rate` (Apache-2.0):
+  a write a key a second; the servers may let pass together, in that second, what each counts before it knows of the
+  others.
+- 0: each request adds itself in the database and reads the total, exact; a write a limit and a request.
+
+What the memory of the server refuses never asks the database. A database that fails lets the requests pass (a limit
+never stops an app whose database is down), logged once a minute, and each server counts alone meanwhile. The
+default, `server`, counts in the memory of the server only, as before.
+
+```cesia norun
+defn isSharedExactly()
+  (* two servers of the app on one database: an endpoint of 3 a minute, 3 for both *)
+  s = {Limits: "database", LimitsSync: 0}
+  t1 = apptest.Start(App, settings = s)?
+  t1.SignUp(ana)?
+  t2 = apptest.Start(App, settings = s, on = t1)?
+  a1 = t1.SignIn(ana.Email, ana.Password)?
+  a2 = t2.SignIn(ana.Email, ana.Password)?
+  got = [status(c.Call(Hello, {Name: "Ana"})) for c in [a1, a2, a1, a2]]
+  value.Equal(got, [200, 200, 200, 429])
+end
+```
 
 ## 6. Other sites, and the headers
 
@@ -197,6 +271,14 @@ session (`isSignedOutForGood`, `isSessionIdleAndOld`, `isForgedCookieNobody`), s
 (`isDisabledBySuper`), what each process keeps of the sessions (`isRoleTakenSeenAtOnce`,
 `isChangeOutsideSeenWithinSessionCache`, `isForgedCookieNobodyBesideAKeptOne`), and the settings of tenancy and sign-up
 (`isSingleTenant`, `isByInvitationOnly`).
+
+`tests/breached.test.ce`, on a fork of Cepheus and on SQLite: a password of a list refused at the sign-up, the change
+and the reset (`isRefusedByAListOnBoth`), the range API through a fake server, which sees 5 digits and the padding
+asked (`isRefusedByTheRangeApiOnBoth`), the service down as `APP_BREACHED_FAIL` says (`isServiceDownAsTheSettingsSay`),
+off out of prod (`isOffByDefaultOutOfProd`), and the mails of each change, their link that sets a new password
+(`isChangeMailedOnBoth`), in the user's language (`isNoticeInTheUsersLanguage`). `tests/limits.test.ce`: two apps on
+one database, exactly (`isSharedExactlyOnBoth`), at each sync (`isSharedAtEachSyncOnBoth`), the sign-ins of an
+address (`isSignInLimitShared`), and each server alone by default (`isServerAloneByDefault`).
 
 ## 8. The user's own account
 

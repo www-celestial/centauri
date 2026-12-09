@@ -4,7 +4,8 @@ Voici chaque menace du Top 10:2025 de l'OWASP (la liste des dix risques les plus
 tient la fondation OWASP), et les autres que rencontre une app (l'application, le serveur et ses pages) faite de
 comptes et de tenants (un tenant : un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à
 lui). Pour chacune : la défense de Centauri, active par défaut, et le test qui la prouve. Les tests sont dans
-`src/app/app.test.ce` (app), `tests/auth.test.ce` (auth), `tests/apptest.test.ce` (apptest) et
+`src/app/app.test.ce` (app), `tests/auth.test.ce` (auth), `tests/apptest.test.ce` (apptest), `tests/breached.test.ce`
+(breached), `tests/rotation.test.ce` (rotation), `tests/limits.test.ce` (limits), `tests/rights.test.ce` (rights) et
 `examples/invoices/tests/invoices.test.ce` (invoices).
 
 | menace | défense | test |
@@ -22,7 +23,11 @@ lui). Pour chacune : la défense de Centauri, active par défaut, et le test qui
 | **A09** logging and alerting failures (des journaux et des alertes qui manquent) | chaque écriture avec qui et pourquoi (Cepheus) ; les connexions, les échecs, les blocages, les refus, les invitations, les rôles, en événements ; des métriques des refus ; aucun secret, corps, cookie ni query (la partie de l'adresse après `?`) dans un log (le journal où le serveur note ce qu'il fait) | auth `isEventsAndAdministration`, `isNoSecretKept` (les logs aussi) |
 | **A10** exceptional conditions (des cas exceptionnels mal traités) | les erreurs sont des valeurs, envoyées en Problem Details (le format standard des erreurs d'une API HTTP, RFC 9457) ; une panic (un arrêt sur une erreur du programme) n'arrête que sa fiber (un fil d'exécution léger, à l'intérieur du processus) et répond un 500, sans détail en prod ; un délai pour chaque requête | `apptest.Fuzz` (aucun 500), et lui qui attrape un handler (la fonction qui répond à une requête) qui échoue (apptest `isCrashCaught`) |
 | cross-site request forgery (CSRF : une requête envoyée depuis un autre site, avec le cookie de l'utilisateur) | une écriture venue d'un autre site est refusée (le `Sec-Fetch-Site` du navigateur, sinon `Origin` ; `Origin: null` compte comme un autre site), son cookie jamais lu ; une écriture qui porte le cookie d'une session sans aucun des deux headers est refusée aussi, comme le veut la règle de sûreté de l'OWASP (plus bas) ; SameSite=Strict | app `isOtherSiteRefused`, `isCookieWithoutOriginRefused` ; invoices `isOtherOriginRefused` |
-| déni de service (rendre le serveur incapable de répondre) | des limites par adresse (IPv6 par /64), par utilisateur, par tenant, par endpoint, une requête refusée à cause de son rôle comptée aussi ; les bornes de std/http (tête, corps, temps, mémoire) ; les hash de mots de passe (un hash : une empreinte, un nombre calculé à partir d'un texte, d'où on ne peut pas revenir au texte) calculés dans un nombre borné de places ; les événements de refus écrits une fois par minute et par clé ; les limites comptées pour tout le serveur, dans la mémoire que ses workers partagent, si bien que `--workers 4` ne donne pas quatre fois chaque limite ; les tables des limites et des sessions gardées bornées, élaguées avec un quart de marge, pour qu'un flot de nouvelles adresses ou de nouveaux cookies n'élague jamais à chaque requête | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded` ; auth `isSignUpLimitedByAddressAndTenantsByHour` |
+| déni de service (rendre le serveur incapable de répondre) | des limites par adresse (IPv6 par /64), par utilisateur, par tenant, par endpoint, une requête refusée à cause de son rôle comptée aussi ; les bornes de std/http (tête, corps, temps, mémoire) ; les hash de mots de passe (un hash : une empreinte, un nombre calculé à partir d'un texte, d'où on ne peut pas revenir au texte) calculés dans un nombre borné de places ; les événements de refus écrits une fois par minute et par clé ; les limites comptées pour tout le serveur, dans la mémoire que ses workers partagent, si bien que `--workers 4` ne donne pas quatre fois chaque limite ; les tables des limites et des sessions gardées bornées, élaguées avec un quart de marge, pour qu'un flot de nouvelles adresses ou de nouveaux cookies n'élague jamais à chaque requête ; avec `APP_LIMITS=database`, les limites comptées aussi dans la base, pour que dix serveurs ne donnent pas dix fois chaque limite ([inscription](sign-up.md#des-limites-partagées-par-les-serveurs)) | app `isLimited`, `isFloodOfKeysPrunedWithRoom`, `isFloodOfSessionsBounded` ; auth `isSignUpLimitedByAddressAndTenantsByHour` ; limits `isSharedExactlyOnBoth`, `isSharedAtEachSyncOnBoth`, `isSignInLimitShared` |
+| un mot de passe qui a fuité ailleurs, le premier qu'essaie tout attaquant (credential stuffing : des identifiants volés essayés sur d'autres sites) | un nouveau mot de passe (inscription, changement, réinitialisation) vérifié contre ceux qui ont fuité : l'API par plage de Have I Been Pwned sous k-anonymat (5 chiffres hexadécimaux de son SHA-1 envoyés, des réponses remplies de faux), ou une liste propre à l'app ; un 422 sur son champ ; quand le service ne répond pas, `APP_BREACHED_FAIL` (`allow` par défaut, écrit dans le journal, ou `refuse`) ([inscription](sign-up.md#2-les-mots-de-passe)) | breached `isRefusedByAListOnBoth`, `isRefusedByTheRangeApiOnBoth`, `isServiceDownAsTheSettingsSay`, `isOffByDefaultOutOfProd` |
+| un compte pris sans qu'on le voie : son mot de passe ou son second facteur changé par un autre | un mail après chaque changement d'un mot de passe (changé, réinitialisé), de TOTP (activé, retiré, nouveaux codes de secours, un code utilisé), d'une passkey (ajoutée, retirée), des facteurs remis à zéro par un administrateur, dans la langue de l'utilisateur : ce qui a changé, et si ce n'était pas lui, un lien qui fixe un nouveau mot de passe et met fin à toutes les sessions | breached `isChangeMailedOnBoth`, `isNoticeInTheUsersLanguage` |
+| `APP_SECRET` qui a fuité, ou qu'il faut changer | `APP_SECRET_OLD` : ce que l'ancien secret a scellé ou signé s'ouvre encore, `app.Reseal` le scelle à nouveau sous le nouveau et dit quand c'est fini ; les codes de secours gardés par un trousseau jusqu'à ce qu'il n'en reste aucun de plus vieux (plus bas) | rotation `isRotatedOnBoth`, `isCursorOpenedByTheOldKeyOnly`, `isOldSecretChecked` |
+| un rôle qui ne doit jamais voir certains kinds (un comptable extérieur) | les `rights` d'`app.Of` : les requêtes de ce rôle reçoivent une base qui ne lit et n'ajoute que ses kinds, avec les règles du token par kind de Cepheus sur chaque backend, et sur Cepheus le token propre au rôle (`APP_ROLE_TOKENS`) (plus bas) | rights `isWalledOnBoth`, `isRestrictedAsCepheusTokens`, `isTokenOfTheRoleAskedInProd`, `isRightsCheckedAtTheStart` |
 | les bots (des programmes qui se font passer pour des visiteurs) | la preuve de travail (proof of work : un petit calcul que le navigateur doit faire avant d'envoyer, qui coûte cher à un robot) sous attaque, chaque réponse ne servant qu'une fois ; le champ piège ; les nouveaux tenants plafonnés par heure | auth `isProofOfWorkAsked`, `isProofOfWorkUnderAttack`, `isBotTrapped`, `isSignUpLimitedByAddressAndTenantsByHour` |
 | le vol d'un token (un jeton : un texte secret qui prouve un droit) | aucun token dans la page ; le cookie illisible pour un script ; une session terminée l'est tout de suite, dans chaque worker de `--workers` aussi (les processus qui servent l'app : leurs sessions gardées sont vidées ensemble), et en moins de `APP_SESSION_CACHE` secondes (2) quand elle est terminée directement dans Cepheus, par un autre serveur | auth `isSignedOutForGood`, `isSessionsListedAndEnded`, `isChangeOutsideSeenWithinSessionCache` |
 | une API qui casse (*never break user space* : ne jamais casser ce qui marche chez ceux qui s'en servent) | la surface (ce sur quoi les clients de l'API comptent) comparée à chaque test | `apptest.Surface`, et lui qui attrape ce qui casse (apptest `isSurfaceKept`) |
@@ -183,9 +188,96 @@ message, du balisage, des erreurs qu'invente une page, une rafale d'alertes, un 
 plateforme), chacune avec sa défense et son test dans `tests/issues.test.ce`, sont dans
 [Incidents](issues.md#8-ce-que-tentent-un-attaquant-ou-une-avalanche).
 
-Ce que Centauri ne fait pas encore : le troisième mur, un token de Cepheus par rôle qui ne lit que ses kinds (G16 ; un
-kind : une sorte de chose dans la base de données, comme les factures ou les clients), pour les rôles qui ne doivent
-jamais voir certains kinds (un comptable extérieur) ; la vérification d'un nouveau mot de passe contre les listes de
-mots de passe qui ont fuité. La réponse neutre d'une inscription est venue avec L2 (`SignUpAnswer`, avec le courrier) ;
-l'authentification à plusieurs facteurs et les passkeys (L3) sont faites maintenant : TOTP et codes de secours,
-passkeys, connexion par un fournisseur, et le second facteur sur chaque voie d'entrée.
+La réponse neutre d'une inscription est venue avec L2 (`SignUpAnswer`, avec le courrier) ; l'authentification à
+plusieurs facteurs et les passkeys (L3) sont faites : TOTP et codes de secours, passkeys, connexion par un fournisseur,
+et le second facteur sur chaque voie d'entrée ; et maintenant le troisième mur (des rôles qui ne voient que certains
+kinds ; un kind : une sorte de chose dans la base de données, comme les factures ou les clients), les nouveaux mots de
+passe vérifiés contre ceux qui ont fuité, un mail après chaque changement d'un mot de passe ou d'un second facteur, le
+changement d'`APP_SECRET`, et des limites partagées par les serveurs.
+
+## Changer APP_SECRET
+
+Chaque clé de l'app vient d'`APP_SECRET` : les secrets de TOTP et ceux des endpoints des webhooks, scellés dans la base
+(chiffrés et authentifiés), les codes de secours gardés en BLAKE2b avec une clé (un hash qu'on ne peut refaire sans la
+clé), les curseurs des pages, les challenges de la preuve de travail, les adresses signées des images. Un nouveau
+secret seul les rendrait tous illisibles d'un coup. `APP_SECRET_OLD` donne les secrets d'avant, séparés par des
+virgules, comme le font `SECRET_KEY_FALLBACKS` de Django et les rotations des chiffreurs de messages de Rails : ce
+qu'un ancien secret a scellé ou signé s'ouvre encore, et tout ce qui est nouveau est scellé et signé sous le nouveau
+seulement. À son démarrage, un processus qui a `APP_SECRET_OLD` scelle à nouveau sous le nouveau secret chaque valeur
+qu'un ancien a scellée (`app.Reseal` ; chaque écriture attend la valeur qu'elle a lue, si bien que tous les processus
+peuvent le faire en même temps), puis dit que c'est fini : une ligne du journal, `secret rotation: done, APP_SECRET_OLD
+can be taken away`, et un événement `secret` dans l'admin. Un code de secours ne peut pas être haché à nouveau sans le
+code, que seul l'utilisateur a : les anciennes clés vont dans un trousseau de la base, scellé sous le nouveau secret, et
+ne servent qu'à ces codes, jusqu'à ce qu'il n'en reste aucun de plus vieux que le changement. Les sessions et les clés
+des programmes sont des hashs de leurs propres secrets tirés au hasard, et les octets des fichiers sur SQL sont scellés
+avec une clé de leur propriétaire gardée dans la base : aucun ne vient d'`APP_SECRET`, et un changement de secret les
+laisse comme ils sont. OWASP ASVS 5.0 (V13) demande que les secrets soient gardés à part du code, et qu'on puisse les
+changer.
+
+Quand le secret a fuité (une copie des réglages, un journal, un ancien employé), ou une fois par an :
+
+1. Tirer un nouveau secret : `openssl rand -base64 48`.
+2. Démarrer chaque serveur avec `APP_SECRET` le nouveau et `APP_SECRET_OLD` l'ancien (tous à la fois, ou l'un après
+   l'autre : chacun ouvre ce que les autres scellent).
+3. Attendre la ligne `secret rotation: done` (ou l'événement `secret` dans l'admin). `Unopened` au-dessus de 0 compte
+   des valeurs scellées sous un secret qu'aucun des deux ne donne : elles viennent d'un secret perdu avant ; le journal
+   n'en nomme aucune.
+4. Redémarrer chaque serveur sans `APP_SECRET_OLD`. Tout s'ouvre, les codes de secours aussi ; les curseurs des pages
+   et les adresses signées des images faits avant sont refusés (une page redemande, un curseur vit quelques minutes).
+5. Après une fuite, aussi : les sessions ne viennent pas du secret et restent, mais ce qui a fuité avec lui peut
+   demander le même soin : de nouveaux tokens de Cepheus et de nouvelles clés des fournisseurs si la même copie les
+   avait, les sessions d'un utilisateur terminées (`POST /admin/users/:id/signout`) si son compte est en doute, et les
+   événements des jours d'avant relus.
+
+```sh
+export APP_SECRET="$(openssl rand -base64 48)" APP_SECRET_OLD="$(cat /etc/invoices/secret)"
+cesia run --workers 4 --allow ... src/main.ce    # puis, une fois « secret rotation: done » affiché, sans APP_SECRET_OLD
+```
+
+Un module déclare les champs qu'il scelle avec `app.SealedField(Kind.Field, "usage")` (`Module(..., sealed = [...])`),
+et une app les siens (`app.Of(..., sealed = [...])`) ; `app.Seal(texte, "usage", env)` et `app.Unseal(texte, "usage",
+env)` les scellent et les ouvrent, sous la clé de cet usage tirée du secret. Le test, sur un fork de Cepheus et sur
+SQLite :
+
+```cesia norun
+t1 = apptest.Start(App, settings = {Secret: old})?
+...TOTP activé, des codes de secours, le secret d'un webhook scellé
+t2 = apptest.Start(App, settings = {Secret: new, SecretOld: old}, on = t1)?   (* la même base, un nouveau secret *)
+done = app.Reseal(t2.Env)?          (* {Resealed: 2, Unopened: 0, Kept: 1, Done: true} *)
+t3 = apptest.Start(App, settings = {Secret: new}, on = t1)?   (* l'ancien parti : TOTP et codes de secours marchent *)
+```
+
+## Des rôles qui ne voient que certains kinds
+
+Le troisième mur, après le rôle de chaque endpoint et le tenant de chaque chose : un rôle dont les requêtes ne lisent et
+n'ajoutent que certains kinds, quoi que fassent ses handlers (les fonctions qui traitent les requêtes). Un comptable
+extérieur lit les clients et les factures, ajoute des factures, et les salaires ne sont jamais à lui, même à travers un
+endpoint ouvert par erreur à tout utilisateur connecté :
+
+```cesia norun
+App = app.Of([auth.Module(), Books], roles = {owner: ["admin"], admin: ["accountant"], accountant: []},
+  rights = {accountant: app.Rights(read = [Client, Invoice], add = [Invoice])})
+```
+
+Les requêtes d'un utilisateur dont tous les rôles tombent sous des rôles à `rights` (ici, un comptable seul ; un admin
+inclut le comptable, et n'est pas restreint) reçoivent en `r.Db` une base qui ne fait que ce que les droits permettent,
+avec les règles du token par kind de Cepheus (G16) : `Get` ne donne que les faits des kinds lus (un salaire par son id
+est un 404), un `Find` ou un `Watch` qui nomme un kind non lu, même dans `Not`, `Or`, `And`, `Optional` ou `Match`, est
+un 403, une écriture n'ajoute qu'aux kinds permis, un `Incr` vers un autre kind et un lien vers un kind non lu sont
+refusés, et les règles, les transactions SQL et le SQL sous la base sont refusés (ils lisent tous les kinds). Les
+routes des modules de Centauri (les comptes, l'admin, les jobs...) gardent la base de l'app ; un super-admin n'est
+jamais restreint. Un rôle ou un kind des `rights` que l'app n'a pas l'arrête à son démarrage.
+
+Sur Cepheus, chacun de ces rôles a son propre token, dont le serveur tient les droits, si bien que même un bug de l'app
+ne peut pas aller au-delà : `APP_ROLE_TOKENS` les donne, et en prod un rôle sans son token arrête le démarrage, en
+nommant la commande :
+
+```sh
+cepheus token add books-accountant --database "books=read:client,invoice;add:invoice" --config /etc/cepheus/cluster.toml > /etc/books/accountant.token
+export APP_ROLE_TOKENS="accountant=$(cat /etc/books/accountant.token)"
+```
+
+Sur PostgreSQL, MySQL et SQLite, la vérification est celle de Centauri seulement : SQL n'a pas de token par kind. Son
+équivalent là-bas est un utilisateur de la base par rôle, avec des `GRANT` sur les tables du rôle (`GRANT SELECT ON
+client, invoice TO accountant; GRANT INSERT ON invoice TO accountant;`), que PostgreSQL et MySQL ont et que Centauri ne
+crée pas ; SQLite n'a pas d'utilisateurs du tout.
