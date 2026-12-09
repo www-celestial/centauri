@@ -56,7 +56,8 @@ et finit sur des tests qui passent. L'app entière est dans
     `Idempotency-Key` (le header qui fait qu'une requête envoyée deux fois n'est faite qu'une fois).
 12. [Changer le schéma sans rien arrêter](schema.md) : des migrations (des programmes qui changent les données ou leur
     forme d'une version à l'autre) lancées une seule fois quel que soit le nombre de processus, un champ rempli,
-    étendre puis resserrer (*expand, then contract*), et ce qui attend l'A2 de Cepheus.
+    étendre puis resserrer (*expand, then contract*), et un champ renommé, changé de type ou retiré (`app.Rename`,
+    `app.Retype`, `app.Drop`).
 13. [Se connecter avec Google](google.md) : Google, Microsoft, Apple, GitHub ou tout fournisseur d'OpenID Connect, par
     le code et PKCE, l'ID token (le jeton que le fournisseur signe pour dire qui s'est connecté) vérifié par les clés du
     fournisseur, un compte lié par une adresse vérifiée ou créé à la première connexion (`SignInWith`, `OidcLink`,

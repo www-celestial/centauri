@@ -36,7 +36,7 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 11. [Tell a partner, and take his answers](partner.md): webhooks signed as Standard Webhooks, tried again, received once;
     calls that never reach the app's own network (SSRF); `Idempotency-Key`.
 12. [Change the schema without a stop](schema.md): migrations run once whatever the processes, a field filled, expand then
-    contract, and what waits for Cepheus's A2.
+    contract, and a field renamed, retyped or dropped (`app.Rename`, `app.Retype`, `app.Drop`).
 13. [Sign in with Google](google.md): Google, Microsoft, Apple, GitHub or any provider of OpenID Connect, by the code
     and PKCE, the ID token checked by the provider's keys, an account linked by a verified address or made at the
     first sign-in (`SignInWith`, `OidcLink`, `OidcSignUp`, `apptest.Provider`).

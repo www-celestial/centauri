@@ -28,7 +28,7 @@ $ APP_DATABASE_URL=sqlite:invoices.db cesia do serve
 
 At the start, the app makes the tables of the kinds the database lacks and adds the columns of new fields: a new field
 needs no migration, as on Cepheus. A field that changed its type stops the start, and names it: that change is a
-migration of the app ([Change the schema without a stop](schema.md)). On SQL, the bytes of files go where `FilesUrl`
+migration of the app, `app.Retype`, as a rename and a drop are ([Change the schema without a stop](schema.md)). On SQL, the bytes of files go where `FilesUrl`
 says: `file:files` by default (a folder beside the app), or `s3://KEY:SECRET@bucket/prefix?region=eu-west-3` (AWS, or
 any server of S3's API with `&endpoint=https://...`).
 

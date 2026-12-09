@@ -2,14 +2,14 @@
 
 La tâche : les clients reçoivent un pays. Les clients créés avant qu'il existe reçoivent « FR », une seule fois,
 qu'un seul processus démarre la nouvelle version ou dix au même moment, et pendant que l'ancienne version sert encore.
-Et l'app (l'application, le serveur et ses pages) dit clairement ce qu'elle ne peut pas encore changer. Le code est
-dans `src/app/migrate.ce`, ses tests dans `tests/migrate.test.ce` ; le changement de l'app des factures est
+Puis un champ renommé, un autre qui change de type, un autre retiré, sans rien arrêter de l'app (l'application, le
+serveur et ses pages). Le code est dans `src/app/migrate.ce`, ses tests dans `tests/migrate.test.ce` ; le changement de l'app des factures est
 `Countries` dans `examples/invoices/src/invoices/module.ce`, vérifié par `isSchemaChangedWithoutAStop`.
 
 Ce qu'il utilise : des champs ajoutés à un kind (une sorte de chose dans la base de données, comme les factures ou les
 clients), sans migration (un programme qui change les données ou leur forme d'une version à l'autre) ;
-`app.Migration`, `app.Fill` ; la manière *expand, then contract* (étendre, puis resserrer) ; et ce qui attend la
-proposition A2 de Cepheus.
+`app.Migration`, `app.Fill` ; la manière *expand, then contract* (étendre, puis resserrer) ; et les changements d'un
+champ (`app.Rename`, `app.Retype`, `app.Drop`, `app.Alter`).
 
 ## 1. Ce qui ne demande pas de migration
 
@@ -75,20 +75,60 @@ chacune une version qui marche avec celle d'avant :
 2. Faire passer les lecteurs au nouveau champ : chaque version qui tourne désormais le lit.
 3. **Contract** (resserrer) : ne plus écrire l'ancien champ. Ses faits restent dans l'historique de Cepheus.
 
-## 4. Ce qui attend l'A2 de Cepheus
+## 4. Renommer un champ, changer son type, le retirer
 
-Renommer un champ, changer son type, le retirer : c'est la proposition A2 de Cepheus (`Rename`, `Migrate`, `Drop`),
-qui n'est pas construite. Centauri le dit, et arrête le démarrage en donnant la manière qui marche sans elle :
+Une migration peut changer un champ lui-même : `app.Rename`, `app.Retype`, `app.Drop` et `app.Alter`, dans les
+`migrations` d'un module comme les autres. Elles sont faites quand la base de données s'ouvre, avant que les kinds
+soient déclarés, chacune une seule fois : donnez-les à chaque démarrage, un changement déjà fait ne fait rien, et de dix
+processus qui démarrent au même moment, un seul le fait pendant que les autres attendent.
 
 ```cesia norun
-app.Rename(Client, "City", "Town")    (* a migration that stops the start: needs A2; add Town, fill it (app.Fill), read it, stop writing City *)
-app.Retype(Client, "City", "int")
-app.Drop(Client, "City")
+(* the kind now: City is Town, Zip an int, no more Fax *)
+Client = app.Kind("client", {Tenant: data.Link(), Town: data.Text(), Zip: data.Int()})
+
+Clients = app.Module("clients", kinds = [Client], migrations = [
+  app.Rename(Client, "City", "Town"),
+  app.Retype(Client, "Zip", z -> text.Number(z)),   (* or "int": a text read as a number *)
+  app.Drop(Client, "Fax"),
+])
 ```
 
-Un kind déclaré avec un champ d'un autre type que celui de la base (`Text` devenu `Int`, ou un champ devenu `unique`)
-est refusé par Cepheus au démarrage (`declared already as another kind of property`) ; Centauri ajoute ce que cela veut
-dire et ce qu'il faut faire (`isWhatNeedsA2Refused`). Quand A2 viendra, ces trois appels feront le changement, et les
-apps qui les ont écrits ne changeront pas une ligne.
+Le kind est celui que l'app déclare maintenant : `Rename` nomme l'ancien nom du champ, `Drop` un champ que le kind n'a
+plus. La fonction de `Retype` fait chaque nouvelle valeur à partir d'une ancienne (missing : pas de valeur ; un `Err`
+arrête le démarrage, et le changement reprend où il s'est arrêté au suivant) ; le nom d'un type, `"text"`, `"int"`,
+`"float"` ou `"bool"`, fait la conversion évidente. `app.Alter(Client, "Email")` change le reste d'un champ comme le
+kind le déclare maintenant, `unique`, le `to` et le `onDelete` d'un lien, `within`, `search`, et vérifie ce qu'il
+contient.
+
+| | Cepheus | PostgreSQL, MySQL, MariaDB | SQLite |
+|---|---|---|---|
+| Rename | un groupe : la propriété garde son id et ses faits | `ALTER TABLE ... RENAME COLUMN` | de même |
+| Retype | une nouvelle propriété remplie par groupes pendant que les écritures continuent, puis la bascule | une nouvelle colonne remplie par lots pendant que les écritures continuent, puis la bascule | de même ; la bascule refait la table |
+| Drop | retiré tout de suite, ses faits balayés, gardés dans l'historique | `ALTER TABLE ... DROP COLUMN` | de même |
+
+En SQL, un renommage et un retrait sont faits dans la transaction du schéma, sous son verrou ; la colonne d'audit d'un
+champ renommé est renommée avec lui, et celle d'un champ retiré reste, l'historique de ses valeurs. Un type change comme
+[pgroll](https://github.com/xataio/pgroll) le change (étendre, puis resserrer) : une colonne du nouveau type à côté de
+l'ancienne, remplie par lots par la fonction, chaque ligne écrite seulement si son ancienne valeur est encore celle
+lue, pour qu'une écriture de l'ancienne version pendant ce temps ne soit jamais perdue : un passage suivant prend les
+lignes écrites depuis. Puis la bascule, en une transaction qui arrête un instant les écritures de la table : les
+dernières lignes converties, l'ancienne colonne retirée et la nouvelle qui prend son nom. Le `ALTER TABLE` de SQLite ne
+change le type d'aucune colonne : sa bascule refait la table, comme [sa documentation](https://sqlite.org/lang_altertable.html)
+le dit (section 7). Un seul processus remplit, sous un bail de 30 secondes dans la table `centauri_changes` ; les autres
+attendent sa bascule, ou prennent le bail d'un processus mort. En SQL un champ de plusieurs valeurs garde son type :
+étendez-le puis resserrez-le à la main (section 3).
+
+Une version de l'app plus ancienne que sa base s'arrête à son démarrage, avec ce que son champ est devenu :
+`client/City was renamed client/Town (a change of the schema): this program's schema is older than the database's:
+start it with the new one`. Un processus de l'ancienne version qui tourne encore garde un champ renommé sur Cepheus (la
+propriété est la même) ; en SQL son prochain appel sur une colonne qui n'est plus là reçoit les mêmes mots. Déployez
+donc la nouvelle version, puis arrêtez l'ancienne (`cesia run --workers` remplace ses workers après un `HUP`).
+
+Un kind déclaré avec un champ d'un autre type que celui de la base, sans son `Retype`, arrête le démarrage (`declared
+already as another kind of property` sur Cepheus) : Centauri ajoute quel changement donner. Gardez un seul `Retype` par
+champ : il convertit vers ce que le kind déclare maintenant. Les tests sont `isChangedOnCepheus`, `isChangedOnSqlite`
+et `isFilledOnceWhileWritten`. Construit sur `RenameField`, `AlterField` et `RemoveField` de Django (BSD), pgroll
+(Apache-2.0), la copie en ligne de gh-ost (MIT), et le changement de schéma en ligne de F1 (Rae et al., VLDB 2013),
+comme les changements de Cepheus lui-même.
 
 Ensuite : [Se connecter avec Google](google.md).

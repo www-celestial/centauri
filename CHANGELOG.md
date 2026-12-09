@@ -86,6 +86,27 @@ Time zones and HTTP caching from Cesia's std (`std/date` and `std/http` of Cesia
   gives the brotli bytes for the plain ones. The pages of the app (its `dist/`) have `ETag` and `Last-Modified`, and a
   `304` for a browser that holds them, by `http.FileResponse`.
 
+A field renamed, retyped or dropped without a stop (the book's chapter Change the schema without a stop, section 4).
+It needs Cepheus's changes of the schema (`cepheus.Rename`, `Migrate`, `Drop`, `Alter`). Nothing breaks for an app that
+has none: `app.Rename`, `app.Retype` and `app.Drop` stopped the start, and now make the change.
+
+- `app.Rename(kind, from, to)`, `app.Retype(kind, field, convert)` (a function of the old value, or `"text"`, `"int"`,
+  `"float"`, `"bool"`), `app.Drop(kind, field)` and the new `app.Alter(kind, field)` (unique, a link's `to` and
+  `onDelete`, `within`, `search`), among a module's `migrations`: made when the database opens, before the kinds are
+  declared, once whatever the processes that start, then marked done as the other migrations. `app.Of` keeps them in
+  `Changes`, which `app.Run` and `apptest.Start` give to `data.Open`.
+- `data.Rename`, `data.Migrate`, `data.Drop`, `data.Alter`, Cepheus's, and `migrations` on `data.Open` and `data.Fork`.
+  On Cepheus they are `cepheus.Connect`'s and `cepheus.Fork`'s. On PostgreSQL, MySQL, MariaDB and SQLite: `ALTER TABLE
+  ... RENAME COLUMN` and `DROP COLUMN` in the transaction of the schema (the audit column renamed, or kept as history);
+  a type as pgroll's expand and contract, a new column filled in batches while the writes go on, each row written only
+  if its old value is still the one read, then switched in one transaction that stops the table's writes (on SQLite
+  the table made again, as sqlite.org/lang_altertable.html says); one process fills under a lease of 30 seconds in the
+  new table `centauri_changes`, the others wait. On SQL a field of many values keeps its type.
+- A program older than its database stops at its start, told what became of its field (`client/City was renamed
+  client/Town (a change of the schema): ...`, `... was dropped`, `... is an int since a change of the schema (it was a
+  text)`); one that still runs gets the same words when it calls a column that is gone. A field whose type changed
+  without its `Retype` names the change to give (`app.Retyped`).
+
 ## 0.5.0 (2026-12-03)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg

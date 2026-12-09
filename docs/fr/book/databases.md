@@ -28,8 +28,9 @@ $ APP_DATABASE_URL=sqlite:invoices.db cesia do serve
 
 Au démarrage, l'app crée les tables des kinds qui manquent à la base et ajoute les colonnes des nouveaux champs : un
 nouveau champ ne demande pas de migration, comme sur Cepheus. Un champ qui a changé de type arrête le démarrage, et le
-nomme : ce changement-là est une migration de l'app ([Changer le schéma sans arrêt](schema.md)). En SQL, les octets des
-fichiers vont là où `FilesUrl` le dit : `file:files` par défaut (un dossier à côté de l'app), ou
+nomme : ce changement-là est une migration de l'app, `app.Retype`, comme un renommage et un retrait
+([Changer le schéma sans arrêt](schema.md)). En SQL, les octets des fichiers vont là où `FilesUrl` le dit :
+`file:files` par défaut (un dossier à côté de l'app), ou
 `s3://KEY:SECRET@bucket/prefix?region=eu-west-3` (AWS, ou tout serveur de l'API de S3 avec `&endpoint=https://...`).
 
 Spring Boot fait de même avec `spring.datasource.url` et le `ddl-auto=update` de Hibernate ; ici il n'y a rien d'autre

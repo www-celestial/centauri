@@ -1,12 +1,12 @@
 # Change the schema without a stop
 
 The task: the clients get a country; the clients made before it existed get "FR", once, whether one process starts
-the new version or ten at the same moment, and while the old version still serves; and the app says clearly what it
-can't change yet. The code is `src/app/migrate.ce`, its tests `tests/migrate.test.ce`; the invoices' change is
-`Countries` in `examples/invoices/src/invoices/module.ce`, checked by `isSchemaChangedWithoutAStop`.
+the new version or ten at the same moment, and while the old version still serves; then a field renamed, one of another
+type and one dropped, without a stop. The code is `src/app/migrate.ce`, its tests `tests/migrate.test.ce`; the
+invoices' change is `Countries` in `examples/invoices/src/invoices/module.ce`, checked by `isSchemaChangedWithoutAStop`.
 
 What it uses: fields added to a kind (no migration), `app.Migration`, `app.Fill`, the way of *expand, then contract*,
-and what waits for Cepheus's proposal A2.
+and the changes of a field (`app.Rename`, `app.Retype`, `app.Drop`, `app.Alter`).
 
 ## 1. What needs no migration
 
@@ -66,20 +66,57 @@ a version that works with the one before:
 2. Move the readers to the new field: every version that runs now reads it.
 3. **Contract**: stop writing the old field. Its facts stay in the history of Cepheus.
 
-## 4. What waits for Cepheus's A2
+## 4. Rename a field, change its type, drop it
 
-Renaming a field, changing its type, taking it away: that is Cepheus's proposal A2 (`Rename`, `Migrate`, `Drop`),
-which is not built. Centauri says so, and stops the start with the way that works without it:
+A migration can change a field itself: `app.Rename`, `app.Retype`, `app.Drop` and `app.Alter`, in a module's
+`migrations` as the others. They are made when the database opens, before the kinds are declared, each once: give them
+at every start, a change done does nothing, and of ten processes that start at the same moment one makes it while the
+others wait.
 
 ```cesia norun
-app.Rename(Client, "City", "Town")    (* a migration that stops the start: needs A2; add Town, fill it (app.Fill), read it, stop writing City *)
-app.Retype(Client, "City", "int")
-app.Drop(Client, "City")
+(* the kind now: City is Town, Zip an int, no more Fax *)
+Client = app.Kind("client", {Tenant: data.Link(), Town: data.Text(), Zip: data.Int()})
+
+Clients = app.Module("clients", kinds = [Client], migrations = [
+  app.Rename(Client, "City", "Town"),
+  app.Retype(Client, "Zip", z -> text.Number(z)),   (* or "int": a text read as a number *)
+  app.Drop(Client, "Fax"),
+])
 ```
 
-A kind declared with a field of another type than the database's (`Text` become `Int`, or a field become `unique`) is
-refused by Cepheus at the start (`declared already as another kind of property`); Centauri adds what it means and what
-to do (`isWhatNeedsA2Refused`). When A2 comes, these three will run the change, and the apps that wrote them will not
-change a line.
+The kind is the one the app declares now: `Rename` names the field's former name, `Drop` a field the kind no longer
+has. `Retype`'s function makes each new value from an old one (missing: no value; an `Err` stops the start, and the
+change goes on from where it stopped at the next); the name of a type, `"text"`, `"int"`, `"float"` or `"bool"`, makes
+the obvious conversion. `app.Alter(Client, "Email")` changes the rest of a field as the kind declares it now, `unique`,
+a link's `to` and `onDelete`, `within`, `search`, and checks what it holds against it.
+
+| | Cepheus | PostgreSQL, MySQL, MariaDB | SQLite |
+|---|---|---|---|
+| Rename | one group: the property keeps its id and its facts | `ALTER TABLE ... RENAME COLUMN` | the same |
+| Retype | a new property filled in groups while the writes go on, then switched | a new column filled in batches while the writes go on, then switched | the same; the switch makes the table again |
+| Drop | retired at once, its facts swept, kept in the history | `ALTER TABLE ... DROP COLUMN` | the same |
+
+On SQL, a rename and a drop are made in the transaction of the schema, under its lock; the audit column of a renamed
+field is renamed with it, and that of a dropped one stays, the history of its values. A type changes as
+[pgroll](https://github.com/xataio/pgroll) changes it (expand, then contract): a column of the new type beside the old
+one, filled in batches by the function, each row written only if its old value is still the one read, so that a write
+of the old version meanwhile is never lost: a pass after takes the rows written since. Then the switch, in one
+transaction that stops the table's writes for a moment: the last rows converted, the old column dropped and the new one
+given its name. SQLite's `ALTER TABLE` changes no column's type: its switch makes the table again, as
+[its documentation](https://sqlite.org/lang_altertable.html) says (section 7). One process fills, under a lease of 30
+seconds in the table `centauri_changes`; the others wait for its switch, or take the lease of one that died. On SQL a
+field of many values keeps its type: expand and contract it by hand (section 3).
+
+A version of the app older than its database stops at its start, told what became of its field:
+`client/City was renamed client/Town (a change of the schema): this program's schema is older than the database's:
+start it with the new one`. A process of the old version that still runs keeps a renamed field on Cepheus (the property
+is the same); on SQL its next call on a column that is gone gets the same words. So roll the new version out, and stop
+the old one (`cesia run --workers` replaces its workers after a `HUP`).
+
+A kind declared with a field of another type than the database's, without its `Retype`, stops the start
+(`declared already as another kind of property` on Cepheus): Centauri adds which change to give. Keep one `Retype` of a
+field: it converts to what the kind declares now. The tests are `isChangedOnCepheus`, `isChangedOnSqlite` and
+`isFilledOnceWhileWritten`. Built on Django's `RenameField`, `AlterField` and `RemoveField` (BSD), pgroll (Apache-2.0),
+gh-ost's online copy (MIT), and F1's online schema change (Rae et al., VLDB 2013), as Cepheus's own changes are.
 
 Next: [Sign in with Google](google.md).
