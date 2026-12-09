@@ -415,6 +415,7 @@ Words = i18n.Of([i18n.Catalog("fr", [
   ["People", "Personnes"],
   ["Platform health, live", "La santé de la plateforme, en direct"],
   ["Range", "Période"],
+  ["7 days", "7 jours"],
   ["ready · running · dead", "prêtes · en cours · mortes"],
   ["Refused at the door", "Refusées à la porte"],
   ["requests/min", "requêtes/min"],
