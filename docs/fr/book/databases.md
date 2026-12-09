@@ -106,6 +106,10 @@ tools/suite-on.sh postgres://postgres@127.0.0.1:5432/postgres --allow net=127.0.
 tools/suite-on.sh mysql://root:secret@127.0.0.1:3306/mysql --allow net=127.0.0.1:3306
 ```
 
+Les tests d'une app tournent de la même façon dans son dossier, avec `deps/www-celestial/centauri/tools/suite-on.sh`.
+Chaque test sur PostgreSQL ou MySQL crée un schéma, ou une base, à lui : `t`, la seconde où il a été créé, `_` et 8
+chiffres hexadécimaux ; ses tables y restent après la série, à supprimer.
+
 ## 5. Le premier lancement
 
 En production, avec `APP_SETTINGS_FILE` et sans base, l'app ne s'arrête pas : elle sert sa page d'installation, et

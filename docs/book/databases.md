@@ -104,6 +104,10 @@ tools/suite-on.sh postgres://postgres@127.0.0.1:5432/postgres --allow net=127.0.
 tools/suite-on.sh mysql://root:secret@127.0.0.1:3306/mysql --allow net=127.0.0.1:3306
 ```
 
+An app's tests run the same way in the app's folder, with `deps/www-celestial/centauri/tools/suite-on.sh`. Each test
+on PostgreSQL or MySQL makes a schema, or a database, of its own, `t`, the second it was made, `_` and 8 hexadecimal
+digits; the tables stay there after the run, to drop.
+
 ## 5. The first launch
 
 In production, with `APP_SETTINGS_FILE` and no database, the app doesn't stop: it serves its setup page, and prints the

@@ -260,7 +260,8 @@ end
 tableSuffix(db) = if db.Dialect == "mysql" " engine=InnoDB default charset=utf8mb4 collate=utf8mb4_bin" else "" end
 
 defn sync(db)
-  (** The schema of the kinds made or brought up to date, under a lock that one process at a time takes. *)
+  (** The schema of the kinds made or brought up to date, under a lock that one process at a time takes: the lock of
+      its database and schema, so that apps in other schemas of the server don't wait for it. *)
   if not value.IsMissing(db.Ns)
     sql.Script(if db.Dialect == "postgres" "create schema if not exists $(q(db.Ns, "postgres"))" else "create database if not exists $(q(db.Ns, "mysql")) character set utf8mb4 collate utf8mb4_bin" end, db.Sql)?
   end
@@ -272,11 +273,12 @@ end
 
 defn syncIn(db)
   d = db.Dialect
+  ns = if value.IsMissing(db.Ns) "" else db.Ns end
   if d == "postgres"
-    sql.One("select pg_advisory_xact_lock(7400740074) as l", [], db.Sql)?
+    sql.One("select pg_advisory_xact_lock(7400, hashtext(?)) as l", [ns], db.Sql)?
   end
   if d == "mysql"
-    sql.One("select get_lock('centauri_data', 60) as l", [], db.Sql)?
+    sql.One("select get_lock(md5(concat('centauri.', database(), '.', ?)), 60) as l", [ns], db.Sql)?
   end
   for c in ["thing", "group"]
     there = sql.One("select $(q("last", d)) from $(tbl("centauri_ids", db)) where $(q("name", d)) = ?", [c], db.Sql)?
@@ -297,7 +299,7 @@ defn syncIn(db)
     end
   end
   if d == "mysql"
-    sql.One("select release_lock('centauri_data') as l", [], db.Sql)?
+    sql.One("select release_lock(md5(concat('centauri.', database(), '.', ?))) as l", [ns], db.Sql)?
   end
   out
 end
