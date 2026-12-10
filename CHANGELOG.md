@@ -7,6 +7,17 @@ install` brings them with Cepheus's engine; `tools/deps.sh`, which copied them f
 follows the milestones below, 0.1.0 to 0.4.0, which were never tagged. Centauri needs Cesia 1.3, Cepheus 0.1 and Ceres
 0.1. Versions below v1.0.0 are experimental: an API may still change with what real apps teach.
 
+- **Five databases, one URL**: Cepheus, PostgreSQL, MySQL or MariaDB, or SQLite, chosen by `APP_DATABASE_URL`, and
+  set up in a browser at the first launch.
+- **Fronts**: one value of `pages`, and each endpoint serves the page to a browser and JSON to a program.
+- **Accounts**: sign up and sign in, a person's own profile, the export and the end of their account (GDPR), leaked
+  passwords refused.
+- **Search, images, a field changed without a stop**, time zones for jobs, and `cesia run --workers N` as one server.
+- **Running it**: every error of the app grouped as an issue, OpenTelemetry, HTTP/3 behind a setting.
+- **Licence**: MIT.
+
+### Search
+
 Search: an app finds its things by their words, on every backend, through one endpoint; the chapter Search says it all.
 Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps its arguments and answers.
 
@@ -33,6 +44,8 @@ Nothing breaks: an app without `app.Search` is as before, and `data.Match` keeps
   migration: the database indexes what a field holds when it becomes searchable), the clients for an admin of the
   office only; its admin page Unpaid has a search box of the invoices of every office.
 - Needs Cepheus's plugin `cepheus_search` for `Match` on Cepheus, and Ceres's `web.SearchBox` for the admin's page.
+
+### Every front
 
 Every front ships: an app chooses one value of `pages`, and its endpoints serve the page to a browser and JSON to a
 program; what a search engine reads comes from the routes. The chapter Fronts says it all, with `examples/fronts`, the
@@ -62,6 +75,8 @@ same app in each front. Nothing breaks: `pages = "dist"` is `app.Spa("dist")`, a
 - Needs Cesia's `check.Read` that reads a list of texts (a form's name sent twice), and Ceres's routes at real paths
   (`data-base`).
 
+### The user's own account
+
 The user's own account: his profile, a new e-mail address, the export of his data and the end of his account, on every
 backend through `data`, as the GDPR asks (articles 15, 17 and 20); the chapter Sign up and sign in says it all. Nothing
 breaks: `auth.Module()` takes new parameters with defaults, and serves new endpoints beside the old ones.
@@ -87,6 +102,8 @@ breaks: `auth.Module()` takes new parameters with defaults, and serves new endpo
 - `app.Store` takes a file of unknown size (`Size` missing); `app.EraseFile(kind, id, r)` erases a file and its parts.
 - The French catalogue has the new messages and mails.
 
+### Services by name, routes and commands by annotation
+
 Services by name, and routes and commands declared by annotation (the chapter Services, routes and commands by
 annotation, and `examples/tasks`). It needs the Cesia that ships annotations and `std/inject`. Nothing breaks: a handler
 of today, which takes `r`, or `r` and its input, is called as before, and an app without commands serves whatever its
@@ -106,6 +123,8 @@ command line says.
 - Commands of an app's program: `@Command("seed", Help = "...")` above `seed(args, env)`, or `app.Command(...)` in a
   module's or the app's `commands`. `app.Run` runs the one its command line names after the same start, prints what it
   gives and ends; `help` lists them; `app.RunCommand(env, args)` and the test's `t.Command(name, args)` run one.
+
+### Databases
 
 Databases: an app runs on Cepheus, PostgreSQL, MySQL or MariaDB, or SQLite, chosen by one URL (`APP_DATABASE_URL`),
 and is set up in a browser at its first launch. Nothing breaks for an app on Cepheus: `APP_CEPHEUS_URL` and its token
@@ -134,6 +153,8 @@ so the `take` of an app's `cesia.toml` needs no change. The book's chapter Datab
 - Tests: `apptest.Start(a, settings = {DatabaseUrl: "sqlite"})` (or a `postgres://`, `mysql://` URL) runs on a database
   of the test's own; `tools/suite-on.sh` runs the whole suite on one.
 
+### Time zones and HTTP caching
+
 Time zones and HTTP caching from Cesia's std (`std/date` and `std/http` of Cesia 1.3). Nothing breaks: `jobs.Zone`,
 `jobs.Offset`, `jobs.Instant` and `jobs.Posix` keep their names and results.
 
@@ -145,6 +166,8 @@ Time zones and HTTP caching from Cesia's std (`std/date` and `std/http` of Cesia
   it, a list of tags or `*`, and their brotli bytes have an `ETag` of their own (`"...-br"`), so that a cache never
   gives the brotli bytes for the plain ones. The pages of the app (its `dist/`) have `ETag` and `Last-Modified`, and a
   `304` for a browser that holds them, by `http.FileResponse`.
+
+### A field changed without a stop
 
 A field renamed, retyped or dropped without a stop (the book's chapter Change the schema without a stop, section 4).
 It needs Cepheus's changes of the schema (`cepheus.Rename`, `Migrate`, `Drop`, `Alter`). Nothing breaks for an app that
@@ -168,6 +191,8 @@ has none: `app.Rename`, `app.Retype` and `app.Drop` stopped the start, and now m
   without its `Retype` names the change to give (`app.Retyped`).
 - On SQL, `Get` and `History` name the columns they read: a column that a newer version adds (a field, a change of
   type under way) leaves the statements of an older process as they were, where PostgreSQL refused its cached plan.
+
+### Security
 
 Security: leaked passwords refused, a mail after each change of a way to sign in, `APP_SECRET` rotated, limits shared
 by the servers, and roles that see only some kinds; the chapters Security, Settings and Sign up say it all. Nothing
@@ -198,6 +223,8 @@ breaks: each is a new setting or parameter whose default is as before, but the c
   per kind on every backend, a 403 past them); on Cepheus, `APP_ROLE_TOKENS` gives the role its own token, required in
   prod, the start naming the `cepheus token add` that makes it. On SQL the check is Centauri's (a database user per
   role with GRANTs is the counterpart, not made by Centauri).
+
+### Images
 
 Images: a photo uploaded, its variants for `srcset` made by a job, served at signed addresses, its placeholder,
 replaced and deleted with its variants. Nothing breaks: a new module (`images.Module`, package `src/images`, its
@@ -233,11 +260,15 @@ three endpoints of the role super in their own package `src/api/images` (`AdminI
 - `examples/notes`: the module `profile`, a profile photo from its upload to its deletion. The book: [A profile
   photo](docs/book/photos.md).
 
+### Every core
+
 Every core: an app under `cesia run --workers N` is one server. Its limits, its sessions kept, its values remembered,
 the admin's log and `/metrics` are the server's, in the memory its workers share (Cesia's `fiber.Table` and
 `fiber.Ring` with `shared`); 4 workers no longer give 4 times each limit, and a sign-out, a role taken or a key revoked
 is seen by every worker at its next request. A request pushes its line of the admin's log without a message to the
 state's fiber, and an event of the door is written once a minute by the server. One process serves as before.
+
+### Speed
 
 Speed: a start does less, and a request takes a turn at its door. Nothing breaks: no API changes, and every feature
 does what it did; what a start no longer does, the first use of the feature does.
@@ -253,6 +284,8 @@ does what it did; what a start no longer does, the first use of the feature does
   second against 23,090 without the turn, the p50 2.38 ms against 2.83; with one connection the same; about 0.2 µs a
   request in the program. The book's Speed tells how it was measured, how to measure it again, and why a second turn,
   after the route, waits.
+
+### Issues
 
 Issues: every error of the app grouped, resolved in a version, its regressions alerted, the proof of a fix. Nothing
 breaks: three kinds more (`centauri_issue`, `centauri_issue_event`, `centauri_route_hour`), the endpoints of the role
@@ -282,6 +315,8 @@ super `api.AdminOfIssues`, and a page of the admin; `APP_ISSUES=off` records not
   regressions in the dashboard's strip. The invoices filled with a month of issues; `bench/issues.ce`.
 - `app.Masked` masks a whole JSON Web Token, and leaves a word with no digit at once.
 
+### OpenTelemetry
+
 OpenTelemetry and the telemetry of the pages. Nothing breaks: `APP_OTEL` is off by default; the pages' telemetry is
 on, adds three kinds that the admin lists and a route, `POST /telemetry`, and keeps only what the CNIL lets a site
 measure without asking.
@@ -309,6 +344,8 @@ measure without asking.
   the actions are spans and the errors lines of the service `<app>-browser`.
 - `examples/invoices/tools/trace-serve.ce`: the invoices with OpenTelemetry on, for the tutorial; `bench/otel.ce`.
 - The book: [Telemetry](docs/book/telemetry.md), the settings and the Security rows of telemetry.
+
+### HTTP/3 and WebTransport
 
 HTTP/3 and WebTransport, two settings, both off by default: nothing changes until an app turns them on.
 
