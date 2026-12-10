@@ -91,7 +91,9 @@ in the browser, and Centauri's own admin pages are made with it. You can write a
 
 ## Learn more
 
-The book follows one real app, the invoices of an office, one task per chapter:
+Start with [Basics](docs/book/basics.md): a route, its parameters, a body checked by a shape, errors, accounts, the
+database, a role, a page, settings and a test, each in a few lines with what it answers. Then the book follows one real
+app, the invoices of an office, one task per chapter:
 
 - [Your first API](docs/book/first-api.md): contracts, checks, pages of results, rights by role and by tenant.
 - [Sign up and sign in](docs/book/sign-up.md), then [passkeys and two-factor](docs/book/passkeys.md) and

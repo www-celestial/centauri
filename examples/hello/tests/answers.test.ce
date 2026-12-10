@@ -1,0 +1,69 @@
+(** Every answer that the chapter Basics shows, from the same app in memory and in the order of the chapter: its status,
+    and its JSON as curl prints it there, without the instance of a problem, which names its request. *)
+use deps/www-celestial/centauri/src/apptest
+use src/hello
+use std/bug
+use std/dict
+use std/json
+use std/text
+use std/value
+
+defn shifted(v, by)
+  (** A value of JSON with its ids moved by by: the server of the chapter wrote one thing at its start before the first
+      sign-up, which the app in memory doesn't, so its ids are those of the page less one. *)
+  if value.IsDict(v)
+    return dict.MapValues(x -> shifted(x, by), v)
+  end
+  if value.IsArray(v)
+    return [shifted(x, by) for x in v]
+  end
+  if value.IsInt(v) and v >= 65536 v + by else v end
+end
+
+defn shown(response, status, page)
+  (** Is the answer the one the page shows, its ids as the server of the page gave them. *)
+  got = shifted(dict.Drop("instance", json.Parse(response.Body)!), 1)
+  want = dict.Drop("instance", json.Parse(page)!)
+  bug.Assert(response.Status == status and value.Equal(got, want), "it answers $(response.Status) $(response.Body)\nthe page shows $status $page")
+  true
+end
+
+defn isEachAnswerShown()
+  t = apptest.Start(hello.App)?
+  anyone = t.Anyone()
+  shown(anyone.Raw("GET", "/hello"), 200, "{\"Text\":\"Hello!\"}")
+  shown(anyone.Raw("GET", "/hello/Ana"), 200, "{\"Text\":\"Hello, Ana!\"}")
+  shown(anyone.Raw("GET", "/add?A=2&B=3"), 200, "{\"Sum\":5}")
+  shown(anyone.Raw("GET", "/add?A=2"), 200, "{\"Sum\":2}")
+  shown(anyone.Raw("GET", "/add?A=two"), 400, "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Check the query.\",\"errors\":{\"A\":\"A whole number from -1073741823 to 1073741823.\"}}")
+  shown(anyone.Raw("POST", "/echo", "{\"Name\": \" Ana \", \"Email\": \"Ana@Example.com\", \"Admin\": true}"), 201, "{\"Name\":\"Ana\",\"Email\":\"ana@example.com\"}")
+  shown(anyone.Raw("POST", "/echo", "{\"Name\": \"\", \"Email\": \"ana\"}"), 422, "{\"type\":\"about:blank\",\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"Check the fields.\",\"errors\":{\"Name\":\"Text of 1 to 80 bytes.\",\"Email\":\"An e-mail address, as ada@example.com.\"}}")
+  shown(anyone.Raw("GET", "/divide?A=7&B=2"), 200, "{\"Quotient\":3}")
+  shown(anyone.Raw("GET", "/divide?A=7&B=0"), 400, "{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Check the query.\",\"errors\":{\"B\":\"Not 0: nothing divides by 0.\"}}")
+  shown(anyone.Raw("GET", "/nowhere"), 404, "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"There is no such address.\"}")
+  shown(anyone.Raw("GET", "/me"), 401, "{\"type\":\"about:blank\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"Sign in first.\"}")
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  shown(ana.Response, 201, "{\"User\":65538,\"Email\":\"ana@example.com\",\"Name\":\"Ana\",\"Tenant\":65537,\"TenantName\":\"\",\"Roles\":[\"owner\",\"admin\",\"member\"],\"Super\":false,\"Checked\":false}")
+  ana = t.SignIn("ana@example.com", "correct horse 12")?
+  shown(ana.Response, 201, "{\"User\":65538,\"Email\":\"ana@example.com\",\"Name\":\"Ana\",\"Tenant\":65537,\"TenantName\":\"\",\"Roles\":[\"owner\",\"admin\",\"member\"],\"Super\":false,\"Checked\":false}")
+  shown(ana.Raw("GET", "/me"), 200, "{\"Id\":65538,\"Roles\":[\"owner\",\"admin\",\"member\"]}")
+  bo = t.SignUp({Email: "bo@example.com", Password: "correct horse 34", Name: "Bo"})?
+  shown(bo.Response, 201, "{\"User\":65544,\"Email\":\"bo@example.com\",\"Name\":\"Bo\",\"Tenant\":65537,\"TenantName\":\"\",\"Roles\":[\"member\"],\"Super\":false,\"Checked\":false}")
+  shown(bo.Raw("GET", "/me"), 200, "{\"Id\":65544,\"Roles\":[\"member\"]}")
+  shown(ana.Raw("POST", "/contacts", "{\"Name\": \"Zoé\", \"Email\": \"zoe@example.com\"}"), 201, "{\"Id\":65548,\"Name\":\"Zoé\",\"Email\":\"zoe@example.com\"}")
+  shown(ana.Raw("POST", "/contacts", "{\"Name\": \"Max\", \"Email\": \"max@example.com\"}"), 201, "{\"Id\":65549,\"Name\":\"Max\",\"Email\":\"max@example.com\"}")
+  shown(ana.Raw("GET", "/contacts"), 200, "{\"Rows\":[{\"Id\":65548,\"Name\":\"Zoé\",\"Email\":\"zoe@example.com\"},{\"Id\":65549,\"Name\":\"Max\",\"Email\":\"max@example.com\"}]}")
+  shown(bo.Raw("GET", "/contacts/65547"), 200, "{\"Id\":65548,\"Name\":\"Zoé\",\"Email\":\"zoe@example.com\"}")
+  shown(ana.Raw("GET", "/contacts/99"), 404, "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"There is no such thing.\"}")
+  shown(bo.Raw("DELETE", "/contacts/65548"), 403, "{\"type\":\"about:blank\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"This is for the role admin.\"}")
+  gone = ana.Raw("DELETE", "/contacts/65548")
+  bug.Assert(gone.Status == 204, "DELETE /contacts/65548: $(gone.Status)")
+  shown(ana.Raw("GET", "/contacts"), 200, "{\"Rows\":[{\"Id\":65548,\"Name\":\"Zoé\",\"Email\":\"zoe@example.com\"}]}")
+end
+
+isWelcomeOfItsSetting() = apptest.Start(hello.App, settings = {Welcome: "Hi there!"})?.Anyone().Call(hello.Welcome)?.Text == "Hi there!"
+
+defn isThePageServed()
+  page = apptest.Start(hello.App)?.Anyone().Raw("GET", "/")
+  page.Status == 200 and text.Contains("<h1>Hello</h1>", page.Body) and text.Contains("<meta property=\"og:site_name\" content=\"hello\">", page.Body)
+end

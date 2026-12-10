@@ -2,6 +2,15 @@
 
 ## 0.5.1 (unreleased)
 
+### Book
+
+- A first chapter, [Basics](docs/book/basics.md): a new project, a route, its path and query parameters, a JSON body
+  checked by a shape, status codes and errors, accounts, the database, a route for a role, a page, settings and a
+  test, each in a few lines with the answers curl prints. Its app is `examples/hello`, whose tests check every answer
+  of the page.
+- The book shows Centauri alone: the code of other frameworks and the comparisons with them are gone, in English and
+  in French.
+
 ### Fixes
 
 - `apptest.TestCerts` makes its authority and certificate in a folder of its own and moves it into place whole: test

@@ -1,0 +1,12 @@
+use deps/www-celestial/centauri/src/apptest
+
+isHelloSaid() = apptest.Start(App)?.Anyone().Call(Hello)?.Text == "Hello!"
+
+defn isContactKept()
+  t = apptest.Start(App)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  made = ana.Call(AddContact, {Name: "Zoé", Email: "zoe@example.com"})?
+  ana.Call(GetContact, {id: made.Id})?.Name == "Zoé" and ana.Call(AddContact, {Name: "", Email: "zoe"}).Error.Status == 422
+end
+
+isIsolated() = apptest.Isolated(App)?

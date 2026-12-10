@@ -1,0 +1,440 @@
+# Les bases
+
+Les choses les plus simples, une à la fois : un projet, une route, ses paramètres, un corps vérifié par une forme, les
+erreurs, les comptes, la base de données, un rôle, une page, les réglages et un test. Chaque section ajoute quelques
+lignes à une seule petite app et montre ce qu'elle répond, comme curl l'affiche. L'app entière est
+[`examples/hello`](https://github.com/www-celestial/centauri/tree/main/examples/hello), et ses tests vérifient chaque
+réponse de cette page.
+
+## 1. Un nouveau projet
+
+Centauri est un package de Cesia. Créez un projet, puis ajoutez-y Centauri ; Cepheus, la base de données, vient avec :
+
+```text
+$ cesia new hello
+std/ holds the libraries of Cesia 1.3.1.
+Created hello. Run it: cd hello && cesia do run
+$ cd hello
+$ cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest
+deps/www-celestial/centauri: v0.5.0, src/api, src/app, src/app/data, src/apptest, src/auth, src/i18n, src/jobs, src/mail.
+deps/www-celestial/cepheus: v0.1.0, cesia/cepheus, its engine, its plugin cepheus_search.
+```
+
+Un programme Cesia n'a que les permissions qu'on lui donne. Dans `cesia.toml`, remplacez la tâche `run` qu'a écrite
+`cesia new` par une tâche `serve`, et dites ce que les tests peuvent utiliser :
+
+```toml norun
+[tasks.serve]
+file = "src/main.ce"
+allow = ["native=cepheus", "ffi=sodium", "env", "net"]
+
+[test]
+allow = ["native=cepheus", "ffi=sodium"]
+```
+
+`native=cepheus` fait tourner le moteur de Cepheus, `ffi=sodium` hache les mots de passe, `env` lit les réglages et
+`net` sert.
+
+## 2. La plus petite app
+
+Une app est une liste de modules ; un module sert des routes ; une route est un endpoint (une adresse de l'API avec sa
+méthode HTTP) et la fonction qui y répond. Cet endpoint est `GET /hello`, pour tout le monde (`api.Public`), et sa
+réponse est un record avec un texte :
+
+```cesia norun
+(* src/hello/hello.ce *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app
+use std/check
+
+Hello = api.Get("/hello", out = check.Record({Text: check.Text()}), role = api.Public)
+hello(r) = {Text: "Hello!"}
+
+App = app.Of([app.Module("hello", serve = [app.Serve(Hello, hello)])], name = "hello")
+```
+
+Le programme qui la sert, `src/main.ce` :
+
+```text
+use deps/www-celestial/centauri/src/app
+use src/hello
+
+app.Run(hello.App)
+```
+
+```text
+$ cesia do serve
+> cesia run --allow native=cepheus,ffi=sodium,env,net src/main.ce
+{"time":"2026-12-10T06:48:52.811Z","level":"warn","message":"no APP_DATABASE_URL: the database is in memory, and nothing is kept"}
+{"time":"2026-12-10T06:48:52.882Z","level":"info","message":"ready","App":"hello","Profile":"dev","Port":8080,"Ms":73.65298271179199}
+```
+
+Depuis un autre terminal :
+
+```text
+$ curl -s localhost:8080/hello
+{"Text":"Hello!"}
+```
+
+Le handler (la fonction qui répond) reçoit la requête `r` et rend une valeur ; Centauri l'envoie en JSON, à travers
+le `out` de l'endpoint, donc seuls les champs que `out` déclare sortent. Après un changement du code, arrêtez le serveur
+avec Ctrl+C et relancez-le. `api.Post`, `api.Put`, `api.Patch` et `api.Delete` font les autres méthodes.
+
+## 3. Un paramètre de chemin
+
+`:name` dans le chemin est un paramètre : le handler le lit dans `r.Params`, comme un texte.
+
+```cesia norun
+HelloName = api.Get("/hello/:name", out = check.Record({Text: check.Text()}), role = api.Public)
+helloName(r) = {Text: "Hello, $(r.Params.name)!"}
+```
+
+Servez-le à côté du premier, `serve = [app.Serve(Hello, hello), app.Serve(HelloName, helloName)]`, et relancez.
+Chaque section plus bas ajoute sa route à cette liste de la même façon.
+
+```text
+$ curl -s localhost:8080/hello/Ana
+{"Text":"Hello, Ana!"}
+```
+
+## 4. Les paramètres de la requête
+
+Les paramètres après `?` sont lus à travers une forme, `query` : chacun est vérifié et converti dans son type avant que
+le handler le voie, qui les reçoit en second argument. Un paramètre facultatif prend sa valeur par défaut.
+
+```cesia norun
+Add = api.Get("/add", query = check.Record({A: check.Int(), B: check.Int(optional = true, default = 0)}), out = check.Record({Sum: check.Int()}),
+  role = api.Public)
+add(r, q) = {Sum: q.A + q.B}
+```
+
+```text
+$ curl -s 'localhost:8080/add?A=2&B=3'
+{"Sum":5}
+$ curl -s 'localhost:8080/add?A=2'
+{"Sum":2}
+$ curl -s 'localhost:8080/add?A=two'
+{"type":"about:blank","title":"Bad Request","status":400,"detail":"Check the query.","instance":"urn:request:08c420-5333997240","errors":{"A":"A whole number from -1073741823 to 1073741823."}}
+```
+
+Un paramètre faux n'atteint jamais le handler : la réponse est un `400` qui le nomme.
+
+## 5. Un corps JSON, vérifié par une forme
+
+Un POST prend son corps à travers une forme aussi, `body`. Celle-ci dit ce qu'est un contact, et le handler rend ce qui
+est arrivé :
+
+```cesia norun
+ContactIn = check.Record({Name: check.Text(1, 80), Email: check.Email()})
+Echo = api.Post("/echo", body = ContactIn, out = ContactIn, role = api.Public)
+echo(r, x) = x
+```
+
+```text
+$ curl -s -H 'Content-Type: application/json' -d '{"Name": " Ana ", "Email": "Ana@Example.com", "Admin": true}' localhost:8080/echo
+{"Name":"Ana","Email":"ana@example.com"}
+$ curl -s -H 'Content-Type: application/json' -d '{"Name": "", "Email": "ana"}' localhost:8080/echo
+{"type":"about:blank","title":"Unprocessable Content","status":422,"detail":"Check the fields.","instance":"urn:request:08c420-5334045390","errors":{"Name":"Text of 1 to 80 bytes.","Email":"An e-mail address, as ada@example.com."}}
+```
+
+La forme a nettoyé ce qui est arrivé avant que le handler le voie : le nom sans ses espaces autour, l'e-mail en
+minuscules, et `Admin`, un champ que la forme ne nomme pas, retiré. La première réponse est un `201 Created`, comme
+chaque POST avec un corps qui réussit. Un corps faux donne un `422` avec chaque champ faux et son message, qu'une page
+montre à côté du champ. Les formes sont celles de `std/check` : `check.Text`, `check.Int`, `check.Email`,
+`check.OneOf`, `check.List`, `check.Record`... Sans `Content-Type: application/json`, le corps est lu comme un
+formulaire HTML.
+
+## 6. Les codes de statut et les erreurs
+
+Centauri choisit le statut d'une réponse qui réussit : `200`, `201` pour un POST avec un corps, `204` pour un endpoint
+sans `out`. Un handler qui refuse rend `app.Fail(status, message, fields)` :
+
+```cesia norun
+use std/math
+
+Divide = api.Get("/divide", query = check.Record({A: check.Int(), B: check.Int()}), out = check.Record({Quotient: check.Int()}), role = api.Public)
+
+defn divide(r, q)
+  if q.B == 0
+    return app.Fail(400, "Check the query.", fields = {B: "Not 0: nothing divides by 0."})
+  end
+  {Quotient: math.Div(q.A, q.B)}
+end
+```
+
+```text
+$ curl -s 'localhost:8080/divide?A=7&B=2'
+{"Quotient":3}
+$ curl -s 'localhost:8080/divide?A=7&B=0'
+{"type":"about:blank","title":"Bad Request","status":400,"detail":"Check the query.","instance":"urn:request:08c420-5334092470","errors":{"B":"Not 0: nothing divides by 0."}}
+$ curl -s localhost:8080/nowhere
+{"type":"about:blank","title":"Not Found","status":404,"detail":"There is no such address.","instance":"urn:request:08c420-5334115921"}
+```
+
+Chaque erreur sort sous la même forme, Problem Details (RFC 9457) : `status`, `title`, `detail` (le message),
+`errors` (les champs), et `instance`, le numéro de la requête, que sa ligne du log porte aussi. `app.Missing(message)`
+est `app.Fail(404, message)`. Celles que Centauri donne de lui-même :
+
+| statut | quand |
+|---|---|
+| `400` | une query que sa forme refuse |
+| `401` | un endpoint réservé aux personnes connectées, sans session |
+| `403` | un rôle que l'utilisateur n'a pas |
+| `404` | pas d'adresse de ce nom, ou pas de chose de ce numéro |
+| `409` | une écriture qui en a croisé une autre, comme une valeur qui doit être unique |
+| `422` | un corps que sa forme refuse |
+| `500` | un bug : en prod le client ne reçoit que le numéro de sa requête, et le log a le reste |
+
+## 7. Les comptes : s'inscrire et se connecter
+
+`auth.Module()` sert les comptes : `POST /auth/signup`, `POST /auth/signin`, `POST /auth/signout` et d'autres.
+Mettez-le en premier dans l'app. Ici l'app est pour une seule équipe (`Tenancy: "single"`), dont le premier compte est
+le propriétaire :
+
+```cesia norun
+use deps/www-celestial/centauri/src/auth
+
+Me = api.Get("/me", out = check.Record({Id: check.Id(), Roles: check.List(check.Text())}), role = "member")
+me(r) = {Id: r.User.Id, Roles: r.User.Roles}
+
+Routes = [app.Serve(Hello, hello), app.Serve(HelloName, helloName), app.Serve(Add, add), app.Serve(Echo, echo), app.Serve(Divide, divide),
+  app.Serve(Me, me)]
+
+App = app.Of([auth.Module(), app.Module("hello", serve = Routes)], name = "hello", defaults = {Tenancy: "single"})
+```
+
+`role = "member"` demande une session : `r.User` est celui qui demande, son `Id`, son `Tenant` (son équipe) et ses
+`Roles`. Une inscription, puis une connexion, chacune en une ligne ; `-c ana` garde le cookie de la session dans un
+fichier nommé `ana`, et `-b ana` l'envoie :
+
+```text
+$ curl -s localhost:8080/me
+{"type":"about:blank","title":"Unauthorized","status":401,"detail":"Sign in first.","instance":"urn:request:08c420-5334131405"}
+$ curl -s -c ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "ana@example.com", "Password": "correct horse 12", "Name": "Ana"}' localhost:8080/auth/signup
+{"User":65538,"Email":"ana@example.com","Name":"Ana","Tenant":65537,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
+$ curl -s -c ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "ana@example.com", "Password": "correct horse 12"}' localhost:8080/auth/signin
+{"User":65538,"Email":"ana@example.com","Name":"Ana","Tenant":65537,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
+$ curl -s -b ana localhost:8080/me
+{"Id":65538,"Roles":["owner","admin","member"]}
+$ curl -s -c bo -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "bo@example.com", "Password": "correct horse 34", "Name": "Bo"}' localhost:8080/auth/signup
+{"User":65544,"Email":"bo@example.com","Name":"Bo","Tenant":65537,"TenantName":"","Roles":["member"],"Super":false,"Checked":false}
+$ curl -s -b bo localhost:8080/me
+{"Id":65544,"Roles":["member"]}
+```
+
+Ana est arrivée la première : elle est propriétaire (owner), donc admin et membre aussi. Bo est membre. Une requête
+qui change quelque chose avec le cookie d'une session doit dire de quel site elle vient, comme un navigateur le fait
+avec `Origin` : c'est pourquoi les lignes curl d'un POST ou d'un DELETE l'envoient. Un mot de passe a 12 caractères au
+moins.
+
+## 8. La base de données
+
+Un kind est une sorte de chose que la base garde, avec ses champs. Chaque contact appartient à une équipe : son
+`Tenant`, écrit depuis `r.User.Tenant`, jamais depuis la requête.
+
+```cesia norun
+use deps/www-celestial/centauri/src/app/data
+
+Contact = app.Kind("contact", {Tenant: data.Link(), Name: data.Text(), Email: data.Text()})
+ContactOut = check.Record({Id: check.Id(), Name: check.Text(), Email: check.Email()})
+
+AddContact = api.Post("/contacts", body = ContactIn, out = ContactOut, role = "member")
+GetContact = api.Get("/contacts/:id", out = ContactOut, role = "member")
+Contacts = api.Get("/contacts", out = api.Page(ContactOut, 20), role = "member")
+
+defn addContact(r, x)
+  id = data.Insert(Contact, {Tenant: r.User.Tenant, Name: x.Name, Email: x.Email}, r.Db, by = r.User.Id, why = r.Why)?
+  app.Own(Contact, id, r)
+end
+
+contact(r) = app.Own(Contact, r.Params.id, r)
+
+contacts(r) = data.Find(3, (c, n, m) -> {Where: [[c, Contact.Tenant, r.User.Tenant], [c, Contact.Name, n], [c, Contact.Email, m]],
+  Give: {Id: c, Name: n, Email: m}, Sort: [c], Limit: r.Limit, After: r.After}, r.Db)
+```
+
+Le module nomme ses kinds, `app.Module("hello", kinds = [Contact], serve = Routes)`, et la base crée ce qui lui
+manque au démarrage : aucune migration à écrire.
+
+- `data.Insert` écrit une nouvelle chose et rend son id ; `by` et `why` gardent qui l'a écrite et depuis quelle route.
+- `app.Own(kind, id, r)` lit une chose de l'équipe de l'utilisateur, avec son `Id` : la chose d'une autre équipe, une
+  chose qui n'existe pas ou un id qui n'est pas un nombre donnent tous le même `404`, et personne n'apprend ce qui
+  existe ailleurs.
+- `data.Find` pose une question à 3 variables, ici le contact `c`, son nom `n` et son e-mail `m` : les contacts de
+  l'équipe, triés par id. Avec `api.Page`, une liste vient par pages de 20 ; la page suivante se demande avec
+  `?After=`, le curseur que la réponse donne quand il y en a d'autres.
+
+```text
+$ curl -s -b ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Name": "Zoé", "Email": "zoe@example.com"}' localhost:8080/contacts
+{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}
+$ curl -s -b ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Name": "Max", "Email": "max@example.com"}' localhost:8080/contacts
+{"Id":65549,"Name":"Max","Email":"max@example.com"}
+$ curl -s -b ana localhost:8080/contacts
+{"Rows":[{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"},{"Id":65549,"Name":"Max","Email":"max@example.com"}]}
+$ curl -s -b bo localhost:8080/contacts/65548
+{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}
+$ curl -s -b ana localhost:8080/contacts/99
+{"type":"about:blank","title":"Not Found","status":404,"detail":"There is no such thing.","instance":"urn:request:08c420-5334592931"}
+```
+
+Bo lit Zoé : ils sont de la même équipe. Sans `APP_DATABASE_URL` la base est en mémoire, et un redémarrage la vide :
+après un redémarrage, inscrivez-vous de nouveau (les ids peuvent alors être autres que ceux-ci). Un serveur Cepheus,
+PostgreSQL, MySQL, MariaDB ou SQLite la gardent (chapitre [Bases de données](databases.md)).
+
+## 9. Une route pour un rôle
+
+Un endpoint nomme le rôle qu'il demande. Seul un admin supprime un contact :
+
+```cesia norun
+DeleteContact = api.Delete("/contacts/:id", role = "admin")
+
+defn deleteContact(r)
+  c = app.Own(Contact, r.Params.id, r)?
+  data.Delete(Contact, c.Id, r.Db, by = r.User.Id, why = r.Why)?
+  missing
+end
+```
+
+```text
+$ curl -s -b bo -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65549
+{"type":"about:blank","title":"Forbidden","status":403,"detail":"This is for the role admin.","instance":"urn:request:08c420-5334599352"}
+$ curl -s -o /dev/null -w '%{http_code}\n' -b ana -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65549
+204
+$ curl -s -b ana localhost:8080/contacts
+{"Rows":[{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}]}
+```
+
+Centauri vérifie le rôle avant que le handler tourne : sans session c'est un `401`, avec une session sans le rôle un
+`403`. Les rôles d'une app sont une table, chaque rôle avec ceux qu'il comprend ; celle de Centauri est `owner` (un
+`admin` et un `member` aussi), `admin` (un `member` aussi) et `member`. Une app donne la sienne avec
+`app.Of(..., roles = {...})`, et un rôle qui n'est pas dans la table arrête le démarrage : un rôle mal écrit n'ouvre
+jamais une route. Le handler n'a pas de `out`, donc sa réponse est un `204 No Content`.
+
+## 10. Une page, ou des fichiers statiques
+
+`pages = app.Static("public")` dans `app.Of` sert les fichiers du dossier `public/` tels qu'ils sont : `/` sert
+`index.html`, `/about` sert `about.html`, et un chemin sans fichier reçoit un `404`.
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hello</title>
+</head>
+<body>
+<h1>Hello</h1>
+<p>A page of plain HTML, served by the app.</p>
+</body>
+</html>
+```
+
+Le serveur lit le dossier : donnez-lui `read=public` dans la tâche `serve`, `allow = ["native=cepheus",
+"ffi=sodium", "env", "net", "read=public"]`, et dans `[test]` pour un test qui demande une page.
+
+```text
+$ curl -s localhost:8080/
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hello</title>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="hello">
+<meta property="og:title" content="Hello">
+<meta property="og:url" content="http://localhost:8080/">
+<meta name="twitter:card" content="summary">
+<meta name="robots" content="noindex">
+</head>
+<body>
+<h1>Hello</h1>
+<p>A page of plain HTML, served by the app.</p>
+</body>
+</html>
+```
+
+Centauri ajoute les balises qu'un lien partagé montre, et tient les moteurs de recherche à l'écart tant que le
+profil n'est pas `prod`. Une page appelle les endpoints avec `fetch`, depuis un script dans un fichier à lui : les pages
+interdisent les scripts écrits dans la page. La même app peut servir à la place des templates, une app d'une seule page
+ou des pages de Ceres (chapitre [Fronts](fronts.md)).
+
+## 11. Les réglages
+
+Chaque réglage est lu une fois au démarrage, depuis l'environnement : `APP_` et son nom, `APP_PORT` pour `Port`
+(8080), `APP_DATABASE_URL`, `APP_PROFILE` (`dev`, `test` ou `prod`)... Une app ajoute les siens, chacun avec sa forme
+et sa valeur par défaut, et ses handlers les lisent dans `r.Settings` :
+
+```cesia norun
+Welcome = api.Get("/welcome", out = check.Record({Text: check.Text()}), role = api.Public)
+welcome(r) = {Text: r.Settings.Welcome}
+
+Routes = [app.Serve(Hello, hello), app.Serve(HelloName, helloName), app.Serve(Add, add), app.Serve(Echo, echo), app.Serve(Divide, divide),
+  app.Serve(Me, me), app.Serve(AddContact, addContact), app.Serve(GetContact, contact), app.Serve(Contacts, contacts),
+  app.Serve(DeleteContact, deleteContact), app.Serve(Welcome, welcome)]
+
+App = app.Of([auth.Module(), app.Module("hello", kinds = [Contact], serve = Routes)], name = "hello", defaults = {Tenancy: "single"},
+  pages = app.Static("public"), settings = {Welcome: check.Text(1, 200, optional = true, default = "Welcome!")})
+```
+
+Voilà l'app entière, telle que `examples/hello/src/hello/hello.ce` l'a.
+
+```text
+$ APP_PORT=8081 APP_WELCOME='Hi there!' cesia do serve
+> cesia run --allow native=cepheus,ffi=sodium,env,net,read=public src/main.ce
+{"time":"2026-12-10T06:49:03.981Z","level":"warn","message":"no APP_DATABASE_URL: the database is in memory, and nothing is kept"}
+{"time":"2026-12-10T06:49:04.013Z","level":"info","message":"ready","App":"hello","Profile":"dev","Port":8081,"Ms":34.258127212524414}
+$ curl -s localhost:8081/welcome
+{"Text":"Hi there!"}
+$ APP_PORT=eighty cesia do serve
+> cesia run --allow native=cepheus,ffi=sodium,env,net,read=public src/main.ce
+centauri: APP_PORT: a whole number from 0 to 65535.
+```
+
+Un réglage faux arrête le démarrage, avec chaque réglage faux nommé. `defaults` change les valeurs par défaut de
+Centauri pour cette app, que l'environnement remplace encore. Tous les réglages, et les profils, sont dans le chapitre
+[Réglages, profils et déploiement](settings.md).
+
+## 12. Un test
+
+`apptest.Start(App)` fait tourner l'app en mémoire, sur une base à elle : pas de serveur, pas de port. Ses clients
+appellent les endpoints par leurs contrats : `t.Anyone()` est un visiteur, `t.SignUp(...)` un nouveau compte. Un test
+est une fonction dont le nom commence par `is` et une majuscule, qui rend `true`, dans un fichier dont le nom finit par
+`.test.ce`. Celui-ci est à côté de l'app, dans son package, et voit ses noms :
+
+```cesia norun
+(* src/hello/hello.test.ce *)
+use deps/www-celestial/centauri/src/apptest
+
+isHelloSaid() = apptest.Start(App)?.Anyone().Call(Hello)?.Text == "Hello!"
+
+defn isContactKept()
+  t = apptest.Start(App)?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  made = ana.Call(AddContact, {Name: "Zoé", Email: "zoe@example.com"})?
+  ana.Call(GetContact, {id: made.Id})?.Name == "Zoé" and ana.Call(AddContact, {Name: "", Email: "zoe"}).Error.Status == 422
+end
+
+isIsolated() = apptest.Isolated(App)?
+```
+
+```text
+$ cesia test
+3 passed, 0 failed
+```
+
+`c.Call(endpoint, x)` rend un `Ok` de la réponse, ou un `Err` de son `Status`, son `Message` et ses `Fields` ; les
+paramètres du chemin sont pris dans `x` par leurs noms. `apptest.Isolated(App)` appelle chaque endpoint de l'app comme
+l'utilisateur d'une équipe avec les ids des choses d'une autre, et échoue si une réponse les montre.
+`examples/hello/tests/answers.test.ce` vérifie de la même façon chaque réponse de cette page.
+
+## La suite
+
+Les tutoriels font les vraies tâches d'une vraie app, les factures d'un cabinet, une tâche par chapitre :
+
+- [Votre première API](first-api.md) : les contrats, les formes, les pages de résultats, les droits par rôle et par
+  équipe.
+- [S'inscrire et se connecter](sign-up.md) : les comptes, leurs sessions, leurs défenses.
+- [Des tests sans serveur ni Docker](testing.md) et [Réglages, profils et déploiement](settings.md).
+- [Services, routes et commandes par annotation](services.md) : une route écrite `@Get("/hello", ...)` au-dessus de son
+  handler, la même chose qu'`api.Get` et `app.Serve`.
+- [Tous les chapitres](index.md).

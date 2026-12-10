@@ -92,7 +92,9 @@ tout dans [Cemacs](https://www-celestial.github.io/cemacs/), et tester vos pages
 
 ## Pour aller plus loin
 
-Le livre suit une vraie app, les factures d'un cabinet, une tâche par chapitre :
+Commencez par [Les bases](docs/fr/book/basics.md) : une route, ses paramètres, un corps vérifié par une forme, les
+erreurs, les comptes, la base de données, un rôle, une page, les réglages et un test, chacun en quelques lignes avec ce
+qu'il répond. Puis le livre suit une vraie app, les factures d'un cabinet, une tâche par chapitre :
 
 - [Votre première API](docs/fr/book/first-api.md) : les contrats, les vérifications, les pages de résultats, les droits
   par rôle et par tenant.
