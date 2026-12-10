@@ -44,4 +44,11 @@ jobs:
         run: |
           cesia version
           cesia pkg install
-          cesia test
+          log=$RUNNER_TEMP/test.log
+          if ! cesia test > "$log" 2>&1; then
+            cat "$log"
+            # A run's log is read signed in only: the failed tests, as an annotation anyone sees.
+            printf '::error title=cesia test::%s\n' "$(grep -A3 ' failed: ' "$log" | grep -v '^{' | tail -40 | cut -c1-200 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
+          cat "$log"
