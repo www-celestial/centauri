@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-10)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
 install` brings them with Cepheus's engine; `tools/deps.sh`, which copied them from checkouts, is gone. Its number
