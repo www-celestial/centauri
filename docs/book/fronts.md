@@ -7,11 +7,10 @@ page, a program that asks `/notes` gets its JSON. The whole app is in
 [`examples/fronts`](https://github.com/www-celestial/centauri/tree/main/examples/fronts), one front a folder, with its
 tests.
 
-It is built on proven work, named where it applies: Django's template views and `django.contrib.sitemaps` (BSD), Go's
-`html/template` for the escaping by place (BSD, through Cesia's `http.Template`), Mustache's spec for the language of
-the templates, htmx's `HX-Request`, `HX-Target` and `HX-Boosted` headers (htmx docs), the fallback of Vite's dev server
-and Netlify's `/* /index.html 200` rule for single-page apps, Netlify's pretty URLs for plain files, React Router's
-`BrowserRouter` for the routes of Ceres at real paths (MIT), the Open Graph protocol (ogp.me) and sitemaps.org.
+It is built on proven work, named where it applies: Mustache's spec for the language of the templates, htmx's
+`HX-Request`, `HX-Target` and `HX-Boosted` headers (htmx docs), the fallback of Vite's dev server for single-page apps,
+React Router's `BrowserRouter` for the routes of Ceres at real paths (MIT), the Open Graph protocol (ogp.me) and
+sitemaps.org.
 
 ## 1. One app, four fronts
 
@@ -92,10 +91,10 @@ shape keeping only its fields, and `Query`, the fields of the request's query:
 ```
 
 The language is Mustache's core: `{{Name}}` escaped for the place where it lands, by Cesia's `http.Template` (text,
-attribute, URL, script, style, as Go's `html/template`: a `javascript:` address never reaches an `href`), `{{{Name}}}`
-as it is, sections, inverted sections, comments and partials (`{{> _nav}}` is `_nav.html`); no code in a page. Each page
-is cut once at the start: a page that is no endpoint's, an endpoint's page that isn't there, or a tag left open stops
-the start, every problem named at once.
+attribute, URL, script, style: a `javascript:` address never reaches an `href`), `{{{Name}}}` as it is, sections,
+inverted sections, comments and partials (`{{> _nav}}` is `_nav.html`); no code in a page. Each page is cut once at the
+start: a page that is no endpoint's, an endpoint's page that isn't there, or a tag left open stops the start, every
+problem named at once.
 
 ```cesia norun
 use deps/www-celestial/centauri/src/app
@@ -123,8 +122,8 @@ $ curl -H 'hx-request: true' -H 'hx-target: rows' 'http://localhost:8080/notes?S
 
 An endpoint takes a plain HTML form, `application/x-www-form-urlencoded` (WHATWG URL) or `multipart/form-data` (RFC
 7578), beside JSON, read through the same shape with the same `422`: the fields of a form are texts, read as a query's
-are. A box that isn't checked sends nothing, which a field true or false reads as `false` (as Django's `BooleanField`);
-a name sent twice is a list; `Lines.2.Qty` is the field `Qty` of the second item of `Lines`.
+are. A box that isn't checked sends nothing, which a field true or false reads as `false`; a name sent twice is a list;
+`Lines.2.Qty` is the field `Qty` of the second item of `Lines`.
 
 ```cesia norun
 use deps/www-celestial/centauri/src/app
@@ -143,14 +142,14 @@ gets the file alone, its type checked by its first bytes as ever. A page that ne
 
 ## 4. Plain files, a single-page app, Ceres
 
-**Plain files** (`app.Static("static")`, `public` by default: `site/` is where `cesia doc --site` writes): a path
-serves its file, `/about` serves `about.html` and `/docs/` `docs/index.html`, as Netlify's pretty URLs; a path that
-names none gets `404.html` when there is one. The pages call the endpoints by `fetch`, which asks for JSON.
+**Plain files** (`app.Static("static")`, `public` by default: `site/` is where `cesia doc --site` writes): a path serves
+its file, `/about` serves `about.html` and `/docs/` `docs/index.html`; a path that names none gets `404.html` when there
+is one. The pages call the endpoints by `fetch`, which asks for JSON.
 
 **A single-page app** (`app.Spa("dist")`, or `pages = "dist"` as before): its files as they are, and its `index.html`
-for any path that names no file and has no extension, the rule of Vite's dev server and of Netlify's `/* /index.html
-200`; its client routes (React Router, Vue Router, the History API) show the page. A file that isn't there stays a
-`404`, and a script's `fetch` of no route gets no page.
+for any path that names no file and has no extension, the rule of Vite's dev server; its client routes (React Router,
+Vue Router, the History API) show the page. A file that isn't there stays a `404`, and a script's `fetch` of no route
+gets no page.
 
 **Ceres** (`app.Ceres("web")`): the page of `web/page.ce`, compiled by `cesia build --target wasm web/page.ce`, at `/`
 and at any path that names no file. Centauri makes the page that loads it when the folder has no `index.html`, its
@@ -172,8 +171,8 @@ $ curl -H 'sec-fetch-dest: document' http://localhost:8080/about
   and it names the sitemap.
 - `sitemap.xml` (sitemaps.org): the public `GET` endpoints of one address that have a page, every page of plain files,
   `/` for a single-page app and Ceres, and the paths the app gives (`app.Of(..., sitemap = env -> ["/notes/7", {Path:
-  "/notes/8", Changed: t}])`, as Django's `Sitemap.items` and `lastmod`); past 50,000 addresses, an index of
-  `sitemap-1.xml`, `sitemap-2.xml`... It needs `APP_ORIGIN`: a sitemap gives whole addresses.
+  "/notes/8", Changed: t}])`); past 50,000 addresses, an index of `sitemap-1.xml`, `sitemap-2.xml`... It needs
+  `APP_ORIGIN`: a sitemap gives whole addresses.
 - In each page, the tags it lacks: `<meta name="description">` (the endpoint's `about`, else `APP_SITE_DESCRIPTION`),
   the canonical link, Open Graph (`og:title` from the page's `<title>`, `og:description`, `og:url`, `og:type`,
   `og:site_name`, `og:image` from `APP_SITE_IMAGE`), the Twitter card, and `noindex` for a page that isn't public or
@@ -214,10 +213,3 @@ defn isAPageForABrowserJsonForAProgram()
     not text.Contains("<html", part.Body)
 end
 ```
-
-## 7. Beside Django
-
-Django renders a template with the context of a view, and a JSON API is another view (Django REST Framework): two
-routes, two codes. Here the endpoint is one: its contract, its rights, its limits and its tests hold for the page and
-for the JSON. `django.contrib.sitemaps` needs a class per section; here the public routes are the sitemap, and the app
-adds what its data knows.

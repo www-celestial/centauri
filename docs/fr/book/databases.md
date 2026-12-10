@@ -33,8 +33,7 @@ nomme : ce changement-là est une migration de l'app, `app.Retype`, comme un ren
 `file:files` par défaut (un dossier à côté de l'app), ou
 `s3://KEY:SECRET@bucket/prefix?region=eu-west-3` (AWS, ou tout serveur de l'API de S3 avec `&endpoint=https://...`).
 
-Spring Boot fait de même avec `spring.datasource.url` et le `ddl-auto=update` de Hibernate ; ici il n'y a rien d'autre
-à régler, et aucun driver (pilote) à ajouter.
+Il n'y a rien d'autre à régler, et aucun driver (pilote) à ajouter.
 
 ## 2. L'API des données
 
@@ -85,15 +84,15 @@ donnent les mêmes statuts (409 pour un conflit).
 | `data.Transaction`, `data.Sql` | non | oui | oui | oui |
 
 Ce qu'un moteur ne sait pas faire est un `Err` de `Code` `"unavailable"` qui dit pourquoi, jamais une différence
-silencieuse. La table d'audit d'un kind, `invoice__history`, garde chaque changement d'une chose comme
-django-simple-history le garde : les champs après le changement, le groupe, quand, par qui et pourquoi. `Erase` détruit
-la clé d'un propriétaire : aucun fichier scellé avec elle ne peut plus être lu, ni du dossier, ni du bucket, ni d'une
-de leurs copies. `Erase(id, db, kind = K)` efface une chose, le droit à l'oubli : sur Cepheus ses faits quittent le
-journal, les runs et la copie d'une réplique à la compaction suivante ; en SQL sa ligne est supprimée comme `Delete`
-la supprime, avec les choses qu'un `cascade` emporte, et leurs lignes de la table d'audit d'avant partent dans la même
-transaction (la ligne de l'effacement reste, ses champs vides : qui, quand et pourquoi), la clé de chacune qui possède
-des fichiers détruite. La fin d'un compte s'en sert ([s'inscrire et se connecter](sign-up.md#8-le-compte-de-chacun)). Les règles en SQL sont justes, et plus lentes que sur Cepheus à mesure que la base grandit : chaque
-groupe redemande chaque règle.
+silencieuse. La table d'audit d'un kind, `invoice__history`, garde chaque changement d'une chose : les champs après le
+changement, le groupe, quand, par qui et pourquoi. `Erase` détruit la clé d'un propriétaire : aucun fichier scellé avec
+elle ne peut plus être lu, ni du dossier, ni du bucket, ni d'une de leurs copies. `Erase(id, db, kind = K)` efface une
+chose, le droit à l'oubli : sur Cepheus ses faits quittent le journal, les runs et la copie d'une réplique à la
+compaction suivante ; en SQL sa ligne est supprimée comme `Delete` la supprime, avec les choses qu'un `cascade` emporte,
+et leurs lignes de la table d'audit d'avant partent dans la même transaction (la ligne de l'effacement reste, ses champs
+vides : qui, quand et pourquoi), la clé de chacune qui possède des fichiers détruite. La fin d'un compte s'en sert
+([s'inscrire et se connecter](sign-up.md#8-le-compte-de-chacun)). Les règles en SQL sont justes, et plus lentes que sur
+Cepheus à mesure que la base grandit : chaque groupe redemande chaque règle.
 
 Chaque kind est une table, `client`, ses champs des colonnes en minuscules avec `_` (`paid_at`), un champ à plusieurs
 valeurs une table à lui (`client__tags`), une date en millisecondes, l'argent en centimes (son échelle) : les tables
@@ -118,7 +117,7 @@ chiffres hexadécimaux ; ses tables y restent après la série, à supprimer.
 ## 5. Le premier lancement
 
 En production, avec `APP_SETTINGS_FILE` et sans base, l'app ne s'arrête pas : elle sert sa page d'installation, et
-affiche l'adresse avec un code, une seule fois, comme Jupyter affiche son token :
+affiche l'adresse avec un code, une seule fois :
 
 ```text
 $ APP_PROFILE=prod APP_SETTINGS_FILE=/var/lib/invoices/settings.ce cesia do serve
@@ -127,10 +126,10 @@ centauri: the first launch. Open the setup page, which writes /var/lib/invoices/
     http://127.0.0.1:8080/setup?code=5d0c2e7b19a4f3c86e21b0d9a7f4c3e1
 ```
 
-La page, comme la page d'installation de Gitea, demande la base (avec un bouton qui teste la connexion et crée ses
-tables), le premier administrateur (son e-mail et son mot de passe), le nom du site, son adresse publique et sa langue.
-Sans le code, ou avec un mauvais, elle répond 403 ; après 20 mauvais codes elle n'en prend plus aucun. Une fois
-envoyée, elle écrit le fichier, avec un nouveau `Secret`, et l'app démarre dessus. `APP_SETUP=on` remontre la page.
+La page demande la base (avec un bouton qui teste la connexion et crée ses tables), le premier administrateur (son
+e-mail et son mot de passe), le nom du site, son adresse publique et sa langue. Sans le code, ou avec un mauvais, elle
+répond 403 ; après 20 mauvais codes elle n'en prend plus aucun. Une fois envoyée, elle écrit le fichier, avec un nouveau
+`Secret`, et l'app démarre dessus. `APP_SETUP=on` remontre la page.
 
 Le fichier est la seule source des réglages à côté de l'environnement, qui passe avant lui : un conteneur ou un script
 écrit le même fichier, ou les mêmes variables, et n'a jamais besoin de la page.
@@ -157,18 +156,12 @@ toutes les données. Ou, pour une grosse base, l'app arrêtée :
 APP_MOVE_TO=postgres://invoices@db/invoices cesia do move
 ```
 
-Chaque chose est lue et écrite à travers `data.Move`, comme le `dumpdata` puis `loaddata` de Django : ses champs, puis
-ses fichiers (lus, puis scellés de nouveau avec les clés de la nouvelle base), puis ses liens. En SQL, les choses gardent
-leurs ids ; sur Cepheus elles en reçoivent de nouveaux et les liens suivent. Le fichier de réglages nomme ensuite la
-nouvelle base, que l'app utilise à son prochain démarrage. L'historique reste dans l'ancienne base.
+Chaque chose est lue et écrite à travers `data.Move` : ses champs, puis ses fichiers (lus, puis scellés de nouveau avec
+les clés de la nouvelle base), puis ses liens. En SQL, les choses gardent leurs ids ; sur Cepheus elles en reçoivent de
+nouveaux et les liens suivent. Le fichier de réglages nomme ensuite la nouvelle base, que l'app utilise à son prochain
+démarrage. L'historique reste dans l'ancienne base.
 
 ## 7. D'où ça vient
 
-Le côté SQL suit les backends de Django (`django/db/backends`, BSD) pour les types et le schéma créé au démarrage, les
-dialectes de SQLAlchemy (MIT) pour la façon de citer les noms dans chaque base, les adaptateurs d'Ecto (Apache-2.0) pour
-une écriture en une seule transaction, et Mentat de Mozilla (Apache-2.0) pour le Datalog traduit en SQL ; les tables
-d'audit sont celles de django-simple-history (BSD) ; la page d'installation est celle de Gitea (MIT), et son code le
-token de Jupyter (BSD) ; le déplacement est `manage.py dumpdata` et `loaddata`. La recherche plein texte est celle de
-chaque base : le chapitre 12 de PostgreSQL, le `FULLTEXT` de MySQL, le FTS5 de SQLite, et sur Cepheus la sienne (BM25F) ; les
-requêtes vers S3 sont
-signées par la Signature Version 4 d'AWS.
+La recherche plein texte est celle de chaque base : le chapitre 12 de PostgreSQL, le `FULLTEXT` de MySQL, le FTS5 de
+SQLite, et sur Cepheus la sienne (BM25F) ; les requêtes vers S3 sont signées par la Signature Version 4 d'AWS.

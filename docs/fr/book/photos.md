@@ -280,30 +280,4 @@ image s'ouvre dans un onglet du navigateur, et le tableau ne montre pas de vigne
 
 Un mauvais réglage arrête le démarrage avec sa raison (`APP_IMAGE_WIDTHS=160,abc`, un format qu'aucun encodeur n'écrit).
 
-## À côté des autres
-
-```ruby
-# Rails, Active Storage: variants made at the first request of their URL (signed with the app's secret), or in a job
-# with preprocessed, by image_processing on libvips or ImageMagick in the app's process; the type by Marcel (its bytes,
-# then its name)
-class User < ApplicationRecord
-  has_one_attached :avatar do |a|
-    a.variant :thumb, resize_to_limit: [160, 160], format: :webp, preprocessed: true
-  end
-end
-# <%= image_tag user.avatar.variant(:thumb) %>: one size, one format; srcset and <picture> written by hand
-```
-
-```javascript
-// Next.js, next/image: a srcset of widths, WebP or AVIF by Accept (images.formats), made at the first request by sharp
-// in the server's process; any width of deviceSizes and imageSizes for anyone (no signature); blurDataURL is an LQIP
-<Image src={user.photoUrl} alt="Ana" width={96} height={96} sizes="96px" placeholder="blur" blurDataURL={user.lqip} />
-```
-
-Les deux décodent dans le processus qui sert l'app, où une faille d'un décodeur est une faille du serveur ; Centauri
-décode dans un worker emmuré. Active Storage fait les tailles que l'app déclare, Next.js n'importe laquelle de ses
-largeurs pour n'importe quel client, Centauri celles qui sont listées par un job et les autres seulement à une adresse
-qu'il a signée. imgproxy, un serveur à part à côté de l'app, signe ses adresses comme Centauri, et n'a les mêmes murs
-que si vous les construisez autour de lui. Leur vitesse n'est pas mesurée ici.
-
 Ensuite : retour à [l'index](index.md).

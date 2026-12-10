@@ -49,14 +49,6 @@ Module = app.Module("invoices", (* ... *) migrations = [Countries])
   (`isFilledWithoutOverwriting`). Run again, it fills what is left: it bears being run twice.
 - `apptest.Start` runs them too, so the tests of an app run on its migrated schema.
 
-```java
-// Spring Boot: Flyway, a file of SQL a version, its table flyway_schema_history, a lock of the database while it
-// runs; the same expand and contract by hand, as every database without downtime asks
--- V7__clients_country.sql
-ALTER TABLE client ADD COLUMN country varchar(2);
-UPDATE client SET country = 'FR' WHERE country IS NULL;   -- one transaction over the whole table: batches by hand for a big one
-```
-
 ## 3. Without a stop: expand, then contract
 
 A version that changes the schema runs beside the old one for a moment (the workers of `cesia run --workers` are
@@ -99,15 +91,14 @@ a link's `to` and `onDelete`, `within`, `search`, and checks what it holds again
 | Drop | retired at once, its facts swept, kept in the history | `ALTER TABLE ... DROP COLUMN` | the same |
 
 On SQL, a rename and a drop are made in the transaction of the schema, under its lock; the audit column of a renamed
-field is renamed with it, and that of a dropped one stays, the history of its values. A type changes as
-[pgroll](https://github.com/xataio/pgroll) changes it (expand, then contract): a column of the new type beside the old
-one, filled in batches by the function, each row written only if its old value is still the one read, so that a write
-of the old version meanwhile is never lost: a pass after takes the rows written since. Then the switch, in one
-transaction that stops the table's writes for a moment: the last rows converted, the old column dropped and the new one
-given its name. SQLite's `ALTER TABLE` changes no column's type: its switch makes the table again, as
-[its documentation](https://sqlite.org/lang_altertable.html) says (section 7). One process fills, under a lease of 30
-seconds in the table `centauri_changes`; the others wait for its switch, or take the lease of one that died. On SQL a
-field of many values keeps its type: expand and contract it by hand (section 3).
+field is renamed with it, and that of a dropped one stays, the history of its values. A type changes by expand, then
+contract: a column of the new type beside the old one, filled in batches by the function, each row written only if its
+old value is still the one read, so that a write of the old version meanwhile is never lost: a pass after takes the rows
+written since. Then the switch, in one transaction that stops the table's writes for a moment: the last rows converted,
+the old column dropped and the new one given its name. SQLite's `ALTER TABLE` changes no column's type: its switch makes
+the table again, as [its documentation](https://sqlite.org/lang_altertable.html) says (section 7). One process fills,
+under a lease of 30 seconds in the table `centauri_changes`; the others wait for its switch, or take the lease of one
+that died. On SQL a field of many values keeps its type: expand and contract it by hand (section 3).
 
 A version of the app older than its database stops at its start, told what became of its field:
 `client/City was renamed client/Town (a change of the schema): this program's schema is older than the database's:
@@ -115,10 +106,9 @@ start it with the new one`. A process of the old version that still runs keeps a
 is the same); on SQL its next call on a column that is gone gets the same words. So roll the new version out, and stop
 the old one (`cesia run --workers` replaces its workers after a `HUP`).
 
-A kind declared with a field of another type than the database's, without its `Retype`, stops the start
-(`declared already as another kind of property` on Cepheus): Centauri adds which change to give. Keep one `Retype` of a
-field: it converts to what the kind declares now. The tests are `isChangedOnCepheus`, `isChangedOnSqlite` and
-`isFilledOnceWhileWritten`. Built on Django's `RenameField`, `AlterField` and `RemoveField` (BSD), pgroll (Apache-2.0),
-gh-ost's online copy (MIT), and F1's online schema change (Rae et al., VLDB 2013), as Cepheus's own changes are.
+A kind declared with a field of another type than the database's, without its `Retype`, stops the start (`declared
+already as another kind of property` on Cepheus): Centauri adds which change to give. Keep one `Retype` of a field: it
+converts to what the kind declares now. The tests are `isChangedOnCepheus`, `isChangedOnSqlite` and
+`isFilledOnceWhileWritten`. Built on F1's online schema change (Rae et al., VLDB 2013), as Cepheus's own changes are.
 
 Next: [Sign in with Google](google.md).

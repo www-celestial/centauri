@@ -66,17 +66,6 @@ the jobs' backoff, up to 8 tries, then dead and visible (`isSentSignedAndTriedAg
 off (`isGoneTurnedOff`); an address of a private network is dead at once, its server never reached
 (`isPrivateEndpointDeadAtOnce`).
 
-```java
-// Spring Boot: no webhooks; an entity of endpoints, an outbox (chapter 7), a RestClient, the HMAC by javax.crypto,
-// Spring Retry's @Retryable, and the checks of addresses by hand (or Svix, a service)
-@Retryable(maxAttempts = 8, backoff = @Backoff(delay = 1000, multiplier = 2, random = true))
-void send(Endpoint e, Message m) {
-  var ts = Instant.now().getEpochSecond(); var body = json(m);
-  var sig = "v1," + base64(hmac(key(e.secret), m.id + "." + ts + "." + body));
-  rest.post().uri(e.url).header("webhook-id", m.id).header("webhook-timestamp", "" + ts).header("webhook-signature", sig).body(body).retrieve().toBodilessEntity();
-}
-```
-
 ## 3. Calls that never reach the wrong place
 
 `app.Call(url, env, method, body, headers, timeout, tries, most, follow)` is how the app asks another service (the
@@ -141,10 +130,5 @@ The key is kept unique in Cepheus with the hash of its request, so two servers n
 retry must not get again (a `5xx`, a `401`, a `409`, a `429`) lets the key go. Keys are kept `APP_IDEMPOTENCY_TIME`
 (a day); `APP_IDEMPOTENCY_KEY` is `honored` (the default), `required` (a request that changes something without one is
 a `400`) or `ignored` (`isIdempotencyKeyRunOnce`, `isIdempotencyKeyRequiredAndChecked`).
-
-```java
-// Spring Boot: no Idempotency-Key; a filter, a table keyed by the key with its hash and its answer, and its
-// cleaning, by hand (Stripe's design, written again in each app)
-```
 
 Next: [Change the schema without a stop](schema.md).

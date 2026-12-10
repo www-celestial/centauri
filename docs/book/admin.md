@@ -1,12 +1,12 @@
 # The admin pages
 
-The task: the people who run the platform see it and act on it from a browser, as Django's admin lets them, with more
-of what a platform needs: a dashboard of the last minutes (requests, failures, the time of a request, refusals and
-the signs of bots, jobs), the users, the tenants and their roles changed in place, the events and the log as they
-come, the jobs and the webhooks run again, the files, the settings, the data of every kind changed through its
-checks, the trail of what the admins changed, the keys of programs and the feature flags, and a user's second factors
-taken away when he lost his device. And the app adds its own pages, columns and actions in a few lines. The pages
-speak English or French, the language the server speaks to the super-admin.
+The task: the people who run the platform see it and act on it from a browser, with what a platform needs: a dashboard
+of the last minutes (requests, failures, the time of a request, refusals and the signs of bots, jobs), the users, the
+tenants and their roles changed in place, the events and the log as they come, the jobs and the webhooks run again, the
+files, the settings, the data of every kind changed through its checks, the trail of what the admins changed, the keys
+of programs and the feature flags, and a user's second factors taken away when he lost his device. And the app adds its
+own pages, columns and actions in a few lines. The pages speak English or French, the language the server speaks to the
+super-admin.
 The code is `src/admin/admin.ce` (the module) and `src/admin/pages/` (the pages); the tests are `tests/admin.test.ce`
 and, in a browser, `examples/invoices/tools/admin-shot.sh`. The pictures of this chapter are the pages of the invoices
 filled with a month, taken by `tools/shots.sh` (the same steps, played by Chrome without a window).
@@ -87,13 +87,6 @@ never trusted: it holds nothing the server would not give any program with the s
 With a second factor on, a right password opens the second step: the field of the code of his app, and Send.
 
 ![The second step of a sign-in: under the e-mail and the password, the field "Code of your app" and the button Send.](images/admin-second-step.png)
-
-```python
-# Django: the admin is an app of the project, its pages made on the server from the models
-INSTALLED_APPS = ["django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", ...]
-urlpatterns = [path("admin/", admin.site.urls)]
-# python manage.py createsuperuser
-```
 
 ## 2. The pages
 
@@ -315,21 +308,6 @@ support's payment is the office's payment of chapter 3 (once, with `Expect`; the
 
 ![The page Unpaid of the invoices: the bars of the unpaid sum by office, the table of the unpaid invoices, one chosen, and the question "Mark invoice … of office … paid?" with Yes and No.](images/admin-unpaid-pay.png)
 
-```python
-# Django: the same with the admin of the model, made on the server
-@admin.register(Invoice)
-class InvoiceAdmin(admin.ModelAdmin):
-    list_display = ("number", "bill_to", "status", "total")
-    list_filter = ("status", "office")
-    actions = ["mark_paid"]
-
-    @admin.action(description="Mark paid")
-    def mark_paid(self, request, queryset):
-        for inv in queryset.select_for_update():   # the webhook of the partner: by hand, after the commit or not?
-            inv.pay(by=request.user)
-# a page of one's own: a view, a template, its URL in get_urls(), the admin's CSS to look like it, a chart by a JS library
-```
-
 What the browser test plays (`examples/invoices/tools/admin-shot.sh`, Chrome without a window driven from Cesia, and
 the same in Firefox): sign in (the password a field of dots, a password input for the browser's manager), each page,
 a user chosen and disabled once asked, the table read again; an invoice's name changed in place and a total that is no
@@ -380,13 +358,6 @@ given straight to a widget of Ceres (`web.Text("…")`, `label = "…"`) shows i
 with its line. Centauri's own pages pass the same check (`tests/translated.test.ce`).
 
 ![The dashboard in French: the side bar Données, Personnes, Activité, Réglages; « Tableau de bord » and « La santé de la plateforme, en direct »; the strip « requêtes/min », « tâches en échec »; the graphs « Requêtes », « Temps de réponse », « Erreurs »; « Journal en direct ».](images/admin-dashboard-fr.png)
-
-```python
-# Django: {% translate %} in the templates and gettext in the code, makemessages then compilemessages,
-# LocaleMiddleware for the language of the request; the admin's own texts come translated with Django.
-MIDDLEWARE = [..., "django.middleware.locale.LocaleMiddleware", ...]
-LANGUAGES = [("en", "English"), ("fr", "French")]
-```
 
 ## 5. Its tests
 

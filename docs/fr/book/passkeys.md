@@ -43,13 +43,6 @@ Les codes en SHA-1 et les signatures ES256, RS256 et PS256 sont ceux d'OpenSSL :
 `ffi=crypto`, comme celles de l'app des factures. OpenSSL est chargé une fois par processus, à sa première utilisation ;
 une app qui ne se sert d'aucun d'eux n'a pas besoin de cette permission.
 
-```java
-// Spring Boot: Spring Security's passkeys (6.4 and after, with com.webauthn4j:webauthn4j-core), from Spring's docs
-http.webAuthn(w -> w.rpName("Invoices").rpId("invoices.example").allowedOrigins("https://invoices.example"));
-// Spring Security 7 asks several factors as authorities (@EnableMultiFactorAuthentication, FactorGrantedAuthority);
-// among them a password, a one-time token by mail (oneTimeTokenLogin) and a passkey; TOTP is a library's
-```
-
 ## 2. Une passkey : deux appels par cérémonie
 
 Une *passkey* est une paire de clés que garde l'appareil de l'utilisateur (iCloud Keychain, Google Password Manager,
@@ -116,12 +109,6 @@ Avec `Passkeys = off`, chacun des endpoints qui créent une passkey, ou qui conn
 est un `403` (`isOffMeansOff`) ; la liste et le retrait restent, pour qu'un utilisateur puisse encore voir et retirer ce
 qu'il a créé.
 
-```java
-// Spring Boot: webAuthn() serves POST /webauthn/register/options, /webauthn/register, /webauthn/authenticate/options
-// and /login/webauthn, and keeps the credentials in memory unless given a JdbcUserCredentialRepository and a
-// JdbcPublicKeyCredentialUserEntityRepository (6.5); a passkey is made for a user already signed in
-```
-
 ## 3. S'inscrire sans mot de passe
 
 ```text
@@ -137,10 +124,6 @@ passe : une connexion par mot de passe avec cet e-mail est un `401`, comme pour 
 (`isSignedUpWithoutPassword`). Une adresse à vérifier par mail attend son lien, comme le fait `SignUp`. Avec
 `Passwords = off`, l'inscription et la connexion par mot de passe sont un `403` (« Signing up with a password is off:
 use a passkey or a provider. », « Signing in with a password is off: ... ») (`isPasswordOff`).
-
-```java
-// Spring Boot: Spring's passkeys are made for a user signed in already; an account made by its passkey is by hand
-```
 
 ## 4. TOTP et codes de secours
 
@@ -218,11 +201,6 @@ Seule une passkey vérifiée par son appareil la saute. Les pages d'administrati
 ([les pages d'administration](admin.md)).
 
 ![La connexion des pages d'administration à sa seconde étape : l'e-mail et le mot de passe tapés, puis le champ « Code de votre app » et Envoyer.](images/admin-second-step.png)
-
-```java
-// Spring Boot: TOTP by a library (java-totp, googleauth), its secret on the user by hand, and the state between
-// the two steps in the HTTP session; Spring Security 7's multi-factor authentication asks each factor as an authority
-```
 
 ## 6. Quand un appareil est perdu
 

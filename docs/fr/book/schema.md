@@ -57,14 +57,6 @@ Module = app.Module("invoices", (* ... *) migrations = [Countries])
   propre pays (`isFilledWithoutOverwriting`). Relancé, il remplit ce qui reste : il supporte d'être lancé deux fois.
 - `apptest.Start` les lance aussi : les tests d'une app tournent donc sur son schéma migré.
 
-```java
-// Spring Boot: Flyway, a file of SQL a version, its table flyway_schema_history, a lock of the database while it
-// runs; the same expand and contract by hand, as every database without downtime asks
--- V7__clients_country.sql
-ALTER TABLE client ADD COLUMN country varchar(2);
-UPDATE client SET country = 'FR' WHERE country IS NULL;   -- one transaction over the whole table: batches by hand for a big one
-```
-
 ## 3. Sans rien arrêter : étendre, puis resserrer
 
 Une version qui change le schéma tourne un moment à côté de l'ancienne. Les workers de `cesia run --workers` (les
@@ -109,16 +101,16 @@ contient.
 | Drop | retiré tout de suite, ses faits balayés, gardés dans l'historique | `ALTER TABLE ... DROP COLUMN` | de même |
 
 En SQL, un renommage et un retrait sont faits dans la transaction du schéma, sous son verrou ; la colonne d'audit d'un
-champ renommé est renommée avec lui, et celle d'un champ retiré reste, l'historique de ses valeurs. Un type change comme
-[pgroll](https://github.com/xataio/pgroll) le change (étendre, puis resserrer) : une colonne du nouveau type à côté de
-l'ancienne, remplie par lots par la fonction, chaque ligne écrite seulement si son ancienne valeur est encore celle
-lue, pour qu'une écriture de l'ancienne version pendant ce temps ne soit jamais perdue : un passage suivant prend les
-lignes écrites depuis. Puis la bascule, en une transaction qui arrête un instant les écritures de la table : les
-dernières lignes converties, l'ancienne colonne retirée et la nouvelle qui prend son nom. Le `ALTER TABLE` de SQLite ne
-change le type d'aucune colonne : sa bascule refait la table, comme [sa documentation](https://sqlite.org/lang_altertable.html)
-le dit (section 7). Un seul processus remplit, sous un bail de 30 secondes dans la table `centauri_changes` ; les autres
-attendent sa bascule, ou prennent le bail d'un processus mort. En SQL un champ de plusieurs valeurs garde son type :
-étendez-le puis resserrez-le à la main (section 3).
+champ renommé est renommée avec lui, et celle d'un champ retiré reste, l'historique de ses valeurs. Un type change en
+étendant, puis en resserrant : une colonne du nouveau type à côté de l'ancienne, remplie par lots par la fonction,
+chaque ligne écrite seulement si son ancienne valeur est encore celle lue, pour qu'une écriture de l'ancienne version
+pendant ce temps ne soit jamais perdue : un passage suivant prend les lignes écrites depuis. Puis la bascule, en une
+transaction qui arrête un instant les écritures de la table : les dernières lignes converties, l'ancienne colonne
+retirée et la nouvelle qui prend son nom. Le `ALTER TABLE` de SQLite ne change le type d'aucune colonne : sa bascule
+refait la table, comme [sa documentation](https://sqlite.org/lang_altertable.html) le dit (section 7). Un seul processus
+remplit, sous un bail de 30 secondes dans la table `centauri_changes` ; les autres attendent sa bascule, ou prennent le
+bail d'un processus mort. En SQL un champ de plusieurs valeurs garde son type : étendez-le puis resserrez-le à la main
+(section 3).
 
 Une version de l'app plus ancienne que sa base s'arrête à son démarrage, avec ce que son champ est devenu :
 `client/City was renamed client/Town (a change of the schema): this program's schema is older than the database's:
@@ -128,9 +120,8 @@ donc la nouvelle version, puis arrêtez l'ancienne (`cesia run --workers` rempla
 
 Un kind déclaré avec un champ d'un autre type que celui de la base, sans son `Retype`, arrête le démarrage (`declared
 already as another kind of property` sur Cepheus) : Centauri ajoute quel changement donner. Gardez un seul `Retype` par
-champ : il convertit vers ce que le kind déclare maintenant. Les tests sont `isChangedOnCepheus`, `isChangedOnSqlite`
-et `isFilledOnceWhileWritten`. Construit sur `RenameField`, `AlterField` et `RemoveField` de Django (BSD), pgroll
-(Apache-2.0), la copie en ligne de gh-ost (MIT), et le changement de schéma en ligne de F1 (Rae et al., VLDB 2013),
-comme les changements de Cepheus lui-même.
+champ : il convertit vers ce que le kind déclare maintenant. Les tests sont `isChangedOnCepheus`, `isChangedOnSqlite` et
+`isFilledOnceWhileWritten`. Construit sur le changement de schéma en ligne de F1 (Rae et al., VLDB 2013), comme les
+changements de Cepheus lui-même.
 
 Ensuite : [Se connecter avec Google](google.md).

@@ -58,17 +58,6 @@ end
   facture pour un client supprimé entre-temps, quel que soit l'ordre des deux requêtes. Le handler (la fonction qui
   répond à une requête) change son `invalid` en 409 (le code « conflit »).
 
-```java
-@PostMapping @Transactional @PreAuthorize("hasRole('accountant')") @ResponseStatus(HttpStatus.CREATED)
-InvoiceOut add(@Valid @RequestBody InvoiceIn in, @AuthenticationPrincipal Principal u) {
-  var client = clients.findByIdAndOfficeId(in.client(), u.officeId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-  var office = offices.lockById(u.officeId());       // SELECT ... FOR UPDATE: invoices of one office wait for each other
-  var inv = new Invoice(); inv.office = office; inv.client = client; inv.number = ++office.lastInvoice; ...
-  for (var l : in.lines()) { var line = new Line(); line.invoice = inv; ...; inv.lines.add(line); }
-  return InvoiceOut.of(invoices.save(inv));
-}
-```
-
 ## 2. Payée une seule fois
 
 ```cesia norun
@@ -93,31 +82,17 @@ qui respecte le temps réel). L'`Expect` du second échoue, et son groupe est re
 le handler sur un conflit (3 fois au plus) ; cette fois, il lit `paid` et répond un 409. Huit paiements en même temps
 donnent un paiement et sept 409 (`isPaidOnceAtTheSameMoment`).
 
-```java
-@PostMapping("/{id}/pay") @PreAuthorize("hasRole('accountant')")
-InvoiceOut pay(@PathVariable Long id, @AuthenticationPrincipal Principal u) {
-  try {
-    return tx.run(() -> {
-      var inv = own(id, u);
-      if (inv.status.equals("paid")) throw new ResponseStatusException(HttpStatus.CONFLICT);
-      inv.status = "paid"; inv.paidAt = Instant.now();
-      return InvoiceOut.of(invoices.saveAndFlush(inv));   // @Version on the entity: optimistic locking
-    });
-  } catch (ObjectOptimisticLockingFailureException e) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
-}
-```
-
 ## 3. Qui l'a payée
 
-Chaque écriture d'un handler porte `by = r.User.Id` et `why = r.Why`, `"POST /invoices/:id/pay #4f2a1c-1794528000"` :
-la route (un endpoint, une adresse de l'API avec sa méthode HTTP, et la fonction qui y répond) et le numéro de la
-requête, que sa ligne du log (le journal où le serveur écrit chaque requête) a aussi. Cepheus garde chaque groupe pour
-toujours avec eux. « Qui a changé cette facture, et quand » est donc une question à la base, sans table d'historique à
-ajouter (Spring ajoute Hibernate Envers et une table par entité). Centauri écrit ses propres événements à côté : les
-connexions et leurs échecs, les blocages (les attentes imposées à un login après des échecs), les refus des limites (le
-nombre de requêtes permis dans un temps donné) et des autres sites, les invitations, les changements de rôles, les
-utilisateurs désactivés. Le super-admin (l'administrateur de toute la plateforme, au-dessus des tenants,
-les clients de la plateforme comme les cabinets) les lit à `GET /admin/events` ([L'administration](administration.md)).
+Chaque écriture d'un handler porte `by = r.User.Id` et `why = r.Why`, `"POST /invoices/:id/pay #4f2a1c-1794528000"` : la
+route (un endpoint, une adresse de l'API avec sa méthode HTTP, et la fonction qui y répond) et le numéro de la requête,
+que sa ligne du log (le journal où le serveur écrit chaque requête) a aussi. Cepheus garde chaque groupe pour toujours
+avec eux. « Qui a changé cette facture, et quand » est donc une question à la base, sans table d'historique à ajouter.
+Centauri écrit ses propres événements à côté : les connexions et leurs échecs, les blocages (les attentes imposées à un
+login après des échecs), les refus des limites (le nombre de requêtes permis dans un temps donné) et des autres sites,
+les invitations, les changements de rôles, les utilisateurs désactivés. Le super-admin (l'administrateur de toute la
+plateforme, au-dessus des tenants, les clients de la plateforme comme les cabinets) les lit à `GET /admin/events`
+([L'administration](administration.md)).
 
 ## 4. Ses tests
 

@@ -50,17 +50,6 @@ The job exists if and only if the write took place: no mail for an account that 
 mail is lost because the process stopped between the two (the *transactional outbox*, without its table or its loop).
 A field may name a thing new in the group, `cepheus.New(1)`: the job gets its id.
 
-```java
-// Spring Boot: @Async loses the job when the process stops; the outbox is a table, an entity, a @Scheduled poller
-// and its lock (or Spring Modulith's event publication registry), written by hand
-@Transactional public User signUp(SignUpIn in) {
-  var u = users.save(new User(in.email()));
-  outbox.save(new OutboxEvent("welcome", json(u)));   // same transaction
-  return u;
-}
-@Scheduled(fixedDelay = 1000) @SchedulerLock(name = "outbox") void drain() { /* select ... for update skip locked, send, mark */ }
-```
-
 **Who runs it.** Each process of the app has `JobWorkers` fibers (4). They wake when the ready jobs change (a
 `cepheus.Watch`) and at the next one due: nothing polls. A fiber takes a job by a group that expects it `ready` and
 writes it `running` with a lease of the kind's seconds (60), renewed every third of it while it runs: two processes
@@ -96,13 +85,6 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), Modu
   (`isSlotOfSummerTimeOnce`).
 - A slot missed while no process ran still runs when one starts, if it is no older than `late` seconds (3600).
 
-```java
-// Spring Boot: @Scheduled(cron = "0 0 6 * * *", zone = "Europe/Paris") runs on every instance; one run a slot needs
-// ShedLock (a table of locks, its provider, @SchedulerLock with lockAtMostFor), or Quartz in cluster mode (11 tables)
-@Scheduled(cron = "0 0 6 * * *", zone = "Europe/Paris") @SchedulerLock(name = "report", lockAtMostFor = "PT30M")
-void report() { offices.findWithUnpaid().forEach(o -> mails.send(o.owners(), unpaidOf(o))); }
-```
-
 The report itself writes **one mail job an office**, so that an office whose mail fails is tried again alone:
 
 ```cesia norun
@@ -136,12 +118,6 @@ tried again while the server of mail asks for later. The setting `MailUrl` says 
 in an address, a subject or a name would add a header (`Bcc:`) or a command of SMTP (`RCPT TO:`), and is refused; the
 text goes in base64, so that no line of it is read as the end of the message (`isHeaderInjectionRefused`). DKIM is the
 provider's.
-
-```java
-// Spring Boot: spring-boot-starter-mail, spring.mail.* properties, a JavaMailSender; Postmark by its own client
-@Autowired JavaMailSender sender;
-void send(String to, String subject, String text) { var m = new SimpleMailMessage(); m.setTo(to); m.setSubject(subject); m.setText(text); sender.send(m); }
-```
 
 ## 4. Its test
 

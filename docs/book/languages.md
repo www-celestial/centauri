@@ -14,11 +14,11 @@ Common Locale Data Repository, `i18n.Plural`), the language of an `Accept-Langua
 
 ## 1. A message is its English text
 
-As gettext and Django write it, a message is known by its English text, with `{Name}` where a value goes. The code
-stays readable in English, and a message no catalogue has is said in English, never as a code. A catalogue is of one
-language, `i18n.Catalog(lang, messages)`: its messages are a list of pairs, each message and its text, or its plural
-forms (`{one: ..., other: ...}`, and `By`, the name of the value that chooses the form). `i18n.Of` joins catalogues,
-of one language or of several:
+A message is known by its English text, with `{Name}` where a value goes. The code stays readable in English, and a
+message no catalogue has is said in English, never as a code. A catalogue is of one language,
+`i18n.Catalog(lang, messages)`: its messages are a list of pairs, each message and its text, or its plural forms
+(`{one: ..., other: ...}`, and `By`, the name of the value that chooses the form). `i18n.Of` joins catalogues, of one
+language or of several:
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of
@@ -80,13 +80,6 @@ modules, then the app's own (`app.Of(..., messages = ...)`): for a message in tw
 again (`isEnglishAloneUntouched`). List in `Langs` only the languages the catalogues have: a language without its
 words would get the English texts.
 
-```properties
-# Spring Boot: messages.properties and messages_fr.properties, keyed by codes (spring.messages.basename=messages)
-invoice.paid=Invoice {0} is paid already.
-# messages_fr.properties
-invoice.paid=La facture {0} est déjà payée.
-```
-
 ## 2. Saying it
 
 A handler writes its errors as it did, in English, the values in them:
@@ -111,11 +104,6 @@ app.Say(r, "{N} unpaid invoices", args = {N: 2})    (* "2 unpaid invoices", or "
 A language the catalogue lacks gives the English, filled in; `pt-BR` is served by `pt` when there is no `pt-BR`.
 `app.SayIn(env, lang, message, args)` is the same where there is no request (a job, a mail).
 
-```java
-// Spring Boot: MessageSource, with the Locale of the request
-messages.getMessage("invoice.paid", new Object[]{inv.number}, LocaleContextHolder.getLocale());
-```
-
 ## 3. The language of a request
 
 1. The account's, when the user chose one: `PUT /auth/lang {Lang: "fr"}`, one of `Langs` (another is a `422`), or `""`
@@ -125,14 +113,6 @@ messages.getMessage("invoice.paid", new Object[]{inv.number}, LocaleContextHolde
 
 A sign-up keeps the language the browser prefers among the app's as the account's (`isSignUpTakingTheBrowsersLanguage`),
 so the mails sent before any request of his are in it.
-
-```java
-// Spring Boot: an AcceptHeaderLocaleResolver with its supported locales; the language of an account, a
-// LocaleResolver of your own that reads it
-@Bean LocaleResolver localeResolver() {
-  var r = new AcceptHeaderLocaleResolver(); r.setSupportedLocales(List.of(Locale.ENGLISH, Locale.FRENCH)); r.setDefaultLocale(Locale.ENGLISH); return r;
-}
-```
 
 ## 4. The errors, translated at the door
 
@@ -147,12 +127,6 @@ $ curl -s -H 'Accept-Language: fr-FR,fr;q=0.9,en;q=0.5' -H 'Content-Type: applic
 
 (`isFrenchByTheBrowser`, with its `Content-Language: fr`.) The answers that work are the app's own: what they say, the
 app says with `app.Say`.
-
-```java
-// Spring Boot: a ProblemDetail's title and detail from the MessageSource by their codes
-// (problemDetail.title.<exception's class>, problemDetail.<exception's class>); Bean Validation's own messages in
-// French come with Hibernate Validator (ValidationMessages_fr)
-```
 
 ## 5. Mails
 
@@ -224,11 +198,6 @@ i18n.Plural("ar", 102) --> "other"
 
 In es, tr and ar, CLDR reads the value itself (its operand `n`), so a whole number written with decimals (`"1.0"`,
 `"3.0"`) takes the category of the whole number: `Plural("es", "1.0")` is `one`.
-
-```java
-// Spring Boot: MessageFormat's {0} has no plural rules of CLDR (ChoiceFormat is by ranges); ICU4J's MessageFormat has:
-new com.ibm.icu.text.MessageFormat("{0, plural, one {# facture impayée} other {# factures impayées}}", Locale.FRENCH).format(new Object[]{2});
-```
 
 ## 8. What comes with Centauri, and what a header can't do
 

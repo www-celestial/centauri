@@ -121,10 +121,9 @@ backend:
 
 ## 4. Ranked, and marked
 
-Each kind is searched with `data.Match`, by score, and the hits of all the kinds are merged by their score, as
-Elasticsearch searches several indices in one query; a tie is broken by the kind's name, then the id, so that a page
-after another, by `After` (Elasticsearch's `search_after`: the place of the last hit, not an offset), misses no hit and
-shows none twice, even as things are added.
+Each kind is searched with `data.Match`, by score, and the hits of all the kinds are merged by their score; a tie is
+broken by the kind's name, then the id, so that a page after another, by `After` (the place of the last hit, not an
+offset), misses no hit and shows none twice, even as things are added.
 
 Each hit has its title and the snippet of its best field, the field where its words are found most, each
 `{Text, Marks}`: `Marks` are the byte ranges `[start, stop]` (from 0, `stop` excluded) of the words found, which a page
@@ -209,8 +208,4 @@ cursor, which no other search takes, the limit holds, and the admin finds across
 
 ## 9. Where it comes from
 
-The endpoint follows Elasticsearch's search API (several indices in one query, hits by `_score`, `highlight` with the
-field's analyzer, `track_total_hits`, `search_after`) and Django's `contrib.postgres.search` (`SearchVector` over
-weighted fields, `SearchRank`, `SearchHeadline`). The search box is the ARIA Authoring Practices' combobox whose list
-autocompletes (W3C), and behaves as Algolia's DocSearch and InstantSearch (MIT) and the comboboxes of Radix UI and
-Headless UI (MIT). Spring Boot does it with Hibernate Search, over Lucene or Elasticsearch, a server more to run.
+The search box is the ARIA Authoring Practices' combobox whose list autocompletes (W3C).

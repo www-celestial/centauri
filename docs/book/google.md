@@ -80,27 +80,6 @@ and its issuer must be the one given.
 
 The invoices change nothing in their code: the module of the accounts serves the providers of the settings.
 
-```yaml
-# Spring Boot: spring-boot-starter-oauth2-client, and each provider in application.yml (from Spring's docs)
-spring:
-  security:
-    oauth2:
-      client:
-        registration:
-          google:
-            client-id: ${GOOGLE_ID}
-            client-secret: ${GOOGLE_SECRET}
-            scope: openid, email, profile
-          okta:
-            client-id: ${OKTA_ID}
-            client-secret: ${OKTA_SECRET}
-            scope: openid, email, profile
-        provider:
-          okta:
-            issuer-uri: https://acme.okta.com
-# Google, GitHub, Facebook and Okta have defaults (CommonOAuth2Provider); Microsoft and Apple are providers to write.
-```
-
 ## 2. The page's flow
 
 A sign-in is four steps, two of them at the provider:
@@ -134,14 +113,6 @@ Why the bounce: the cookie of the flow is `SameSite=Strict`, so the browser does
 comes from Google's site; the callback doesn't need it, since it only passes the answer on. The finish is a request of
 the app's own page, which sends it. Apple posts its answer from its site (`response_mode=form_post`): the callback
 takes that POST too (`OidcBackPost`), the one request of another site that Centauri takes, since it writes nothing.
-
-```java
-// Spring Boot: oauth2Login() serves /oauth2/authorization/{registrationId} and the callback
-// /login/oauth2/code/{registrationId}, and keeps the request of the flow in the HTTP session
-@Bean SecurityFilterChain web(HttpSecurity http) throws Exception {
-  return http.oauth2Login(Customizer.withDefaults()).build();
-}
-```
 
 ## 3. What is checked, and why
 
@@ -186,16 +157,6 @@ A refusal of the provider (`Error`) is shown only by the codes of OAuth 2.0 and 
 (`access_denied`, `login_required`...): "The provider refused: access_denied."; any other text it sent is not shown, so
 nobody puts a script or a lie in the app's mouth (`isProviderTextNotShown`).
 
-```java
-// Spring Boot checks the ID token's iss, aud, azp, exp, iat and nonce (OidcIdTokenValidator), and the signature by the
-// provider's JWKS; PKCE for a client with a secret is a customizer of the authorization request:
-var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
-resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
-http.oauth2Login(o -> o.authorizationEndpoint(a -> a.authorizationRequestResolver(resolver)));
-// Microsoft's common tenant: each token's issuer is its tenant's, a validator of your own
-// (OidcIdTokenDecoderFactory.setJwtValidatorFactory); Apple's client secret, a JWT you sign: by hand
-```
-
 ## 4. Which account
 
 The user at a provider is his `sub`. Centauri keeps an *identity* (`centauri_identity`) for each provider a user
@@ -224,20 +185,6 @@ same steps; the finish answers his `Account` without a new session, or a `409` w
 user's. `GET /auth/factors` lists his identities, and `DELETE /auth/identities/:id` unlinks one, unless it is his last
 way to sign in (no password, no passkey, no other identity): a `409` "This is your last way to sign in: add another
 first."
-
-```java
-// Spring Boot: an OidcUserService of your own finds or makes the user, links by address, and refuses an address the
-// provider doesn't vouch for; the session is Spring's (a sketch: identities, linkOrMake and authorities are yours)
-@Bean OAuth2UserService<OidcUserRequest, OidcUser> oidcUsers(UserRepo users) {
-  var standard = new OidcUserService();
-  return req -> {
-    OidcUser u = standard.loadUser(req);
-    var key = req.getClientRegistration().getRegistrationId() + "|" + u.getIssuer() + "|" + u.getSubject();
-    var account = identities.findByKey(key).map(i -> i.user).orElseGet(() -> linkOrMake(key, u));   // by hand
-    return new DefaultOidcUser(authorities(account), u.getIdToken(), u.getUserInfo());
-  };
-}
-```
 
 ## 5. Its test
 

@@ -52,19 +52,6 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), Modu
 Each is a setting, and an app that wants another way of its own sets it: a public app of strangers takes `required` and
 `neutral`; an app of a company's staff, invited one by one, can keep `off`.
 
-```java
-// Spring Boot: no e-mail check in Spring Security; an entity of tokens, a controller, a JavaMailSender, a flag on the
-// user that the UserDetails reads, and the same answer for a taken address written by hand
-@Entity class CheckToken { @Id @GeneratedValue Long id; @ManyToOne User user; String hash; Instant ends; }
-@PostMapping("/auth/signup") ResponseEntity<Void> signUp(@Valid @RequestBody SignUpIn in) {
-  if (users.existsByEmail(in.email())) { mails.send(in.email(), "Someone tried to sign up..."); return ResponseEntity.accepted().build(); }
-  var u = users.save(new User(in.email(), encoder.encode(in.password()), false));
-  var code = tokens.newFor(u);                       // keep its hash, send the code
-  mails.send(u.email, "Check your address: " + origin + "/check-email#code=" + code);
-  return ResponseEntity.accepted().build();
-}
-```
-
 ## 2. The link of the mail
 
 The sign-up writes, in one group, the user, his tenant, his membership and the job of the mail; the job makes the code,
@@ -98,17 +85,6 @@ exists. So an address with an account and one without get the same answer, after
 byte (`isPasswordSetByItsMail`). `Reset` checks the code (of the kind `reset`: a code of a check sets no password),
 sets the new password (Argon2id), marks the address checked (the mail reached it), ends **every** session of the user,
 the one a thief may hold too, and opens a new one.
-
-```java
-// Spring Boot: a PasswordResetToken entity, its controller, and the end of the sessions by Spring Session's
-// FindByIndexNameSessionRepository, by hand
-@PostMapping("/auth/reset") Account reset(@Valid @RequestBody ResetIn in, HttpServletRequest req) {
-  var t = tokens.findByHashAndKind(hash(in.code()), "reset").filter(x -> x.ends.isAfter(Instant.now())).orElseThrow(Forbidden::new);
-  t.user.password = encoder.encode(in.password()); tokens.delete(t);
-  sessions.findByPrincipalName(t.user.email).keySet().forEach(sessions::deleteById);
-  return signIn(t.user, req);
-}
-```
 
 ## 4. What it defends against
 

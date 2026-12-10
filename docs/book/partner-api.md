@@ -60,21 +60,6 @@ end
 
 The invoices change nothing in their code for it: the module of the accounts serves the keys, and the door reads them.
 
-```java
-// Spring Boot: no keys of programs in Spring Security; a filter of your own and a table of hashed keys (a sketch),
-// or OAuth 2.0's client credentials with an authorization server (Spring Authorization Server) and
-// spring-boot-starter-oauth2-resource-server for the app
-class KeyFilter extends OncePerRequestFilter {
-  protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {
-    var h = req.getHeader("Authorization");
-    if (h != null && h.regionMatches(true, 0, "Bearer ", 0, 7)) {
-      keys.check(h.substring(7)).ifPresent(k -> SecurityContextHolder.getContext().setAuthentication(new KeyAuthentication(k)));
-    }
-    chain.doFilter(req, res);
-  }
-}
-```
-
 ## 2. The program sends it
 
 ```sh
@@ -147,27 +132,12 @@ It names two ways to call one that needs a sign-in, its *security schemes*: `ses
 (section 3; `isOpenApiNoKeyForAccounts`). The document is gone in prod: give the partner the file of a test or of dev.
 
 A client for the partner's language comes from it by [openapi-generator](https://openapi-generator.tech), a tool of
-others, which our tests don't run: the commands below are its documented ones, and the document is OpenAPI 3.2.0, so
-check that your version of the generator reads it.
+others, which our tests don't run: the commands below are its documented ones, `GENERATOR` one of its list of
+generators, the partner's language. The document is OpenAPI 3.2.0, so check that your version of the generator reads it.
 
 ```sh
 curl -s http://localhost:8080/openapi.json > invoices.json
-npx @openapitools/openapi-generator-cli generate -i invoices.json -g python -o invoices-client            # Python
-npx @openapitools/openapi-generator-cli generate -i invoices.json -g typescript-fetch -o invoices-client  # TypeScript
-```
-
-```python
-# the partner's program, a sketch, not run: the generated package takes the key as a bearer token
-import os, openapi_client
-config = openapi_client.Configuration(host="https://invoices.example", access_token=os.environ["INVOICES_KEY"])
-api = openapi_client.DefaultApi(openapi_client.ApiClient(config))
-# each operation is named from its operationId ("GET /invoices"), as the generator spells names in Python
-```
-
-```java
-// Spring Boot: springdoc-openapi makes the document; the scheme of a key is declared by hand
-@SecurityScheme(name = "key", type = SecuritySchemeType.HTTP, scheme = "bearer")
-@Configuration class OpenApiConfig {}
+npx @openapitools/openapi-generator-cli generate -i invoices.json -g GENERATOR -o invoices-client
 ```
 
 ## 6. What it defends against

@@ -75,18 +75,6 @@ Cepheus : chacun dit qu'une chose a un champ d'une valeur) qu'elle écrit dans l
 d'écritures, que Cepheus applique en entier ou pas du tout). Le compte et les faits de l'app existent ensemble, ou
 aucun des deux.
 
-```java
-// Spring Boot: a SecurityFilterChain, a UserDetailsService, a PasswordEncoder, a controller of sign-up, Spring
-// Session for more than one process, and the tables of users, roles and offices
-@Bean SecurityFilterChain chain(HttpSecurity http) throws Exception {
-  return http.authorizeHttpRequests(a -> a.requestMatchers("/auth/**").permitAll().anyRequest().authenticated())
-    .formLogin(f -> f.loginProcessingUrl("/auth/signin")).logout(l -> l.logoutUrl("/auth/signout"))
-    .sessionManagement(s -> s.sessionFixation().newSession())
-    .csrf(c -> c.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())).build();
-}
-@Bean PasswordEncoder passwords() { return Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8(); }
-```
-
 ## 2. Les mots de passe
 
 Un mot de passe n'est gardé que par son hash (une empreinte : un nombre calculé à partir d'un texte, d'où on ne peut
@@ -117,9 +105,8 @@ choisissez-en un autre. » `APP_BREACHED` dit contre quoi :
   passe est aussi vérifié en minuscules, sans espaces autour.
 - `off`, le défaut en dev et en test.
 
-Les modèles sont le `HaveIBeenPwnedRestApiPasswordChecker` de Spring Security (Apache-2.0) et le
-`CommonPasswordValidator` de Django (BSD). Un refus fait un événement `breached` ; la métrique compte `found` (trouvé),
-`clean` (propre) et `unchecked` (pas vérifié).
+Un refus fait un événement `breached` ; la métrique compte `found` (trouvé), `clean` (propre) et `unchecked` (pas
+vérifié).
 
 ```cesia norun
 defn isRefusedByAList()
@@ -166,9 +153,7 @@ Une écriture d'un utilisateur connecté, par les routes des comptes, fait oubli
 serveur, dans chaque worker de `--workers` (la table des sessions est partagée par son nom, et vidée pour tous) : la
 requête suivante de chacune relit sa session (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`,
 `isRemovedMemberOut`, `isDisabledBySuper`). Une écriture qu'aucune route des comptes n'a faite est vue quand ce qui
-était gardé arrive à sa fin (`isChangeOutsideSeenWithinSessionCache`). Spring Security garde les rôles d'une session
-dans la session, depuis sa connexion : là, un rôle retiré ne compte qu'à la prochaine connexion de l'utilisateur, à
-moins que l'app ne termine elle-même ses sessions.
+était gardé arrive à sa fin (`isChangeOutsideSeenWithinSessionCache`).
 
 ```text
 Set-Cookie: __Host-sid=65581.9f2c...e41a; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure
@@ -204,11 +189,6 @@ avec ces rôles, une seule fois (`isByInvitationOnly`). L2 l'envoie par mail.
 
 Personne ne donne ni ne retire un rôle qu'il n'a pas lui-même : un admin ne fait pas d'owner, et ne retire rien à un
 owner. Un tenant garde au moins un owner (`isNoRaiseOfOwnRoles`).
-
-```java
-// Spring Boot: an Invitation entity, its repository, a controller that checks the token, the e-mail, the expiry,
-// and a role hierarchy bean: RoleHierarchyImpl.fromHierarchy("owner > admin > accountant")
-```
 
 ## 5. Contre les essais au hasard et les bots
 
@@ -246,18 +226,16 @@ La preuve de travail, du côté du client, quand une connexion répond un 428 :
 
 `APP_LIMITS=database` compte chaque limite, celles de chaque requête et celles du tableau plus haut, aussi dans la base
 de l'app, par l'API des données : Cepheus, PostgreSQL, MySQL et SQLite pareil. Un compteur par clé et par fenêtre de la
-période de la limite, comme Rack::Attack (MIT) et django-ratelimit (Apache-2.0) les gardent dans un stockage partagé ;
-le bord de la fenêtre, où des fenêtres fixes laisseraient passer deux fois la limite, est adouci par le compteur à
-fenêtre glissante de Cloudflare (la fenêtre d'avant compte pour la part que la fenêtre glissante couvre encore). La clé
-d'un compteur est un BLAKE2b avec la clé d'`APP_SECRET` : la base ne garde ni adresse ni identifiant. Un compteur part
-deux périodes après le début de sa fenêtre.
+période de la limite ; le bord de la fenêtre, où des fenêtres fixes laisseraient passer deux fois la limite, est
+adouci par le compteur à fenêtre glissante de Cloudflare (la fenêtre d'avant compte pour la part que la fenêtre
+glissante couvre encore). La clé d'un compteur est un BLAKE2b avec la clé d'`APP_SECRET` : la base ne garde ni adresse
+ni identifiant. Un compteur part deux périodes après le début de sa fenêtre.
 
 `APP_LIMITS_SYNC` dit à quel rythme chaque serveur écrit :
 
 - 1 (seconde, le défaut) : chaque serveur compte dans sa mémoire, et chaque seconde ajoute ce qu'il a compté dans la
-  base et lit les totaux des autres, comme la politique « cluster » de la limitation de débit de Kong et son
-  `sync_rate` (Apache-2.0) : une écriture par clé et par seconde ; pendant cette seconde, les serveurs peuvent laisser
-  passer ensemble ce que chacun compte avant d'avoir des nouvelles des autres.
+  base et lit les totaux des autres : une écriture par clé et par seconde ; pendant cette seconde, les serveurs
+  peuvent laisser passer ensemble ce que chacun compte avant d'avoir des nouvelles des autres.
 - 0 : chaque requête s'ajoute dans la base et lit le total, exact ; une écriture par limite et par requête.
 
 Ce que la mémoire du serveur refuse ne demande jamais rien à la base. Une base qui échoue laisse passer les requêtes
@@ -327,16 +305,15 @@ changement, leur lien qui fixe un nouveau mot de passe (`isChangeMailedOnBoth`),
 ## 8. Le compte de chacun
 
 Les droits du RGPD, comme les guides de la CNIL les demandent : voir ses données et les emporter (articles 15 et 20),
-et être oublié (article 17) ; et ce dont chaque compte a besoin à côté : son profil, et une nouvelle adresse e-mail. Les
-parcours sont ceux de django-allauth (MIT) : un changement d'adresse par un lien envoyé à la nouvelle, un avis à
-l'ancienne, une session fraîche après une connexion ou un mot de passe redonné ; la fin d'un compte et son export sont
-ceux de GitLab (MIT, sa conception) : le seul owner d'un groupe refusé tant qu'il ne l'a pas donné ou supprimé, un job
-qui efface, un export fait par un job et envoyé par mail. OWASP ASVS 4.0 V3.7.1 demande de se ré-authentifier (prouver
-de nouveau que c'est bien soi) avant chacun d'eux.
+et être oublié (article 17) ; et ce dont chaque compte a besoin en plus : son profil, et une nouvelle adresse e-mail.
+Les parcours : un changement d'adresse par un lien envoyé à la nouvelle, un avis à l'ancienne ; une session fraîche
+après une connexion ou un mot de passe redonné ; la fin d'un compte refusée au seul owner d'un tenant tant qu'il ne l'a
+pas donné ou supprimé, puis un job qui efface ; un export fait par un job et envoyé par mail. OWASP ASVS 4.0 V3.7.1
+demande de se ré-authentifier (prouver de nouveau que c'est bien soi) avant chacun d'eux.
 
 | endpoint | ce qu'il fait |
 |---|---|
-| `POST /auth/reauthenticate {Password}` ou `{Code}` | le mot de passe, ou un code du second facteur, redonné : la session est fraîche pendant `APP_REAUTH_TIME` (300 s, comme django-allauth) ; un faux compte comme une connexion ratée |
+| `POST /auth/reauthenticate {Password}` ou `{Code}` | le mot de passe, ou un code du second facteur, redonné : la session est fraîche pendant `APP_REAUTH_TIME` (300 s) ; un faux compte comme une connexion ratée |
 | `GET /auth/profile`, `PATCH /auth/profile` | le nom, l'adresse, la langue, et les champs de la personne de l'app ; un champ que l'app dit sensible demande une session fraîche |
 | `POST /auth/email {Email}` | une session fraîche, puis un lien à la nouvelle adresse (`APP_EMAIL_TIME`, une heure) ; l'adresse ne change que quand il sert |
 | `POST /auth/email/confirm {Code}` | le code de ce lien : l'adresse change, un avis part à l'ancienne |

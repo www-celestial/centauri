@@ -48,17 +48,6 @@ The first message of a show is its answer, `{Show, Group, Rows}`; each next one 
 Removed}`. When the front's page sends its shows in its hello (the protocol 2 of `std/live`, to come), the same check
 reads them there.
 
-```java
-// Spring Boot: spring-boot-starter-websocket with STOMP, a @MessageMapping, a SimpMessagingTemplate that each write
-// must call, and a broker (RabbitMQ or Redis) between the instances, or each server tells only its own pages
-@Transactional public InvoiceOut pay(long id, Principal u) {
-  var inv = ...; inv.status = "paid";
-  messaging.convertAndSend("/topic/offices/" + u.officeId() + "/unpaid", new Removed(inv.id));   // and if the commit fails?
-  return InvoiceOut.of(inv);
-}
-@Bean MessageBrokerRegistry broker(MessageBrokerRegistry r) { r.enableStompBrokerRelay("/topic").setRelayHost("rabbitmq"); return r; }
-```
-
 ## 2. No broker: the writes are the events
 
 A show is a `cepheus.Watch`: Cepheus computes its changes from the writes, whichever process of whichever server made

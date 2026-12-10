@@ -85,27 +85,6 @@ mémoire du processus. Son émetteur doit être celui donné.
 
 L'app des factures ne change rien à son code : le module des comptes sert les fournisseurs des réglages.
 
-```yaml
-# Spring Boot: spring-boot-starter-oauth2-client, and each provider in application.yml (from Spring's docs)
-spring:
-  security:
-    oauth2:
-      client:
-        registration:
-          google:
-            client-id: ${GOOGLE_ID}
-            client-secret: ${GOOGLE_SECRET}
-            scope: openid, email, profile
-          okta:
-            client-id: ${OKTA_ID}
-            client-secret: ${OKTA_SECRET}
-            scope: openid, email, profile
-        provider:
-          okta:
-            issuer-uri: https://acme.okta.com
-# Google, GitHub, Facebook and Okta have defaults (CommonOAuth2Provider); Microsoft and Apple are providers to write.
-```
-
 ## 2. Le parcours de la page
 
 Une connexion se fait en quatre étapes, dont deux chez le fournisseur :
@@ -144,14 +123,6 @@ vient du site de Google ; le callback n'en a pas besoin, puisqu'il ne fait que p
 de la page de l'app elle-même, et celle-ci envoie le cookie. Apple poste sa réponse depuis son site
 (`response_mode=form_post`) : le callback accepte aussi ce POST (`OidcBackPost`). C'est la seule requête venue d'un
 autre site que Centauri accepte, puisqu'il n'écrit rien.
-
-```java
-// Spring Boot: oauth2Login() serves /oauth2/authorization/{registrationId} and the callback
-// /login/oauth2/code/{registrationId}, and keeps the request of the flow in the HTTP session
-@Bean SecurityFilterChain web(HttpSecurity http) throws Exception {
-  return http.oauth2Login(Customizer.withDefaults()).build();
-}
-```
 
 ## 3. Ce qui est vérifié, et pourquoi
 
@@ -201,16 +172,6 @@ Un refus du fournisseur (`Error`) n'est montré que par les codes d'OAuth 2.0 et
 `login_required`...) : « The provider refused: access_denied. » ; tout autre texte qu'il a envoyé n'est pas montré, pour
 que personne ne mette un script ou un mensonge dans la bouche de l'app (`isProviderTextNotShown`).
 
-```java
-// Spring Boot checks the ID token's iss, aud, azp, exp, iat and nonce (OidcIdTokenValidator), and the signature by the
-// provider's JWKS; PKCE for a client with a secret is a customizer of the authorization request:
-var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
-resolver.setAuthorizationRequestCustomizer(OAuth2AuthorizationRequestCustomizers.withPkce());
-http.oauth2Login(o -> o.authorizationEndpoint(a -> a.authorizationRequestResolver(resolver)));
-// Microsoft's common tenant: each token's issuer is its tenant's, a validator of your own
-// (OidcIdTokenDecoderFactory.setJwtValidatorFactory); Apple's client secret, a JWT you sign: by hand
-```
-
 ## 4. Quel compte
 
 L'utilisateur chez un fournisseur, c'est son `sub`. Centauri garde une *identité* (`centauri_identity`) pour chaque
@@ -242,20 +203,6 @@ puis les mêmes étapes. La fin répond son `Account` sans nouvelle session, ou 
 d'un autre utilisateur. `GET /auth/factors` liste ses identités, et `DELETE /auth/identities/:id` en délie une, sauf si
 c'est sa dernière façon de se connecter (pas de mot de passe, pas de passkey, la clé d'accès gardée par l'appareil qui
 remplace le mot de passe, pas d'autre identité) : un `409` « This is your last way to sign in: add another first. »
-
-```java
-// Spring Boot: an OidcUserService of your own finds or makes the user, links by address, and refuses an address the
-// provider doesn't vouch for; the session is Spring's (a sketch: identities, linkOrMake and authorities are yours)
-@Bean OAuth2UserService<OidcUserRequest, OidcUser> oidcUsers(UserRepo users) {
-  var standard = new OidcUserService();
-  return req -> {
-    OidcUser u = standard.loadUser(req);
-    var key = req.getClientRegistration().getRegistrationId() + "|" + u.getIssuer() + "|" + u.getSubject();
-    var account = identities.findByKey(key).map(i -> i.user).orElseGet(() -> linkOrMake(key, u));   // by hand
-    return new DefaultOidcUser(authorities(account), u.getIdToken(), u.getUserInfo());
-  };
-}
-```
 
 ## 5. Son test
 

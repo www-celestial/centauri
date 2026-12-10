@@ -13,9 +13,6 @@ What it uses: nothing to write. Every page of Ceres with a live screen gets it, 
 them, [below](#7-the-settings). What is new for a handler is `app.Unchanged`, for a change that must not overwrite
 another, and for a program, `client.Upload` and `client.Download`.
 
-What it does is what Socket.IO calls *connection state recovery*, SignalR *stateful reconnect* and MQTT *persistent
-sessions*: a drop of seconds to minutes is invisible. Most frameworks give none of it built in: [the giants](#9-beside-the-others).
-
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from a page and from the admin
    pages, unknown here. *)
@@ -229,39 +226,7 @@ The tests cut the network for real, three ways:
   network cut by Chrome's offline mode, by a proxy that drops every TCP connection as a change goes, and by a restart
   of the app on the same database. The pictures of this chapter are its own.
 
-## 9. Beside the others
-
-| | a drop of seconds | a page's actions during it | live views | uploads |
-|---|---|---|---|---|
-| Centauri | the screen kept, frames replayed from the last one the page has | kept in order, each with its key: run once | nothing missed, nothing twice; else reloaded, and said | go on from the bytes held |
-| Socket.IO 4.6+ | *connection state recovery*, off by default, 2 min: packets replayed from an offset | its emits buffered while disconnected, sent again, no key: may run twice | as its packets | nothing built in |
-| SignalR (.NET 8+) | *stateful reconnect*, opt in, up to 100,000 bytes buffered on each side, acked by sequence | buffered as its messages, no key: a server restart loses them | as its messages | nothing built in |
-| MQTT | *persistent sessions* (clean start 0), QoS 1 and 2 by packet ids | QoS 1: at least once; QoS 2: exactly once, per broker | as its messages | not its business |
-| Firestore | offline persistence | writes queued, applied later, last write wins: no conflict shown | from its cache | Cloud Storage resumable uploads |
-| Workbox | Background Sync | failed POSTs queued in IndexedDB, replayed when the browser's Background Sync fires (Chromium), else when the service worker starts again; no key | not its business | not its business |
-| Phoenix LiveView | reconnects, remounts the view, recovers its forms | none queued: lost while away | the view mounted again, no replay | `allow_upload`, no resume |
-| Spring Boot, Django, Rails | nothing built in | nothing built in | nothing built in | nothing built in |
-
-With Spring Boot, each piece is written by hand: a filter that keeps the `Idempotency-Key`s (a table, a Redis), a
-client that retries with the same key, a STOMP broker relay for messages kept, an ETag on each resource:
-
-```java
-@Component class IdempotencyFilter extends OncePerRequestFilter {
-  @Autowired StringRedisTemplate redis;
-  protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws IOException, ServletException {
-    var key = req.getHeader("Idempotency-Key");
-    if (key == null || req.getMethod().equals("GET")) { chain.doFilter(req, res); return; }
-    var scoped = "once:" + SecurityContextHolder.getContext().getAuthentication().getName() + ":" + key;
-    if (!redis.opsForValue().setIfAbsent(scoped, "running", Duration.ofDays(1))) { res.sendError(409); return; }
-    // ... keep the answer, give it again, let the key go on a 5xx, compare the body's hash (422) ...
-  }
-}
-```
-
-and nothing of a page's side: the reconnection, the queue of actions, the line that says it, the resume of a live
-view.
-
-## 10. What QUIC adds, and when it falls back
+## 9. What QUIC adds, and when it falls back
 
 *QUIC* (RFC 9000) is a transport over UDP where TCP is one over IP: *HTTP/3* (RFC 9114) runs on it, and *WebTransport*
 gives a page a channel over it, as WebSocket does over TCP. Two settings turn them on, beside TCP, never in its place:

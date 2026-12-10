@@ -38,13 +38,6 @@ The codes of SHA-1 and the signatures of ES256, RS256 and PS256 are OpenSSL's: t
 those of the invoices do. It is loaded once a process, at its first use; an app that uses none of them needs no such
 permission.
 
-```java
-// Spring Boot: Spring Security's passkeys (6.4 and after, with com.webauthn4j:webauthn4j-core), from Spring's docs
-http.webAuthn(w -> w.rpName("Invoices").rpId("invoices.example").allowedOrigins("https://invoices.example"));
-// Spring Security 7 asks several factors as authorities (@EnableMultiFactorAuthentication, FactorGrantedAuthority);
-// among them a password, a one-time token by mail (oneTimeTokenLogin) and a passkey; TOTP is a library's
-```
-
 ## 2. A passkey: two calls a ceremony
 
 A *passkey* is a pair of keys that the user's device keeps (iCloud Keychain, Google Password Manager, Windows Hello, a
@@ -106,12 +99,6 @@ takes one away, unless it is his last way to sign in (`409`, `isLastWayKept`). W
 the endpoints that make a passkey or sign in or up with one is a `403` (`isOffMeansOff`); the list and the
 removal stay, so a user can still see and take away what he made.
 
-```java
-// Spring Boot: webAuthn() serves POST /webauthn/register/options, /webauthn/register, /webauthn/authenticate/options
-// and /login/webauthn, and keeps the credentials in memory unless given a JdbcUserCredentialRepository and a
-// JdbcPublicKeyCredentialUserEntityRepository (6.5); a passkey is made for a user already signed in
-```
-
 ## 3. Signing up without a password
 
 ```text
@@ -125,10 +112,6 @@ group, without a password: a sign-in by password with that e-mail is a `401`, as
 (`isSignedUpWithoutPassword`). An address to check by mail waits for its link, as `SignUp` does. With `Passwords =
 off`, signing up and in by password are a `403` ("Signing up with a password is off: use a passkey or a provider.",
 "Signing in with a password is off: ...") (`isPasswordOff`).
-
-```java
-// Spring Boot: Spring's passkeys are made for a user signed in already; an account made by its passkey is by hand
-```
 
 ## 4. TOTP and recovery codes
 
@@ -197,11 +180,6 @@ an address (`isPasskeyAndTwoFactor`), a new password by the link of a mail (`isA
 admin pages ask it too, at their sign-in ([the admin pages](admin.md)).
 
 ![The sign-in of the admin pages at its second step: the e-mail and the password typed, then the field "Code of your app" and Send.](images/admin-second-step.png)
-
-```java
-// Spring Boot: TOTP by a library (java-totp, googleauth), its secret on the user by hand, and the state between
-// the two steps in the HTTP session; Spring Security 7's multi-factor authentication asks each factor as an authority
-```
 
 ## 6. When a device is lost
 

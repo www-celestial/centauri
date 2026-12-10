@@ -32,8 +32,7 @@ migration of the app, `app.Retype`, as a rename and a drop are ([Change the sche
 says: `file:files` by default (a folder beside the app), or `s3://KEY:SECRET@bucket/prefix?region=eu-west-3` (AWS, or
 any server of S3's API with `&endpoint=https://...`).
 
-Spring Boot does the same with `spring.datasource.url` and Hibernate's `ddl-auto=update`; here there is nothing else to
-set, and no driver to add.
+There is nothing else to set, and no driver to add.
 
 ## 2. The data API
 
@@ -83,15 +82,15 @@ statuses (409 for a conflict).
 | OWL (`Same`), SPARQL | yes | no | no | no |
 | `data.Transaction`, `data.Sql` | no | yes | yes | yes |
 
-What a backend can't do is an `Err` of `Code` `"unavailable"` that says why, never a silent difference. The audit
-table of a kind, `invoice__history`, keeps each change of a thing as django-simple-history keeps it: the fields after
-it, the group, when, by whom and why. `Erase` destroys the key of an owner: no file sealed with it can be read again,
-from the folder, the bucket or a copy of them. `Erase(id, db, kind = K)` erases a thing, the right to be forgotten: on
-Cepheus its facts leave the journal, the runs and a replica's copy at the next compaction; on SQL its row is deleted as
-`Delete` deletes it, with the things a `cascade` takes, and their rows of the audit table before it go in the same
-transaction (the row of the erasure stays, its fields empty: who, when and why), the key of each that owns files
-destroyed. The end of an account uses it ([sign up and sign in](sign-up.md#8-the-users-own-account)). Rules on SQL are right, and slower than on Cepheus as the database grows:
-each group asks every rule again.
+What a backend can't do is an `Err` of `Code` `"unavailable"` that says why, never a silent difference. The audit table
+of a kind, `invoice__history`, keeps each change of a thing: the fields after it, the group, when, by whom and why.
+`Erase` destroys the key of an owner: no file sealed with it can be read again, from the folder, the bucket or a copy of
+them. `Erase(id, db, kind = K)` erases a thing, the right to be forgotten: on Cepheus its facts leave the journal, the
+runs and a replica's copy at the next compaction; on SQL its row is deleted as `Delete` deletes it, with the things a
+`cascade` takes, and their rows of the audit table before it go in the same transaction (the row of the erasure stays,
+its fields empty: who, when and why), the key of each that owns files destroyed. The end of an account uses it
+([sign up and sign in](sign-up.md#8-the-users-own-account)). Rules on SQL are right, and slower than on Cepheus as the
+database grows: each group asks every rule again.
 
 Each kind is a table, `client`, its fields columns in small letters with `_` (`paid_at`), a field of many values a table
 of its own (`client__tags`), a date in milliseconds, money in cents (its scale): the tables are plain enough for a
@@ -115,7 +114,7 @@ digits; the tables stay there after the run, to drop.
 ## 5. The first launch
 
 In production, with `APP_SETTINGS_FILE` and no database, the app doesn't stop: it serves its setup page, and prints the
-address with a code, once, as Jupyter prints its token:
+address with a code, once:
 
 ```text
 $ APP_PROFILE=prod APP_SETTINGS_FILE=/var/lib/invoices/settings.ce cesia do serve
@@ -124,10 +123,10 @@ centauri: the first launch. Open the setup page, which writes /var/lib/invoices/
     http://127.0.0.1:8080/setup?code=5d0c2e7b19a4f3c86e21b0d9a7f4c3e1
 ```
 
-The page, as Gitea's install page, asks for the database (with a button that tests the connection and makes its
-tables), the first administrator (his e-mail and password), the name of the site, its public address and its
-language. Without the code, or with a wrong one, it answers 403; after 20 wrong codes it takes none. Once sent, it
-writes the file, with a new `Secret`, and the app starts on it. `APP_SETUP=on` shows the page again.
+The page asks for the database (with a button that tests the connection and makes its tables), the first administrator
+(his e-mail and password), the name of the site, its public address and its language. Without the code, or with a wrong
+one, it answers 403; after 20 wrong codes it takes none. Once sent, it writes the file, with a new `Secret`, and the app
+starts on it. `APP_SETUP=on` shows the page again.
 
 The file is the one source of the settings beside the environment, which overrides it: a container or a script writes
 the same file, or the same variables, and never needs the page.
@@ -154,16 +153,12 @@ large one, the app stopped:
 APP_MOVE_TO=postgres://invoices@db/invoices cesia do move
 ```
 
-Each thing is read and written through `data.Move`, as Django's `dumpdata` then `loaddata`: its fields, then its files
-(read, then sealed again with the keys of the new database), then its links. On SQL, the things keep their ids; on
-Cepheus they get new ones and the links follow. The file of settings then names the new database, which the app uses
-from its next start. The history stays with the old database.
+Each thing is read and written through `data.Move`: its fields, then its files (read, then sealed again with the keys of
+the new database), then its links. On SQL, the things keep their ids; on Cepheus they get new ones and the links follow.
+The file of settings then names the new database, which the app uses from its next start. The history stays with the old
+database.
 
 ## 7. Where it comes from
 
-The SQL side follows Django's backends (`django/db/backends`, BSD) for the types and the schema made at the start,
-SQLAlchemy's dialects (MIT) for the quoting of each database, Ecto's adapters (Apache-2.0) for a write as one
-transaction, and Mozilla's Mentat (Apache-2.0) for Datalog compiled to SQL; the audit tables are those of
-django-simple-history (BSD); the setup page is Gitea's install page (MIT), and its code Jupyter's token (BSD); the move
-is `manage.py dumpdata` and `loaddata`. The full-text search is each database's own: PostgreSQL's chapter 12, MySQL's
-`FULLTEXT`, SQLite's FTS5, and on Cepheus its own (BM25F); S3's requests are signed by AWS's Signature Version 4.
+The full-text search is each database's own: PostgreSQL's chapter 12, MySQL's `FULLTEXT`, SQLite's FTS5, and on Cepheus
+its own (BM25F); S3's requests are signed by AWS's Signature Version 4.

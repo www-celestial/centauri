@@ -9,14 +9,12 @@ un événement d'un **incident**, gardé dans Cepheus à côté des données de 
 montrent sous **Activité > Incidents**. Deux réglages comptent : `APP_VERSION`, la version qui tourne, et `APP_ISSUES`,
 allumé par défaut.
 
-Quelques mots d'abord. Un **incident** (une *issue*, en anglais, le mot de Sentry) est l'ensemble des événements d'un
+Quelques mots d'abord. Un **incident** (une *issue*, en anglais) est l'ensemble des événements d'un
 même bug : la même erreur, rencontrée mille fois, est un incident de mille événements, pas mille lignes de log. Ce qui
 distingue deux événements d'un même bug de deux bugs est l'**empreinte** d'une erreur (sa *fingerprint*), un court
 hachage de ce qui ne change pas d'un événement à l'autre (section 2). Un incident est **résolu** quand quelqu'un dit
 que le bug est corrigé ; il est **revenu** (*regressed*, une régression) quand un événement arrive d'une version qui
-devrait avoir la correction. Un **déploiement** (*deploy*) est le démarrage d'une nouvelle version de l'app. Sentry et
-GlitchTip, les outils de suivi des erreurs les plus connus, emploient les mêmes mots ;
-[la section 9](#9-à-côté-de-sentry-et-glitchtip) dit ce que chacun fait mieux.
+devrait avoir la correction. Un **déploiement** (*deploy*) est le démarrage d'une nouvelle version de l'app.
 
 ## 1. Une erreur en production, et son incident
 
@@ -238,30 +236,6 @@ Chaque menace avec son test, dans `tests/issues.test.ce` :
 | un tenant qui lit les incidents de la plateforme | chaque endpoint du rôle super ; le propriétaire d'un tenant reçoit 403 | `isForTheSuperAdminsOnly` ; admin `isEveryEndpointForSuperOnly` |
 | un bug dans l'enregistreur lui-même | il tourne surveillé : un bug est écrit dans le log, compté, et il repart sur le même canal | `isFloodBounded` et les autres passent par lui |
 
-## 9. À côté de Sentry et GlitchTip
-
-Une requête qui répond ne paie rien pour les incidents ; une erreur paie son masquage, son empreinte et sa part des
-écritures, une fois. Sur des erreurs réalistes pleines de nombres, d'identifiants, de clés entre guillemets, d'adresses
-et de jetons, Centauri fait un incident par bug ; les règles de paramétrage de Sentry séparent une clé entre guillemets,
-un jeton ou un identifiant comme `user42` en incidents à part, et GlitchTip, qui hache le titre tel qu'il est arrivé,
-fait un incident par événement.
-
-| | Centauri | Sentry auto-hébergé | GlitchTip |
-|---|---|---|---|
-| ce qui tourne | rien de plus : les processus de l'app et son Cepheus | une quarantaine de conteneurs (Kafka, ClickHouse, Snuba, Relay, Symbolicator, Redis, PostgreSQL...) | Django et PostgreSQL 14+, Valkey en option |
-| ses besoins documentés | les kinds des incidents dans la base de l'app | 4 cœurs, 16 Go de RAM et 16 Go de swap, 20 Go de disque | 512 Mo de RAM (256 Mo tout en un) |
-| une requête sans erreur | rien (une valeur dans les options du serveur) | rien sur le serveur, un SDK dans l'app | de même |
-| le regroupement | type, fichier de l'app, message masqué | d'abord les cadres de l'app dans la pile, puis type et valeur paramétrés ; une IA (Seer) fusionne les incidents proches | titre, coupable (*culprit*) et type, tels qu'ils sont arrivés |
-| résolu dans une version, régressions | oui, avec la preuve de la correction sur les requêtes des routes | oui, et résolu dans un commit | oui |
-| données personnelles | masquées avant d'être gardées, des deux côtés | nettoyées sur le serveur par ses règles | telles que le SDK les a envoyées |
-
-Là où ils gagnent : ils prennent les erreurs de n'importe quel programme, dans n'importe quel langage, par les SDK de
-Sentry, un seul outil pour beaucoup d'apps ; Sentry regroupe par les fonctions d'une pile et lit les source maps et les
-fichiers de débogage, relie un incident au commit qui l'a fait, et a des années d'intégrations (Slack, Jira, GitHub) ;
-GlitchTip surveille aussi la disponibilité. Les incidents de Centauri sont pour une app de Centauri : aucun service à
-faire tourner, la preuve d'une correction tirée des requêtes de l'app elle-même, et le même incident pour un bug
-rencontré par une page et par son serveur.
-
 ## Pour aller plus loin
 
 - James A. Hanley et Abby Lippman-Hand, *If nothing goes wrong, is everything all right? Interpreting zero
@@ -270,6 +244,3 @@ rencontré par une page et par son serveur.
   cardinality estimation algorithm*, AofA 2007 : les utilisateurs comptés au-delà de 64.
 - Charles Masson, Jee E. Rim et Homin K. Lee, *DDSketch: a fast and fully-mergeable quantile sketch with
   relative-error guarantees*, PVLDB 12(12), 2019 : le p99 des routes.
-- Sentry, [Event grouping](https://docs.sentry.io/concepts/data-management/event-grouping/) et
-  [Issue states](https://docs.sentry.io/product/issues/states-triage/) ; GlitchTip,
-  [ses sources](https://gitlab.com/glitchtip/glitchtip-backend) (`apps/event_ingest`).

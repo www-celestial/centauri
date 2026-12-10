@@ -196,9 +196,8 @@ changement d'`APP_SECRET`, et des limites partagées par les serveurs.
 
 Chaque clé de l'app vient d'`APP_SECRET` : les secrets de TOTP et ceux des endpoints des webhooks, scellés dans la base
 (chiffrés et authentifiés), les codes de secours gardés en BLAKE2b avec une clé (un hash qu'on ne peut refaire sans la
-clé), les curseurs des pages, les challenges de la preuve de travail, les adresses signées des images. Un nouveau
-secret seul les rendrait tous illisibles d'un coup. `APP_SECRET_OLD` donne les secrets d'avant, séparés par des
-virgules, comme le font `SECRET_KEY_FALLBACKS` de Django et les rotations des chiffreurs de messages de Rails : ce
+clé), les curseurs des pages, les challenges de la preuve de travail, les adresses signées des images. Un nouveau secret
+seul les rendrait tous illisibles d'un coup. `APP_SECRET_OLD` donne les secrets d'avant, séparés par des virgules : ce
 qu'un ancien secret a scellé ou signé s'ouvre encore, et tout ce qui est nouveau est scellé et signé sous le nouveau
 seulement. À son démarrage, un processus qui a `APP_SECRET_OLD` scelle à nouveau sous le nouveau secret chaque valeur
 qu'un ancien a scellée (`app.Reseal` ; chaque écriture attend la valeur qu'elle a lue, si bien que tous les processus

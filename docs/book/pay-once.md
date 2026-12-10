@@ -52,17 +52,6 @@ end
 - The rule `NoInvoiceOfDeleted` of the kinds (a `cepheus.Never`) refuses an invoice for a client deleted meanwhile,
   whatever the order of the two requests: the handler turns its `invalid` into a 409.
 
-```java
-@PostMapping @Transactional @PreAuthorize("hasRole('accountant')") @ResponseStatus(HttpStatus.CREATED)
-InvoiceOut add(@Valid @RequestBody InvoiceIn in, @AuthenticationPrincipal Principal u) {
-  var client = clients.findByIdAndOfficeId(in.client(), u.officeId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-  var office = offices.lockById(u.officeId());       // SELECT ... FOR UPDATE: invoices of one office wait for each other
-  var inv = new Invoice(); inv.office = office; inv.client = client; inv.number = ++office.lastInvoice; ...
-  for (var l : in.lines()) { var line = new Line(); line.invoice = inv; ...; inv.lines.add(line); }
-  return InvoiceOut.of(invoices.save(inv));
-}
-```
-
 ## 2. Paid once
 
 ```cesia norun
@@ -85,28 +74,13 @@ after the other (they are strictly serializable), the second's `Expect` fails, i
 `app.Retry` runs the handler again on a conflict (3 times at most); this time it reads `paid` and answers 409. Eight
 payments at once give one payment and seven 409 (`isPaidOnceAtTheSameMoment`).
 
-```java
-@PostMapping("/{id}/pay") @PreAuthorize("hasRole('accountant')")
-InvoiceOut pay(@PathVariable Long id, @AuthenticationPrincipal Principal u) {
-  try {
-    return tx.run(() -> {
-      var inv = own(id, u);
-      if (inv.status.equals("paid")) throw new ResponseStatusException(HttpStatus.CONFLICT);
-      inv.status = "paid"; inv.paidAt = Instant.now();
-      return InvoiceOut.of(invoices.saveAndFlush(inv));   // @Version on the entity: optimistic locking
-    });
-  } catch (ObjectOptimisticLockingFailureException e) { throw new ResponseStatusException(HttpStatus.CONFLICT); }
-}
-```
-
 ## 3. Who paid it
 
 Every write of a handler carries `by = r.User.Id` and `why = r.Why`, `"POST /invoices/:id/pay #4f2a1c-1794528000"`: the
-route and the number of the request, which its line of the log has too. Cepheus keeps every group for good with them,
-so "who changed this invoice, and when" is a question to the database, with no table of history to add (Spring adds
-Hibernate Envers and a table per entity). Centauri writes its own events beside: sign-ins and their failures,
-lockouts, refusals of limits and of other sites, invitations, changes of roles, users disabled; the super-admin reads
-them at `GET /admin/events` ([The administration](administration.md)).
+route and the number of the request, which its line of the log has too. Cepheus keeps every group for good with them, so
+"who changed this invoice, and when" is a question to the database, with no table of history to add. Centauri writes its
+own events beside: sign-ins and their failures, lockouts, refusals of limits and of other sites, invitations, changes of
+roles, users disabled; the super-admin reads them at `GET /admin/events` ([The administration](administration.md)).
 
 ## 4. Its tests
 

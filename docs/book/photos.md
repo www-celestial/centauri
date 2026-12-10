@@ -269,30 +269,4 @@ widget of an image yet: an image opens in the browser's own tab, and the table s
 
 A wrong setting stops the start with its reason (`APP_IMAGE_WIDTHS=160,abc`, a format no encoder writes).
 
-## Beside the others
-
-```ruby
-# Rails, Active Storage: variants made at the first request of their URL (signed with the app's secret), or in a job
-# with preprocessed, by image_processing on libvips or ImageMagick in the app's process; the type by Marcel (its bytes,
-# then its name)
-class User < ApplicationRecord
-  has_one_attached :avatar do |a|
-    a.variant :thumb, resize_to_limit: [160, 160], format: :webp, preprocessed: true
-  end
-end
-# <%= image_tag user.avatar.variant(:thumb) %>: one size, one format; srcset and <picture> written by hand
-```
-
-```javascript
-// Next.js, next/image: a srcset of widths, WebP or AVIF by Accept (images.formats), made at the first request by sharp
-// in the server's process; any width of deviceSizes and imageSizes for anyone (no signature); blurDataURL is an LQIP
-<Image src={user.photoUrl} alt="Ana" width={96} height={96} sizes="96px" placeholder="blur" blurDataURL={user.lqip} />
-```
-
-Both decode in the process that serves the app, where a flaw of a decoder is a flaw of the server; Centauri decodes in
-a walled worker. Active Storage makes the sizes the app declares, Next.js any of its widths for any client, Centauri the
-listed ones by a job and the others only at an address it signed. imgproxy, a server of its own beside the app, signs
-its addresses as Centauri does, and has the same walls only if you build them around it. Their speed is not measured
-here.
-
 Next: back to [the index](index.md).

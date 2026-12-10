@@ -12,8 +12,7 @@ A few words first. An **issue** is every event of one bug: the same error, met a
 thousand events, not a thousand lines of log. What tells two events of one bug from two bugs is the **fingerprint** of
 an error, a short hash of what does not change from one event to the next (section 2). An issue is **resolved** when
 someone says the bug is fixed; it **regressed** when an event of a version that should have the fix comes again. A
-**deploy** is the start of a new version of the app. Sentry and GlitchTip, the best known trackers of errors, use the
-same words; [section 9](#9-beside-sentry-and-glitchtip) says what each does better.
+**deploy** is the start of a new version of the app.
 
 ## 1. An error in production, and its issue
 
@@ -219,28 +218,6 @@ Each threat with its test, in `tests/issues.test.ce`:
 | a tenant reading the platform's issues | every endpoint of the role super; a tenant's owner gets 403 | `isForTheSuperAdminsOnly`; admin `isEveryEndpointForSuperOnly` |
 | a bug in the recorder itself | it runs supervised: a bug is logged, counted, and it starts again on the same channel | `isFloodBounded` and the rest run through it |
 
-## 9. Beside Sentry and GlitchTip
-
-A request that answers pays nothing for the issues; an error pays its masking, its fingerprint and its share of the
-writes, once. On real-looking errors full of numbers, ids, quoted keys, addresses and tokens, Centauri makes one issue a
-bug; the rules of Sentry's parameterization split a quoted key, a token or an id like `user42` into issues of their
-own, and GlitchTip, which hashes the title as it came, makes one issue an event.
-
-| | Centauri | Sentry self-hosted | GlitchTip |
-|---|---|---|---|
-| what runs | nothing more: the app's own processes and its Cepheus | about 40 containers (Kafka, ClickHouse, Snuba, Relay, Symbolicator, Redis, PostgreSQL...) | Django and PostgreSQL 14+, Valkey optional |
-| its documented needs | the issues' kinds in the app's database | 4 cores, 16 GB of RAM and 16 GB of swap, 20 GB of disk | 512 MB of RAM (256 MB all in one) |
-| a request with no error | nothing (a value in the server's options) | nothing on the server, an SDK in the app | the same |
-| grouping | kind, the file of the app, the message masked | the stack's in-app frames first, then type and value parameterized; an AI (Seer) merges near issues | title, culprit and type, as they came |
-| resolved in a version, regressions | yes, with the proof of the fix on the routes' requests | yes, and resolved in a commit | yes |
-| personal data | masked before it is kept, both sides | scrubbed on the server by its rules | as the SDK sent it |
-
-Where they win: they take errors from any program in any language through Sentry's SDKs, one tracker for many apps;
-Sentry groups by the functions of a stack and reads source maps and debug files, ties an issue to the commit that made
-it, and has years of integrations (Slack, Jira, GitHub); GlitchTip watches uptime too. Centauri's issues are for an app
-of Centauri: no service to run, the proof of a fix from the app's own requests, and the same issue for a bug met by a
-page and by its server.
-
 ## Further reading
 
 - James A. Hanley and Abby Lippman-Hand, *If nothing goes wrong, is everything all right? Interpreting zero
@@ -249,6 +226,3 @@ page and by its server.
   cardinality estimation algorithm*, AofA 2007: the users counted past 64.
 - Charles Masson, Jee E. Rim and Homin K. Lee, *DDSketch: a fast and fully-mergeable quantile sketch with
   relative-error guarantees*, PVLDB 12(12), 2019: the p99 of the routes.
-- Sentry, [Event grouping](https://docs.sentry.io/concepts/data-management/event-grouping/) and
-  [Issue states](https://docs.sentry.io/product/issues/states-triage/); GlitchTip,
-  [its sources](https://gitlab.com/glitchtip/glitchtip-backend) (`apps/event_ingest`).

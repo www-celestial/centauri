@@ -72,17 +72,6 @@ après le backoff des jobs (une pause tirée au hasard, plus longue à chaque é
 mort, et visible (`isSentSignedAndTriedAgain`). Un `410 Gone` éteint l'endpoint (`isGoneTurnedOff`). Une adresse d'un
 réseau privé est morte tout de suite, son serveur jamais atteint (`isPrivateEndpointDeadAtOnce`).
 
-```java
-// Spring Boot: no webhooks; an entity of endpoints, an outbox (chapter 7), a RestClient, the HMAC by javax.crypto,
-// Spring Retry's @Retryable, and the checks of addresses by hand (or Svix, a service)
-@Retryable(maxAttempts = 8, backoff = @Backoff(delay = 1000, multiplier = 2, random = true))
-void send(Endpoint e, Message m) {
-  var ts = Instant.now().getEpochSecond(); var body = json(m);
-  var sig = "v1," + base64(hmac(key(e.secret), m.id + "." + ts + "." + body));
-  rest.post().uri(e.url).header("webhook-id", m.id).header("webhook-timestamp", "" + ts).header("webhook-signature", sig).body(body).retrieve().toBodilessEntity();
-}
-```
-
 ## 3. Des appels qui n'atteignent jamais le mauvais endroit
 
 `app.Call(url, env, method, body, headers, timeout, tries, most, follow)` est la façon dont l'app interroge un autre
@@ -154,10 +143,5 @@ qu'une nouvelle tentative ne doit pas recevoir à nouveau (un `5xx`, un `401`, u
 clés sont gardées `APP_IDEMPOTENCY_TIME` (un jour). `APP_IDEMPOTENCY_KEY` vaut `honored` (le défaut), `required` (une
 requête qui change quelque chose sans clé reçoit un `400`) ou `ignored` (`isIdempotencyKeyRunOnce`,
 `isIdempotencyKeyRequiredAndChecked`).
-
-```java
-// Spring Boot: no Idempotency-Key; a filter, a table keyed by the key with its hash and its answer, and its
-// cleaning, by hand (Stripe's design, written again in each app)
-```
 
 Suite : [Changer le schéma sans rien arrêter](schema.md).

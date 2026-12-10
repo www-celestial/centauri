@@ -2,9 +2,9 @@
 
 La tâche : un cabinet garde ses clients. Un admin (un administrateur) du cabinet en ajoute un. Il les liste par
 pages, avec une recherche à mesure qu'il tape, en ouvre un, le modifie, et en supprime un qui n'a aucune facture.
-Personne d'un autre cabinet ne les voit, et un comptable n'y touche pas. Ce chapitre l'écrit sur Centauri, pas à pas,
-avec à côté la même chose en Spring Boot 4. Le code entier est dans `examples/invoices/src/invoices/` (clients.ce et
-endpoints/), et ses tests dans `examples/invoices/tests/`.
+Personne d'un autre cabinet ne les voit, et un comptable n'y touche pas. Ce chapitre l'écrit sur Centauri, pas à pas.
+Le code entier est dans `examples/invoices/src/invoices/` (clients.ce et endpoints/), et ses tests dans
+`examples/invoices/tests/`.
 
 Ce qu'il utilise :
 
@@ -54,9 +54,6 @@ allow = ["native=cepheus", "ffi=sodium"]
 github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest` écrit la première table et l'installe,
 comme le dit le README de Centauri.)
 
-Spring Boot : un `pom.xml` avec `spring-boot-starter-web`, `-data-jpa`, `-security`, `-validation`, le driver de
-PostgreSQL et Flyway ; puis `application.yml` pour la base de données.
-
 ### Un module fait par le générateur
 
 Ce chapitre écrit les clients à la main, pour montrer chaque pièce. Un nouveau module peut aussi partir du générateur
@@ -97,10 +94,6 @@ un rôle de la table par défaut de Centauri. Une app qui a ses propres rôles, 
 accountant), change le rôle dans le contrat ; sinon son démarrage s'arrête dessus (« POST /tickets: the role member is
 no role of the app (...). »). Ce qu'il écrit est le module de `examples/notes/src/tickets`, dont le test passe là-bas
 (`isTheTicketsOfTheNotes` dans `tests/gen.test.ce`).
-
-Spring Boot n'a pas de générateur de module : Spring Initializr (start.spring.io) fait un projet ; le
-`jhipster entity` de JHipster fait une entité avec ses pages, sur sa propre stack (son propre ensemble de bibliothèques
-et d'outils).
 
 ## 2. Le contrat
 
@@ -162,14 +155,6 @@ Ce qu'une forme fait de ce qui entre, avant que le handler le voie :
 - un champ faux donne un 422 (le code HTTP des champs invalides) avec chaque champ faux et son message, que la page
   montre à côté du champ.
 
-```java
-// Spring Boot: a DTO per direction, with Bean Validation
-record ClientIn(@NotBlank @Size(max = 120) String name, @NotBlank @Email @Size(max = 254) String email, @Size(max = 80) String city) {}
-record ClientOut(Long id, String name, String email, String city, Boolean overdue) {
-  static ClientOut of(Client c) { return new ClientOut(c.id, c.name, c.email, c.city, c.overdue); }
-}
-```
-
 ## 3. Ce que garde la base de données
 
 ```cesia norun
@@ -185,19 +170,6 @@ Client = app.Kind("client", {Tenant: cepheus.Link(), Name: cepheus.Text(), Searc
 son cabinet. `Key`, unique, est le cabinet et l'e-mail : deux clients d'un même cabinet n'ont donc jamais le même
 e-mail, alors que deux cabinets le peuvent. Cepheus déclare au démarrage ce qui manque à la base : ajouter un champ ne
 demande aucune migration (un programme qui change les données ou leur forme d'une version à l'autre).
-
-```java
-@Entity @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"office_id", "email"}))
-class Client {
-  @Id @GeneratedValue Long id;
-  @ManyToOne(optional = false) Office office;
-  String name; String search; String email; String city; Boolean overdue;
-}
-interface ClientRepo extends JpaRepository<Client, Long> {
-  Optional<Client> findByIdAndOfficeId(Long id, Long officeId);
-}
-// and V2__clients.sql for Flyway: CREATE TABLE client (...), its index and its constraint
-```
 
 ## 4. Les handlers
 
@@ -243,28 +215,6 @@ Tout autre `Err`, et un bug, donne un 500 (le code « erreur du serveur ») qui 
 requête. Le log a le reste, et dans les profils dev et test (un profil est une manière de lancer l'app : dev, test ou
 prod), le détail vient aussi.
 
-```java
-@RestController @RequestMapping("/clients") @PreAuthorize("hasRole('admin')")
-class ClientController {
-  private final ClientRepo clients; private final OfficeRepo offices;
-  ClientController(ClientRepo c, OfficeRepo o) { clients = c; offices = o; }
-
-  @PostMapping @ResponseStatus(HttpStatus.CREATED) @Transactional
-  ClientOut add(@Valid @RequestBody ClientIn in, @AuthenticationPrincipal Principal u) {
-    var c = new Client(); c.office = offices.getReferenceById(u.officeId()); c.name = in.name().trim();
-    c.search = in.name().trim().toLowerCase(); c.email = in.email().toLowerCase(); c.city = in.city();
-    try { return ClientOut.of(clients.saveAndFlush(c)); }
-    catch (DataIntegrityViolationException e) { throw new ResponseStatusException(HttpStatus.CONFLICT, "Another client has this e-mail."); }
-  }
-
-  @GetMapping("/{id}") ClientView one(@PathVariable Long id, @AuthenticationPrincipal Principal u) {
-    var c = clients.findByIdAndOfficeId(id, u.officeId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-    return new ClientView(ClientOut.of(c), balances.of(c.id));
-  }
-}
-// plus a @ControllerAdvice that turns MethodArgumentNotValidException into Problem Details with the fields
-```
-
 ## 5. Une liste par pages
 
 ```cesia norun
@@ -285,14 +235,6 @@ peut pas être fait à la main, et ne sert dans aucune autre liste (un 400, le c
 lue après une ligne, jamais par un offset (un décalage : sauter les n premières lignes) : la millième page coûte autant
 que la première, et un client ajouté entre deux pages n'en déplace aucune. La recherche est un préfixe du nom replié
 par `text.Fold` (mis sans majuscules, à la façon d'Unicode : Élodie et ÉLODIE donnent le même texte), ou de l'e-mail.
-
-```java
-@GetMapping PageOut<ClientOut> list(@RequestParam Optional<String> search, @RequestParam Optional<String> after, @AuthenticationPrincipal Principal u) {
-  Specification<Client> spec = (root, q, cb) -> { /* office, prefix of search or e-mail, after the cursor's name and id */ };
-  var rows = clients.findAll(spec, PageRequest.of(0, 20, Sort.by("name", "id"))).map(ClientOut::of).getContent();
-  return new PageOut<>(rows, rows.size() == 20 ? encode(rows.get(19)) : null);   // a cursor to sign by hand, or a page number (an offset)
-}
-```
 
 ## 6. Le module et l'app
 

@@ -70,14 +70,6 @@ The handler asks it, for the user of its request:
 `OnFor` serves where there is no request, a job, with a user or a tenant or neither. A name the code doesn't declare
 stops the request with a panic: a flag written wrong shows in the first test that passes there.
 
-```java
-// Spring Boot: no flags in Spring; Togglz (togglz-spring-boot-starter), Unleash or OpenFeature, from their docs
-enum Features implements Feature { @Label("The CSV export with the country") EXPORT_COUNTRY }
-if (featureManager.isActive(Features.EXPORT_COUNTRY)) { head.add("country"); }
-// Unleash: unleash.isEnabled("export.country", UnleashContext.builder().userId(id).addProperty("tenant", t).build())
-// OpenFeature: client.getBooleanValue("export.country", false, context)
-```
-
 ## 2. Turned by a super-admin
 
 ```text
@@ -104,11 +96,6 @@ On for everyone, Off for everyone, a share and On for this share, Back to the de
 the tenant or for the user.
 
 ![The page Flags: export.country, "The CSV export of the invoices with the country of the client.", "on for everyone" after a click on On for everyone, the line "Tenants: 65541 on", the buttons for a share, for the default, for a tenant or a user by its id, and "Done.".](images/admin-flags-on.png)
-
-```java
-// Spring Boot: Togglz's console (togglz-console) sets a feature on or off, or by a strategy: a share of the users
-// (GradualActivationStrategy), some users by name (UsernameActivationStrategy); a tenant is a strategy of your own
-```
 
 ## 3. Which one wins
 

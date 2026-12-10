@@ -55,18 +55,6 @@ An app that asks more at sign-up says so in its contract, `SignUp = api.SignUpOf
 to the module, `auth.Module(signUp = SignUp, facts = f)`, and `f(user, tenant, x)` gives the facts it writes in the
 same group as the account: the account and the app's facts exist together, or neither.
 
-```java
-// Spring Boot: a SecurityFilterChain, a UserDetailsService, a PasswordEncoder, a controller of sign-up, Spring
-// Session for more than one process, and the tables of users, roles and offices
-@Bean SecurityFilterChain chain(HttpSecurity http) throws Exception {
-  return http.authorizeHttpRequests(a -> a.requestMatchers("/auth/**").permitAll().anyRequest().authenticated())
-    .formLogin(f -> f.loginProcessingUrl("/auth/signin")).logout(l -> l.logoutUrl("/auth/signout"))
-    .sessionManagement(s -> s.sessionFixation().newSession())
-    .csrf(c -> c.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())).build();
-}
-@Bean PasswordEncoder passwords() { return Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8(); }
-```
-
 ## 2. Passwords
 
 A password is kept as its Argon2id hash only (RFC 9106; libsodium's settings: 64 MiB, 2 passes), about 65 ms of a core.
@@ -92,8 +80,7 @@ password is in a list of leaked passwords: choose another." `APP_BREACHED` says 
   letters, trimmed.
 - `off`, the default in dev and test.
 
-Spring Security's `HaveIBeenPwnedRestApiPasswordChecker` (Apache-2.0) and Django's `CommonPasswordValidator` (BSD) are
-the models. A refusal is an event `breached`; the metric counts `found`, `clean` and `unchecked`.
+A refusal is an event `breached`; the metric counts `found`, `clean` and `unchecked`.
 
 ```cesia norun
 defn isRefusedByAList()
@@ -138,8 +125,7 @@ A write of a signed-in user through the routes of the accounts forgets every ses
 of `--workers` (the table of the sessions is shared by name, and emptied for all), so the next request of each reads
 its session again (`isRoleTakenSeenAtOnce`, `isSignedOutForGood`, `isRemovedMemberOut`,
 `isDisabledBySuper`); a write that no route of the accounts made is seen when what was kept ends
-(`isChangeOutsideSeenWithinSessionCache`). Spring Security keeps the roles of a session in the session from its
-sign-in: there, a role taken holds from the user's next sign-in, unless the app ends his sessions itself.
+(`isChangeOutsideSeenWithinSessionCache`).
 
 ```text
 Set-Cookie: __Host-sid=65581.9f2c...e41a; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure
@@ -171,11 +157,6 @@ e-mail only; signing up with it, or `POST /auth/join` with an account, makes a m
 
 Nobody gives or takes a role he hasn't himself: an admin makes no owner, and takes nothing from one; a tenant keeps one
 owner at least (`isNoRaiseOfOwnRoles`).
-
-```java
-// Spring Boot: an Invitation entity, its repository, a controller that checks the token, the e-mail, the expiry,
-// and a role hierarchy bean: RoleHierarchyImpl.fromHierarchy("owner > admin > accountant")
-```
 
 ## 5. Against guessing and bots
 
@@ -212,17 +193,16 @@ Proof of work, the client's side, when a sign-in answers 428:
 
 `APP_LIMITS=database` counts every limit, those of every request and those of the table above, in the app's database
 too, through the data API: Cepheus, PostgreSQL, MySQL and SQLite alike. A counter a key and a window of the limit's
-period, as Rack::Attack (MIT) and django-ratelimit (Apache-2.0) keep them in a shared store; the window's edge, where
-fixed windows let twice the limit pass, smoothed by Cloudflare's sliding window counter (the window before counts for
-the part of it the sliding window still covers). The key of a counter is a BLAKE2b keyed by `APP_SECRET`: the
-database keeps no address nor id. A counter goes two periods after its window starts.
+period; the window's edge, where fixed windows let twice the limit pass, smoothed by Cloudflare's sliding window
+counter (the window before counts for the part of it the sliding window still covers). The key of a counter is a
+BLAKE2b keyed by `APP_SECRET`: the database keeps no address nor id. A counter goes two periods after its window
+starts.
 
 `APP_LIMITS_SYNC` says how often each server writes:
 
 - 1 (seconds, the default): each server counts in its memory, and every second adds what it counted in the database
-  and reads the totals of the others, as the "cluster" policy of Kong's rate limiting and its `sync_rate` (Apache-2.0):
-  a write a key a second; the servers may let pass together, in that second, what each counts before it knows of the
-  others.
+  and reads the totals of the others: a write a key a second; the servers may let pass together, in that second, what
+  each counts before it knows of the others.
 - 0: each request adds itself in the database and reads the total, exact; a write a limit and a request.
 
 What the memory of the server refuses never asks the database. A database that fails lets the requests pass (a limit
@@ -286,15 +266,15 @@ address (`isSignInLimitShared`), and each server alone by default (`isServerAlon
 ## 8. The user's own account
 
 The rights of the GDPR, as the CNIL's guidance asks them: to see his data and take it with him (articles 15 and 20),
-and to be forgotten (article 17); and what every account needs beside: his profile, and a new e-mail address. The flows
-are django-allauth's (MIT): a change of address by a link mailed to the new one, a notice to the old one, a session
-fresh after a sign-in or a password given again; the end of an account and its export are GitLab's (MIT, its design):
-the only owner of a group refused until he gives it or deletes it, a job that erases, an export made by a job and
-mailed. OWASP ASVS 4.0 V3.7.1 asks the re-authentication before each of them.
+and to be forgotten (article 17); and what every account needs beside: his profile, and a new e-mail address. The
+flows: a change of address by a link mailed to the new one, a notice to the old one; a session fresh after a sign-in
+or a password given again; the end of an account refused to the only owner of a tenant until he gives it or deletes
+it, then a job that erases; an export made by a job and mailed. OWASP ASVS 4.0 V3.7.1 asks the re-authentication
+before each of them.
 
 | endpoint | what it does |
 |---|---|
-| `POST /auth/reauthenticate {Password}` or `{Code}` | the password, or a code of the second factor, given again: the session is fresh for `APP_REAUTH_TIME` (300 s, as django-allauth); a wrong one counts as a failed sign-in |
+| `POST /auth/reauthenticate {Password}` or `{Code}` | the password, or a code of the second factor, given again: the session is fresh for `APP_REAUTH_TIME` (300 s); a wrong one counts as a failed sign-in |
 | `GET /auth/profile`, `PATCH /auth/profile` | the name, the address, the language, and the fields of the app's person; a field the app calls sensitive asks a fresh session |
 | `POST /auth/email {Email}` | a fresh session, then a link to the new address (`APP_EMAIL_TIME`, an hour); the address changes only when it is used |
 | `POST /auth/email/confirm {Code}` | the code of that link: the address changes, a notice goes to the old one |

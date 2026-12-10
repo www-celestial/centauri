@@ -121,11 +121,10 @@ borne qui double à partir d'une seconde, ou après le `Retry-After` qu'il deman
 et compté. Chacun attend déjà encodé, tel qu'il partira : une file pleine de 2 048 spans prend 1,2 Mo de mémoire en
 protobuf, 2,3 en JSON (à côté d'une file de 16, face à un collector qui ne répond rien).
 
-**Une seule connexion.** Les exports passent par une connexion gardée ouverte vers le collector, comme les SDK de Go
-et de Java gardent la leur (le `http.Kept` de Cesia), rouverte quand le collector l'a fermée. Face à une connexion par
-export, comme au début, un export en https ne paie plus de *handshake* TLS (la poignée de main qui ouvre une connexion
-chiffrée) à lui seul. Un collector en https : `APP_OTEL_ENDPOINT=https://...`, son autorité dans `APP_OTEL_CA` quand le
-système ne la connaît pas.
+**Une seule connexion.** Les exports passent par une connexion gardée ouverte vers le collector (le `http.Kept` de
+Cesia), rouverte quand le collector l'a fermée. Face à une connexion par export, comme au début, un export en https ne
+paie plus de *handshake* TLS (la poignée de main qui ouvre une connexion chiffrée) à lui seul. Un collector en https :
+`APP_OTEL_ENDPOINT=https://...`, son autorité dans `APP_OTEL_CA` quand le système ne la connaît pas.
 
 ## 3. Protobuf ou JSON
 
@@ -224,33 +223,7 @@ erreurs des lignes de log, d'un service à elles, `<app>-browser`.
 
 La base de DB-IP est lue en entier au démarrage : ses pays prennent 8 Mo, ses villes 127 Mo, dans chaque processus.
 
-## 6. À côté des autres
-
-Spring Boot envoie des traces avec Micrometer Tracing et son pont vers OpenTelemetry, ou avec l'agent d'OpenTelemetry
-pour Java, qui réécrit les classes à leur chargement ; Django avec `opentelemetry-instrument`, Node avec
-`@opentelemetry/auto-instrumentations-node`, Go en enveloppant chaque handler et chaque client avec `otelhttp`, et
-chaque base de données avec son propre wrapper (une enveloppe autour de ses appels) :
-
-```java
-// Spring Boot: spring-boot-starter-actuator, micrometer-tracing-bridge-otel, opentelemetry-exporter-otlp, and
-// management.tracing.sampling.probability=1.0, management.otlp.tracing.endpoint=http://localhost:4318/v1/traces
-```
-
-Centauri n'a besoin d'aucun agent, d'aucun wrapper et d'aucune dépendance : sa porte, ses appels, ses jobs et les
-moteurs de Cesia sont tracés là où ils sont, et un span nomme ce qu'il doit (la route, la méthode, le statut, le schéma,
-l'hôte) et pas plus. L'agent de Java instrumente tout ce qu'il trouve, sans rien à écrire, au prix de plus de mémoire
-sous charge.
-
-Là où les autres gagnent : Sentry et Datadog lisent les source maps (les tables qui ramènent un JavaScript minifié à
-sa source) et regroupent les erreurs d'une version à l'autre ; Datadog et Sentry rejouent une session (le replay :
-revoir ce qu'a fait un visiteur), ce que Centauri ne fait pas (le replay d'une page de Ceres serait ses draw lists, les
-listes de dessin d'où le canvas peint : quelques centaines d'octets par frame changée, bien moins que le DOM, l'arbre
-des éléments d'une page, qu'enregistre rrweb ; mais rien de cela n'est construit) ; OpenTelemetry JS trace chaque
-`fetch` d'une page, là où une page de Ceres parle à son app par son écran en direct, dont les actions sont tracées.
-Leurs collectors et leurs pages sont des services à part entière, avec des alertes ; Centauri envoie de l'OTLP, et
-chacun d'eux qui prend l'OTLP peut le montrer (Grafana, Datadog, Honeycomb, Elastic, Jaeger, SigNoz).
-
-## 7. Les tests
+## 6. Les tests
 
 `tests/otel.test.ce` : une requête tracée avec ses lectures de Cepheus, jamais son chemin dans un nom, sa trace donnée
 à la page (`isRequestTracedWithItsReads`) ; un appel qui fait suivre la trace, un job dans une trace à lui, liée à

@@ -15,11 +15,6 @@ l'app (les fonctions qui répondent aux requêtes) restent tels quels. Une app q
 délais les règle, [plus bas](#7-les-réglages). Ce qui est nouveau pour un handler, c'est `app.Unchanged`, pour un
 changement qui ne doit pas en écraser un autre ; pour un programme, ce sont `client.Upload` et `client.Download`.
 
-Ce que cela fait, Socket.IO l'appelle *connection state recovery* (reprise de l'état de la connexion), SignalR
-*stateful reconnect* (reconnexion qui garde l'état) et MQTT *persistent sessions* (sessions qui durent) : une coupure de
-quelques secondes à quelques minutes ne se voit pas. La plupart des *frameworks* (les bases toutes prêtes pour bâtir
-une app) n'en donnent rien d'origine : [les géants](#9-à-côté-des-autres).
-
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from a page and from the admin
    pages, unknown here. *)
@@ -252,39 +247,7 @@ Les tests coupent vraiment le réseau, de trois façons :
   réseau coupé par le mode hors ligne de Chrome, par un proxy qui coupe chaque connexion TCP au passage d'un
   changement, et par un redémarrage de l'app sur la même base de données. Les images de ce chapitre viennent de lui.
 
-## 9. À côté des autres
-
-| | une coupure de quelques secondes | les actions d'une page pendant ce temps | vues en direct | envois de fichiers |
-|---|---|---|---|---|
-| Centauri | le screen gardé, les frames rejouées depuis la dernière que la page a | gardées dans l'ordre, chacune avec sa clé : jouées une fois | rien de manqué, rien en double ; sinon rechargées, et c'est dit | reprennent depuis les octets déjà reçus |
-| Socket.IO 4.6+ | *connection state recovery*, éteint par défaut, 2 min : les paquets rejoués depuis un offset | ses *emits* (les messages envoyés) gardés pendant la déconnexion, renvoyés, sans clé : peuvent tourner deux fois | comme ses paquets | rien d'intégré |
-| SignalR (.NET 8+) | *stateful reconnect*, à activer, jusqu'à 100 000 octets gardés de chaque côté, accusés par numéro d'ordre | gardées comme ses messages, sans clé : un redémarrage du serveur les perd | comme ses messages | rien d'intégré |
-| MQTT | *persistent sessions* (clean start 0), QoS 1 et 2 (le niveau de garantie de livraison) par numéros de paquet | QoS 1 : au moins une fois ; QoS 2 : exactement une fois, par *broker* (le serveur relais) | comme ses messages | pas son rôle |
-| Firestore | persistance hors ligne | écritures mises en file, appliquées plus tard, la dernière écriture gagne : aucun conflict montré | depuis son cache | envois reprenables de Cloud Storage |
-| Workbox | Background Sync | les POST échoués mis en file dans IndexedDB (la base de données du navigateur), rejoués quand le Background Sync du navigateur se déclenche (Chromium), sinon quand le *service worker* (le programme de fond de la page) redémarre ; sans clé | pas son rôle | pas son rôle |
-| Phoenix LiveView | se reconnecte, reconstruit la vue, récupère ses formulaires | rien en file : perdues pendant l'absence | la vue reconstruite, sans rejeu | `allow_upload`, sans reprise |
-| Spring Boot, Django, Rails | rien d'intégré | rien d'intégré | rien d'intégré | rien d'intégré |
-
-Avec Spring Boot, chaque morceau s'écrit à la main : un filtre qui garde les `Idempotency-Key` (dans une table, dans
-un Redis), un client qui réessaie avec la même clé, un *STOMP broker relay* (un relais vers un serveur de messages)
-pour garder les messages, un ETag sur chaque ressource :
-
-```java
-@Component class IdempotencyFilter extends OncePerRequestFilter {
-  @Autowired StringRedisTemplate redis;
-  protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws IOException, ServletException {
-    var key = req.getHeader("Idempotency-Key");
-    if (key == null || req.getMethod().equals("GET")) { chain.doFilter(req, res); return; }
-    var scoped = "once:" + SecurityContextHolder.getContext().getAuthentication().getName() + ":" + key;
-    if (!redis.opsForValue().setIfAbsent(scoped, "running", Duration.ofDays(1))) { res.sendError(409); return; }
-    // ... keep the answer, give it again, let the key go on a 5xx, compare the body's hash (422) ...
-  }
-}
-```
-
-et rien côté page : la reconnexion, la file des actions, la ligne qui le dit, la reprise d'une vue en direct.
-
-## 10. Ce que QUIC ajoute, et quand on revient à TCP
+## 9. Ce que QUIC ajoute, et quand on revient à TCP
 
 *QUIC* (RFC 9000) est un transport sur UDP (qui envoie des paquets un par un, sans connexion ni ordre), là où TCP en est
 un sur IP (le protocole qui porte les paquets d'Internet) : *HTTP/3* (RFC 9114) passe par lui, et *WebTransport* donne

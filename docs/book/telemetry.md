@@ -107,10 +107,9 @@ under a bound that doubles from a second, or the `Retry-After` it asks, five tri
 Each waits encoded as it will leave: a queue full of 2,048 spans takes 1.2 MB of memory with protobuf, 2.3 with JSON
 (beside a queue of 16, with a collector that answers nothing).
 
-**One connection.** The exports go on one connection kept open to the collector, as the SDKs of Go and Java keep
-theirs (Cesia's `http.Kept`), opened again when the collector closed it, so an export over https pays no TLS handshake
-of its own. An https collector: `APP_OTEL_ENDPOINT=https://...`, its authority
-in `APP_OTEL_CA` when the system doesn't know it.
+**One connection.** The exports go on one connection kept open to the collector (Cesia's `http.Kept`), opened again
+when the collector closed it, so an export over https pays no TLS handshake of its own. An https collector:
+`APP_OTEL_ENDPOINT=https://...`, its authority in `APP_OTEL_CA` when the system doesn't know it.
 
 ## 3. Protobuf or JSON
 
@@ -203,30 +202,7 @@ of a service of their own, `<app>-browser`.
 
 The database of DB-IP is read whole at the start: its countries take 8 MB, its cities 127 MB, in each process.
 
-## 6. Beside the others
-
-Spring Boot sends traces with Micrometer Tracing and its bridge to OpenTelemetry, or with OpenTelemetry's agent for
-Java, which rewrites the classes as they load; Django with `opentelemetry-instrument`, Node with
-`@opentelemetry/auto-instrumentations-node`, Go by wrapping each handler and client with `otelhttp` and each database
-with its own wrapper:
-
-```java
-// Spring Boot: spring-boot-starter-actuator, micrometer-tracing-bridge-otel, opentelemetry-exporter-otlp, and
-// management.tracing.sampling.probability=1.0, management.otlp.tracing.endpoint=http://localhost:4318/v1/traces
-```
-
-Centauri needs no agent, no wrapper and no dependency: its door, its calls, its jobs and Cesia's engines are traced
-where they are, and a span names what it must (the route, the method, the status, the scheme, the host) and not more.
-Java's agent instruments everything it finds, with nothing to write, at the price of more memory under load.
-
-Where the others win: Sentry and Datadog read the source maps of minified JavaScript and group errors across releases;
-Datadog and Sentry replay a session, which Centauri doesn't (a replay of a page of Ceres would be its draw lists, which
-the canvas paints from: a few hundred bytes a frame changed, far less than the DOM recorded by rrweb, but nothing of it
-is built); OpenTelemetry JS traces every `fetch` of a page, where a page of Ceres talks to its app by its live screen,
-whose actions are traced. Their collectors and their pages are services of their own, with alerts; Centauri sends
-OTLP, and any of them that takes OTLP can show it (Grafana, Datadog, Honeycomb, Elastic, Jaeger, SigNoz).
-
-## 7. The tests
+## 6. The tests
 
 `tests/otel.test.ce`: a request traced with its reads of Cepheus, never its path in a name, the page told its trace
 (`isRequestTracedWithItsReads`); a call that carries the trace on, a job in a trace of its own linked to its request's

@@ -157,44 +157,8 @@ defn isACommandRun()
 end
 ```
 
-A unit test needs no container at all: a handler is a function, `hello(r, name -> "hi")`. Two tests in one process
+A unit test needs no start at all: a handler is a function, `hello(r, name -> "hi")`. Two tests in one process
 each have their own app and their own services: nothing is shared.
-
-## 6. Beside Spring Boot
-
-```java
-// Spring Boot: a bean found by scanning, injected by type into the constructor; a route by its mapping
-@Service
-class Greeting {
-  private final String origin;
-  Greeting(@Value("${app.origin}") String origin) { this.origin = origin; }
-  String hello(String name) { return "Hello, " + name + ", from " + origin + "!"; }
-}
-
-@RestController
-class Hello {
-  private final Greeting greeting;
-  Hello(Greeting greeting) { this.greeting = greeting; }
-  @GetMapping("/hello") Map<String, String> hello() { return Map.of("Text", greeting.hello("world")); }
-}
-
-@Component
-class Greet implements CommandLineRunner {
-  public void run(String... args) { /* runs at every start, whatever the command line */ }
-}
-```
-
-| | Spring Boot | Centauri |
-|---|---|---|
-| A service is | a bean: a class, found by scanning the class path | a value or a function, labelled `@Service`, or given by `provide` |
-| Asked by | its type, in a constructor or a field | the name of a parameter of the handler |
-| Made | at the start, through reflection and proxies | at the start, once, by `std/inject`; a closure per route |
-| A test swaps it with | `@MockBean`, a new context | `apptest.Start(App, provide = {...})`, one app per test |
-| Commands | `CommandLineRunner`, every one at every start | `@Command`, the one the command line names |
-
-FastAPI is the nearest: `Depends` gives a route's parameters their values, and its routes are decorators. Go has no
-container: `google/wire` and `uber-go/fx` write or make the calls, a constructor `NewX` for each service, the names
-Centauri's makers take.
 
 The next chapters, from [Your first API](first-api.md) on, write their routes in lists; each list can be labels instead,
 as here, and the tests of [Tests without a server or Docker](testing.md) are the same.

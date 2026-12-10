@@ -124,10 +124,10 @@ backend :
 
 ## 4. Classés, et marqués
 
-Chaque kind est cherché avec `data.Match`, par score, et les résultats de tous les kinds sont fusionnés par leur score,
-comme Elasticsearch cherche dans plusieurs index en une requête ; une égalité est départagée par le nom du kind, puis
-l'id, si bien qu'une page après l'autre, par `After` (le `search_after` d'Elasticsearch : la place du dernier résultat,
-pas un décalage), ne manque aucun résultat et n'en montre aucun deux fois, même quand des choses sont ajoutées.
+Chaque kind est cherché avec `data.Match`, par score, et les résultats de tous les kinds sont fusionnés par leur score ;
+une égalité est départagée par le nom du kind, puis l'id, si bien qu'une page après l'autre, par `After` (la place du
+dernier résultat, pas un décalage), ne manque aucun résultat et n'en montre aucun deux fois, même quand des choses sont
+ajoutées.
 
 Chaque résultat a son titre et l'extrait de son meilleur champ, celui où ses mots sont le plus trouvés, chacun
 `{Text, Marks}` : `Marks` sont les plages d'octets `[début, fin]` (depuis 0, `fin` exclue) des mots trouvés, qu'une page
@@ -216,9 +216,4 @@ trouve à travers les tenants.
 
 ## 9. D'où ça vient
 
-L'endpoint suit l'API de recherche d'Elasticsearch (plusieurs index en une requête, résultats par `_score`,
-`highlight` avec l'analyseur du champ, `track_total_hits`, `search_after`) et le `contrib.postgres.search` de Django
-(`SearchVector` sur des champs pondérés, `SearchRank`, `SearchHeadline`). Le champ de recherche est le combobox à liste
-qui complète des ARIA Authoring Practices (W3C), et se comporte comme DocSearch et InstantSearch d'Algolia (MIT) et les
-combobox de Radix UI et de Headless UI (MIT). Spring Boot le fait avec Hibernate Search, sur Lucene ou Elasticsearch,
-un serveur de plus à faire tourner.
+Le champ de recherche est le combobox à liste qui complète des ARIA Authoring Practices (W3C).

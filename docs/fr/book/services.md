@@ -160,44 +160,8 @@ defn isACommandRun()
 end
 ```
 
-Un test unitaire n'a besoin d'aucun conteneur : un handler est une fonction, `hello(r, name -> "hi")`. Deux tests dans
+Un test unitaire n'a besoin d'aucun démarrage : un handler est une fonction, `hello(r, name -> "hi")`. Deux tests dans
 un même processus ont chacun leur app et leurs services : rien n'est partagé.
-
-## 6. À côté de Spring Boot
-
-```java
-// Spring Boot: a bean found by scanning, injected by type into the constructor; a route by its mapping
-@Service
-class Greeting {
-  private final String origin;
-  Greeting(@Value("${app.origin}") String origin) { this.origin = origin; }
-  String hello(String name) { return "Hello, " + name + ", from " + origin + "!"; }
-}
-
-@RestController
-class Hello {
-  private final Greeting greeting;
-  Hello(Greeting greeting) { this.greeting = greeting; }
-  @GetMapping("/hello") Map<String, String> hello() { return Map.of("Text", greeting.hello("world")); }
-}
-
-@Component
-class Greet implements CommandLineRunner {
-  public void run(String... args) { /* runs at every start, whatever the command line */ }
-}
-```
-
-| | Spring Boot | Centauri |
-|---|---|---|
-| Un service est | un bean : une classe, trouvée en parcourant le class path | une valeur ou une fonction, étiquetée `@Service`, ou donnée par `provide` |
-| Demandé par | son type, dans un constructeur ou un champ | le nom d'un paramètre du handler |
-| Fabriqué | au démarrage, par réflexion et proxies | au démarrage, une fois, par `std/inject` ; une closure par route |
-| Un test le remplace par | `@MockBean`, un nouveau contexte | `apptest.Start(App, provide = {...})`, une app par test |
-| Commandes | `CommandLineRunner`, toutes à chaque démarrage | `@Command`, celle que nomme la ligne de commande |
-
-FastAPI est le plus proche : `Depends` donne leurs valeurs aux paramètres d'une route, et ses routes sont des
-décorateurs. Go n'a pas de conteneur : `google/wire` et `uber-go/fx` écrivent ou font les appels, un constructeur `NewX`
-pour chaque service, les noms que prennent les fabricants de Centauri.
 
 Les chapitres suivants, à partir de [Votre première API](first-api.md), écrivent leurs routes dans des listes ; chaque
 liste peut devenir des étiquettes, comme ici, et les tests de [Des tests sans serveur ni Docker](testing.md) sont les

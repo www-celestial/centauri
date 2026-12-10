@@ -53,21 +53,6 @@ end
 
 `Scans = app.Files("scan")` is its kind: each thing a file, with its tenant, name, size, type, parts, owner.
 
-```java
-// Spring Boot: a MultipartFile (multipart/form-data, spring.servlet.multipart.max-file-size), Apache Tika to check
-// the type, a store of your choice (S3, a folder, a BLOB column), and ResourceRegion for ranges
-@PostMapping("/invoices/{id}/scan") ScanOut scan(@PathVariable long id, @RequestParam MultipartFile file, @AuthenticationPrincipal Principal u) throws IOException {
-  var inv = own(id, u);
-  var type = tika.detect(file.getInputStream());               // the first bytes
-  if (!Set.of("application/pdf", "image/jpeg", "image/png").contains(type)) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-  var key = storage.put(u.officeId(), file.getInputStream(), file.getSize());   // S3 or a folder: a second store to back up
-  inv.scan = key; return new ScanOut(key, file.getSize());
-}
-@GetMapping("/invoices/{id}/scan") ResponseEntity<Resource> file(@PathVariable long id, @AuthenticationPrincipal Principal u) {
-  return ResponseEntity.ok().header(CONTENT_DISPOSITION, "attachment").body(storage.get(own(id, u).scan));   // Range by Spring's ResourceHttpRequestHandler
-}
-```
-
 ## 2. A body in pieces
 
 Centauri serves an `api.Upload` with a route of `std/http` that takes its body in pieces (`http.Route(..., stream =

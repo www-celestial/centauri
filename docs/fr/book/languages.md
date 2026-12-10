@@ -18,11 +18,11 @@ d'une app, `PUT /auth/lang`, `Content-Language` (le header qui dit la langue d'u
 
 ## 1. Un message, c'est son texte anglais
 
-Comme l'écrivent gettext et Django, un message est connu par son texte anglais, avec `{Name}` là où va une valeur. Le
-code reste lisible en anglais, et un message qu'aucun catalogue n'a est dit en anglais, jamais sous forme de code. Un
-catalogue est d'une seule langue, `i18n.Catalog(lang, messages)` : ses messages sont une liste de paires, chaque message
-et son texte, ou ses formes de pluriel (`{one: ..., other: ...}`, et `By`, le nom de la valeur qui choisit la forme).
-`i18n.Of` joint des catalogues, d'une langue ou de plusieurs :
+Un message est connu par son texte anglais, avec `{Name}` là où va une valeur. Le code reste lisible en anglais, et
+un message qu'aucun catalogue n'a est dit en anglais, jamais sous forme de code. Un catalogue est d'une seule langue,
+`i18n.Catalog(lang, messages)` : ses messages sont une liste de paires, chaque message et son texte, ou ses formes de
+pluriel (`{one: ..., other: ...}`, et `By`, le nom de la valeur qui choisit la forme). `i18n.Of` joint des
+catalogues, d'une langue ou de plusieurs :
 
 ```cesia norun hide=code
 (* For the check of this page: the packages its code uses, and the names it takes from the invoices of
@@ -84,13 +84,6 @@ du dernier gagne (`i18n.Of`). Avec `Langs` à `en` seul, le défaut, rien n'est 
 réponse n'est relue (`isEnglishAloneUntouched`). Ne mettez dans `Langs` que les langues qu'ont les catalogues : une
 langue sans ses mots recevrait les textes anglais.
 
-```properties
-# Spring Boot: messages.properties and messages_fr.properties, keyed by codes (spring.messages.basename=messages)
-invoice.paid=Invoice {0} is paid already.
-# messages_fr.properties
-invoice.paid=La facture {0} est déjà payée.
-```
-
 ## 2. Le dire
 
 Un handler (la fonction qui répond à une requête) écrit ses erreurs comme avant, en anglais, les valeurs dedans :
@@ -116,11 +109,6 @@ app.Say(r, "{N} unpaid invoices", args = {N: 2})    (* "2 unpaid invoices", or "
 Une langue que le catalogue n'a pas donne l'anglais, rempli ; `pt-BR` est servi par `pt` quand il n'y a pas de `pt-BR`.
 `app.SayIn(env, lang, message, args)` fait la même chose là où il n'y a pas de requête (un job, un mail).
 
-```java
-// Spring Boot: MessageSource, with the Locale of the request
-messages.getMessage("invoice.paid", new Object[]{inv.number}, LocaleContextHolder.getLocale());
-```
-
 ## 3. La langue d'une requête
 
 1. Celle du compte, quand l'utilisateur en a choisi une : `PUT /auth/lang {Lang: "fr"}`, l'une de `Langs` (une autre
@@ -133,14 +121,6 @@ messages.getMessage("invoice.paid", new Object[]{inv.number}, LocaleContextHolde
 Une inscription garde comme langue du compte celle que le navigateur préfère parmi celles de l'app
 (`isSignUpTakingTheBrowsersLanguage`) : les mails envoyés avant toute requête de l'utilisateur sont donc dans cette
 langue.
-
-```java
-// Spring Boot: an AcceptHeaderLocaleResolver with its supported locales; the language of an account, a
-// LocaleResolver of your own that reads it
-@Bean LocaleResolver localeResolver() {
-  var r = new AcceptHeaderLocaleResolver(); r.setSupportedLocales(List.of(Locale.ENGLISH, Locale.FRENCH)); r.setDefaultLocale(Locale.ENGLISH); return r;
-}
-```
 
 ## 4. Les erreurs, traduites à la porte
 
@@ -156,12 +136,6 @@ $ curl -s -H 'Accept-Language: fr-FR,fr;q=0.9,en;q=0.5' -H 'Content-Type: applic
 
 (`isFrenchByTheBrowser`, avec son `Content-Language: fr`.) Les réponses qui réussissent appartiennent à l'app : ce
 qu'elles disent, l'app le dit avec `app.Say`.
-
-```java
-// Spring Boot: a ProblemDetail's title and detail from the MessageSource by their codes
-// (problemDetail.title.<exception's class>, problemDetail.<exception's class>); Bean Validation's own messages in
-// French come with Hibernate Validator (ValidationMessages_fr)
-```
 
 ## 5. Les mails
 
@@ -238,11 +212,6 @@ i18n.Plural("ar", 102) --> "other"
 
 En es, tr et ar, CLDR lit la valeur elle-même (son opérande `n`) : un nombre entier écrit avec des décimales (`"1.0"`,
 `"3.0"`) prend donc la catégorie du nombre entier. `Plural("es", "1.0")` est `one`.
-
-```java
-// Spring Boot: MessageFormat's {0} has no plural rules of CLDR (ChoiceFormat is by ranges); ICU4J's MessageFormat has:
-new com.ibm.icu.text.MessageFormat("{0, plural, one {# facture impayée} other {# factures impayées}}", Locale.FRENCH).format(new Object[]{2});
-```
 
 ## 8. Ce qui vient avec Centauri, et ce qu'un header ne peut pas faire
 

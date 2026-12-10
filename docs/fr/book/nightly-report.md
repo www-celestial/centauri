@@ -57,17 +57,6 @@ compte dont le mail se perd parce que le processus s'est arrêté entre les deux
 boîte d'envoi écrite dans la même transaction que les données), sans sa table ni sa boucle. Un champ peut nommer une
 chose nouvelle du groupe, `cepheus.New(1)` : le job reçoit son id.
 
-```java
-// Spring Boot: @Async loses the job when the process stops; the outbox is a table, an entity, a @Scheduled poller
-// and its lock (or Spring Modulith's event publication registry), written by hand
-@Transactional public User signUp(SignUpIn in) {
-  var u = users.save(new User(in.email()));
-  outbox.save(new OutboxEvent("welcome", json(u)));   // same transaction
-  return u;
-}
-@Scheduled(fixedDelay = 1000) @SchedulerLock(name = "outbox") void drain() { /* select ... for update skip locked, send, mark */ }
-```
-
 **Qui le fait tourner.** Chaque processus de l'app a `JobWorkers` fibers (4) ; une fiber est un fil d'exécution léger,
 à l'intérieur du processus. Elles se réveillent quand les jobs prêts changent (un `cepheus.Watch`, une question à la
 base qui se relance à chaque changement) et à l'heure du prochain job dû : rien n'interroge la base à intervalles
@@ -113,13 +102,6 @@ App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), Modu
 - Un créneau manqué pendant qu'aucun processus ne tournait tourne quand même au démarrage de l'un d'eux, s'il n'a pas
   plus de `late` secondes (3 600).
 
-```java
-// Spring Boot: @Scheduled(cron = "0 0 6 * * *", zone = "Europe/Paris") runs on every instance; one run a slot needs
-// ShedLock (a table of locks, its provider, @SchedulerLock with lockAtMostFor), or Quartz in cluster mode (11 tables)
-@Scheduled(cron = "0 0 6 * * *", zone = "Europe/Paris") @SchedulerLock(name = "report", lockAtMostFor = "PT30M")
-void report() { offices.findWithUnpaid().forEach(o -> mails.send(o.owners(), unpaidOf(o))); }
-```
-
 Le rapport lui-même écrit **un job de mail par cabinet**, pour qu'un cabinet dont le mail échoue soit retenté seul :
 
 ```cesia norun
@@ -156,12 +138,6 @@ en tête du mail) est vérifié : une fin de ligne dans une adresse, un sujet ou
 une commande SMTP (`RCPT TO:`), et elle est refusée. Le texte part en base64, pour qu'aucune de ses lignes ne soit lue
 comme la fin du message (`isHeaderInjectionRefused`). DKIM (la signature qui prouve qu'un mail vient bien de son
 domaine) est l'affaire du fournisseur.
-
-```java
-// Spring Boot: spring-boot-starter-mail, spring.mail.* properties, a JavaMailSender; Postmark by its own client
-@Autowired JavaMailSender sender;
-void send(String to, String subject, String text) { var m = new SimpleMailMessage(); m.setTo(to); m.setSubject(subject); m.setText(text); sender.send(m); }
-```
 
 ## 4. Son test
 

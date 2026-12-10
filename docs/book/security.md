@@ -183,19 +183,19 @@ of a password or of a second factor, `APP_SECRET` rotated, and limits shared by 
 
 ## Rotating APP_SECRET
 
-Every key of the app comes from `APP_SECRET`: the secrets of TOTP and of the webhooks' endpoints sealed in the
-database, the recovery codes kept as a keyed BLAKE2b, the cursors of the pages, the challenges of proof of work, the
-signed addresses of images. A new secret alone would make all of them unreadable at once. `APP_SECRET_OLD` gives the
-secrets that came before it, separated by commas, as Django's `SECRET_KEY_FALLBACKS` and Rails' rotations of its
-message encryptors do: what an old secret sealed or signed still opens, and everything new is sealed and signed under
-the new one only. At its start, a process that has `APP_SECRET_OLD` seals again under the new secret every value an
-old one sealed (`app.Reseal`; each write expects the value it read, so every process may run it at once), then says
-it is done: a line of the log, `secret rotation: done, APP_SECRET_OLD can be taken away`, and an event `secret` in
-the admin. A recovery code can't be hashed again without the code, which the user alone has: the old keys go into a
-keyring in the database, sealed under the new secret, and serve those codes only, until none older than the rotation
-is left. The sessions and the keys of programs are hashes of their own random secrets, and the bytes of files on SQL
-are sealed with a key of their owner's kept in the database: none of them comes from `APP_SECRET`, and a rotation leaves
-them as they are. OWASP ASVS 5.0 (V13) asks that secrets be kept apart from the code, and that they can be rotated.
+Every key of the app comes from `APP_SECRET`: the secrets of TOTP and of the webhooks' endpoints sealed in the database,
+the recovery codes kept as a keyed BLAKE2b, the cursors of the pages, the challenges of proof of work, the signed
+addresses of images. A new secret alone would make all of them unreadable at once. `APP_SECRET_OLD` gives the secrets
+that came before it, separated by commas: what an old secret sealed or signed still opens, and everything new is sealed
+and signed under the new one only. At its start, a process that has `APP_SECRET_OLD` seals again under the new secret
+every value an old one sealed (`app.Reseal`; each write expects the value it read, so every process may run it at once),
+then says it is done: a line of the log, `secret rotation: done, APP_SECRET_OLD can be taken away`, and an event
+`secret` in the admin. A recovery code can't be hashed again without the code, which the user alone has: the old keys go
+into a keyring in the database, sealed under the new secret, and serve those codes only, until none older than the
+rotation is left. The sessions and the keys of programs are hashes of their own random secrets, and the bytes of files
+on SQL are sealed with a key of their owner's kept in the database: none of them comes from `APP_SECRET`, and a rotation
+leaves them as they are. OWASP ASVS 5.0 (V13) asks that secrets be kept apart from the code, and that they can be
+rotated.
 
 When the secret leaked (a copy of the settings, a log, a former employee), or once a year:
 

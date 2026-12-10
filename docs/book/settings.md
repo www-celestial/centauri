@@ -40,12 +40,6 @@ Settings = check.Record({MailFrom: check.Email(optional = true, default = "offic
 App = app.Of([auth.Module(), invoices.Module], settings = Settings, defaults = {Tenancy: "single"})
 ```
 
-```java
-// Spring Boot: application.yml, application-prod.yml, @ConfigurationProperties with @Validated, and the order of
-// precedence of its 15 sources (command line, SPRING_APPLICATION_JSON, the environment, the files...)
-@ConfigurationProperties("app") @Validated record AppProps(@NotBlank String origin, @NotNull Duration sessionIdle) {}
-```
-
 Centauri's own settings, beside those of the accounts ([Sign up and sign in](sign-up.md)):
 
 | setting | default | what it is |
@@ -60,7 +54,7 @@ Centauri's own settings, beside those of the accounts ([Sign up and sign in](sig
 | `APP_SECRET` | random at each start | the key of the cursors, of the challenges and of the secrets of TOTP and the recovery codes, 32 bytes at least, the same for every worker and at every start: with another, no secret of TOTP can be read, unless the one before is in `APP_SECRET_OLD` ([passkeys](passkeys.md#4-totp-and-recovery-codes)) |
 | `APP_SECRET_OLD` | none | the secrets before `APP_SECRET`, separated by commas, during a rotation: what they sealed or signed still opens, and the app seals it again under the new one ([security](security.md#rotating-app_secret)) |
 | `APP_CERT`, `APP_KEY` | | a certificate and its key in PEM: https |
-| `APP_HTTP3`, `APP_HTTP3_PORT` | `off`, 0 | `on`: HTTP/3 over QUIC beside TCP, the same routes, on UDP `APP_HTTP3_PORT` (0: `APP_PORT`); needs `APP_CERT` and `APP_KEY`; a system without QUIC (no ngtcp2 on OpenSSL 3.5 or later) leaves TCP alone, with a warning ([what QUIC adds](connection.md#10-what-quic-adds-and-when-it-falls-back)) |
+| `APP_HTTP3`, `APP_HTTP3_PORT` | `off`, 0 | `on`: HTTP/3 over QUIC beside TCP, the same routes, on UDP `APP_HTTP3_PORT` (0: `APP_PORT`); needs `APP_CERT` and `APP_KEY`; a system without QUIC (no ngtcp2 on OpenSSL 3.5 or later) leaves TCP alone, with a warning ([what QUIC adds](connection.md#9-what-quic-adds-and-when-it-falls-back)) |
 | `APP_HTTP3_CONGESTION` | `bbr` | how fast HTTP/3 sends as the path allows: `bbr` (the fastest on every link that Cesia's book measures), `cubic` or `reno` |
 | `APP_WEBTRANSPORT` | `off` | `on`: the live screens take WebTransport sessions, which the pages race against WebSocket; needs `APP_HTTP3=on` on `APP_PORT` |
 | `APP_CORS` | | the origins of partners, with commas |
@@ -167,13 +161,7 @@ APP_ADMIN_EMAIL=ops@invoices.example APP_ADMIN_PASSWORD=... cesia do admin    # 
   `APP_LIMITS=database`, the limits are every server's, counted in the database too);
   `kill -HUP` replaces them without losing a connection; `kill -TERM` stops taking new ones, lets those in progress
   end, each by its deadline, and exits.
-- An image: a base with the libc, `cesia` and its `lib/`, the app's folder with its `deps/` (checked by `cesia.lock`):
-  no JVM, no `node_modules`.
-
-```java
-// Spring Boot: spring-boot-starter-actuator for health and metrics, management.server.port for a port apart,
-// server.shutdown=graceful, server.ssl.* for TLS, and a JRE in the image
-```
+- An image: a base with the libc, `cesia` and its `lib/`, the app's folder with its `deps/` (checked by `cesia.lock`).
 
 ## 5. Its tests
 

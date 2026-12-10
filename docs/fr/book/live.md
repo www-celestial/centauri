@@ -55,23 +55,12 @@ Le premier message d'un show est sa réponse, `{Show, Group, Rows}` ; chacun des
 `{Show, Group, Added, Removed}`. Quand la page du front (la partie de l'app qui tourne dans le navigateur) enverra ses
 shows dans son hello, son premier message (le protocole 2 de `std/live`, à venir), la même vérification les lira là.
 
-```java
-// Spring Boot: spring-boot-starter-websocket with STOMP, a @MessageMapping, a SimpMessagingTemplate that each write
-// must call, and a broker (RabbitMQ or Redis) between the instances, or each server tells only its own pages
-@Transactional public InvoiceOut pay(long id, Principal u) {
-  var inv = ...; inv.status = "paid";
-  messaging.convertAndSend("/topic/offices/" + u.officeId() + "/unpaid", new Removed(inv.id));   // and if the commit fails?
-  return InvoiceOut.of(inv);
-}
-@Bean MessageBrokerRegistry broker(MessageBrokerRegistry r) { r.enableStompBrokerRelay("/topic").setRelayHost("rabbitmq"); return r; }
-```
-
 ## 2. Pas de broker : les écritures sont les événements
 
 Un show est un `cepheus.Watch` : Cepheus calcule ses changements à partir des écritures, quel que soit le processus et
 quel que soit le serveur qui les a faites, et seulement une fois leur groupe sur le disque (un groupe : des écritures
 faites toutes ensemble, ou pas du tout). Il n'y a donc rien à envoyer après une écriture (une écriture qui échoue
-n'envoie rien), pas de broker entre les serveurs (un serveur de messages placé entre eux, comme RabbitMQ), pas de
+n'envoie rien), pas de broker entre les serveurs (un serveur de messages placé entre eux), pas de
 message perdu ou doublé quand une connexion casse (le watch reprend depuis son dernier groupe). Le test paie une
 facture par un second serveur de la même base, et la page du premier serveur voit la ligne partir
 (`isShownAsWritesComeAcrossServers`, `isUnpaidLiveOnEveryPage`).

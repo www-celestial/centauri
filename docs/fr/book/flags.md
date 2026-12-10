@@ -77,14 +77,6 @@ il n'y a pas de requête, dans un job (un travail fait en arrière-plan, hors de
 tenant, ou aucun des deux. Un nom que le code ne déclare pas arrête la requête par une panic (un arrêt sur une erreur
 du programme) : un flag mal écrit se voit dès le premier test qui passe par là.
 
-```java
-// Spring Boot: no flags in Spring; Togglz (togglz-spring-boot-starter), Unleash or OpenFeature, from their docs
-enum Features implements Feature { @Label("The CSV export with the country") EXPORT_COUNTRY }
-if (featureManager.isActive(Features.EXPORT_COUNTRY)) { head.add("country"); }
-// Unleash: unleash.isEnabled("export.country", UnleashContext.builder().userId(id).addProperty("tenant", t).build())
-// OpenFeature: client.getBooleanValue("export.country", false, context)
-```
-
 ## 2. Basculé par un super-admin
 
 ```text
@@ -112,11 +104,6 @@ Activer pour cette part, Revenir au défaut ; un id, et Activer, Désactiver ou 
 l'utilisateur. Un navigateur en anglais voit les mêmes pages en anglais (« off for everyone », On for everyone...).
 
 ![La page Flags : export.country, « L'export CSV des factures avec le pays du client. », « activé pour tous » après un clic sur Activer pour tous, la ligne « Tenants : 65541 activé », les boutons d'une part, du défaut, d'un tenant ou d'un utilisateur par son id, et « Fait. ».](images/admin-flags-on.png)
-
-```java
-// Spring Boot: Togglz's console (togglz-console) sets a feature on or off, or by a strategy: a share of the users
-// (GradualActivationStrategy), some users by name (UsernameActivationStrategy); a tenant is a strategy of your own
-```
 
 ## 3. Lequel gagne
 

@@ -1,20 +1,19 @@
 # Les pages d'administration
 
-La tâche : ceux qui font tourner la plateforme la voient et agissent sur elle depuis un navigateur, comme le permet
-l'admin de Django, avec en plus ce dont une plateforme a besoin. Un tableau de bord des dernières minutes : les
-requêtes, les échecs, la durée d'une requête, les refus et les signes de bots (un bot : un programme qui se fait passer
-pour un visiteur), les jobs (un job : un travail fait en arrière-plan, hors de la requête). Les utilisateurs, les
-tenants (un tenant : un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à lui) et leurs
-rôles, changés sur place. Les événements et le log (le journal que tient le processus, une ligne par fait), à mesure
-qu'ils arrivent. Les jobs et les webhooks (un webhook : un appel HTTP que l'app envoie à un partenaire quand quelque
-chose arrive) relancés. Les fichiers, les réglages, les données de chaque kind (une sorte de chose dans la base de
-données, comme les factures ou les clients), changées à travers leurs vérifications. La trace de ce que les admins ont
-changé, les clés de programme (un secret qu'un programme envoie à la place de la session d'une personne) et les feature
-flags (un feature flag : un interrupteur qui ouvre une fonction à tous, à une part des utilisateurs, à un tenant ou à
-un utilisateur). Et les seconds facteurs d'un utilisateur, retirés quand il a perdu son appareil. L'app (l'application,
-le serveur et ses pages) ajoute ses propres pages, colonnes et actions en quelques lignes. Les pages parlent anglais ou
-français : la langue que le serveur parle au super-admin (l'administrateur de toute la plateforme, au-dessus des
-tenants).
+La tâche : ceux qui font tourner la plateforme la voient et agissent sur elle depuis un navigateur, avec ce dont une
+plateforme a besoin. Un tableau de bord des dernières minutes : les requêtes, les échecs, la durée d'une requête, les
+refus et les signes de bots (un bot : un programme qui se fait passer pour un visiteur), les jobs (un job : un travail
+fait en arrière-plan, hors de la requête). Les utilisateurs, les tenants (un tenant : un client de la plateforme, comme
+un cabinet ou une entreprise, avec ses données à lui) et leurs rôles, changés sur place. Les événements et le log (le
+journal que tient le processus, une ligne par fait), à mesure qu'ils arrivent. Les jobs et les webhooks (un webhook :
+un appel HTTP que l'app envoie à un partenaire quand quelque chose arrive) relancés. Les fichiers, les réglages, les
+données de chaque kind (une sorte de chose dans la base de données, comme les factures ou les clients), changées à
+travers leurs vérifications. La trace de ce que les admins ont changé, les clés de programme (un secret qu'un programme
+envoie à la place de la session d'une personne) et les feature flags (un feature flag : un interrupteur qui ouvre une
+fonction à tous, à une part des utilisateurs, à un tenant ou à un utilisateur). Et les seconds facteurs d'un
+utilisateur, retirés quand il a perdu son appareil. L'app (l'application, le serveur et ses pages) ajoute ses propres
+pages, colonnes et actions en quelques lignes. Les pages parlent anglais ou français : la langue que le serveur parle
+au super-admin (l'administrateur de toute la plateforme, au-dessus des tenants).
 Le code est `src/admin/admin.ce` (le module) et `src/admin/pages/` (les pages) ; les tests sont `tests/admin.test.ce`
 et, dans un navigateur, `examples/invoices/tools/admin-shot.sh`. Les images de ce chapitre sont les pages des factures
 remplies d'un mois, prises par `tools/shots.sh` (les mêmes étapes, jouées par Chrome sans fenêtre).
@@ -104,13 +103,6 @@ donnerait à n'importe quel programme qui a le même cookie.
 Avec un second facteur activé, un bon mot de passe ouvre la seconde étape : le champ du code de son app, et Envoyer.
 
 ![La seconde étape d'une connexion : sous l'e-mail et le mot de passe, le champ « Code de votre app » et le bouton Envoyer.](images/admin-second-step.png)
-
-```python
-# Django: the admin is an app of the project, its pages made on the server from the models
-INSTALLED_APPS = ["django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions", ...]
-urlpatterns = [path("admin/", admin.site.urls)]
-# python manage.py createsuperuser
-```
 
 ## 2. Les pages
 
@@ -346,21 +338,6 @@ partenaire prévenu dans le même groupe).
 
 ![La page Impayées des factures : les barres de la somme impayée par cabinet (« Impayés par cabinet (€) »), le tableau des factures impayées, l'une choisie, et la question « Marquer payée la facture … du cabinet … ? » avec Oui et Non.](images/admin-unpaid-pay.png)
 
-```python
-# Django: the same with the admin of the model, made on the server
-@admin.register(Invoice)
-class InvoiceAdmin(admin.ModelAdmin):
-    list_display = ("number", "bill_to", "status", "total")
-    list_filter = ("status", "office")
-    actions = ["mark_paid"]
-
-    @admin.action(description="Mark paid")
-    def mark_paid(self, request, queryset):
-        for inv in queryset.select_for_update():   # the webhook of the partner: by hand, after the commit or not?
-            inv.pay(by=request.user)
-# a page of one's own: a view, a template, its URL in get_urls(), the admin's CSS to look like it, a chart by a JS library
-```
-
 Ce que joue le test dans un navigateur (`examples/invoices/tools/admin-shot.sh`, Chrome sans fenêtre piloté depuis
 Cesia, et la même chose dans Firefox) : la connexion (le mot de passe dans un champ de points, un champ de mot de passe
 pour le gestionnaire du navigateur) ; chaque page ; un utilisateur choisi et désactivé après confirmation, le tableau
@@ -416,13 +393,6 @@ langues : il est nommé, avec sa ligne. Les pages de Centauri passent la même v
 (`tests/translated.test.ce`).
 
 ![Le tableau de bord en français : la barre latérale Données, Personnes, Activité, Réglages ; « Tableau de bord » et « La santé de la plateforme, en direct » ; la bande « requêtes/min », « tâches en échec » ; les graphiques « Requêtes », « Temps de réponse », « Erreurs » ; « Journal en direct ».](images/admin-dashboard.png)
-
-```python
-# Django: {% translate %} in the templates and gettext in the code, makemessages then compilemessages,
-# LocaleMiddleware for the language of the request; the admin's own texts come translated with Django.
-MIDDLEWARE = [..., "django.middleware.locale.LocaleMiddleware", ...]
-LANGUAGES = [("en", "English"), ("fr", "French")]
-```
 
 ## 5. Ses tests
 

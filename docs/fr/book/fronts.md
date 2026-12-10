@@ -8,13 +8,10 @@ programme qui demande `/notes` reçoit son JSON. Toute l'app est dans
 [`examples/fronts`](https://github.com/www-celestial/centauri/tree/main/examples/fronts), un front par dossier, avec
 ses tests.
 
-Elle repose sur des travaux éprouvés, nommés là où ils servent : les vues à templates de Django et
-`django.contrib.sitemaps` (BSD), `html/template` de Go pour l'échappement selon la place (BSD, par `http.Template` de
-Cesia), la spécification de Mustache pour la langue des templates, les en-têtes `HX-Request`, `HX-Target` et
-`HX-Boosted` de htmx (sa documentation), le repli du serveur de développement de Vite et la règle `/* /index.html 200`
-de Netlify pour les apps d'une seule page, les adresses propres de Netlify pour les fichiers simples, le
-`BrowserRouter` de React Router pour les routes de Ceres à de vrais chemins (MIT), le protocole Open Graph (ogp.me) et
-sitemaps.org.
+Elle repose sur des travaux éprouvés, nommés là où ils servent : la spécification de Mustache pour la langue des
+templates, les en-têtes `HX-Request`, `HX-Target` et `HX-Boosted` de htmx (sa documentation), le repli du serveur de
+développement de Vite pour les apps d'une seule page, le `BrowserRouter` de React Router pour les routes de Ceres à de
+vrais chemins (MIT), le protocole Open Graph (ogp.me) et sitemaps.org.
 
 ## 1. Une app, quatre fronts
 
@@ -96,10 +93,10 @@ la forme de sortie ne garde que ses champs, et `Query`, les champs de la query d
 ```
 
 La langue est le cœur de Mustache : `{{Name}}` échappé pour la place où il arrive, par `http.Template` de Cesia (texte,
-attribut, URL, script, style, comme `html/template` de Go : une adresse `javascript:` n'atteint jamais un `href`),
-`{{{Name}}}` tel quel, sections, sections inversées, commentaires et partials (`{{> _nav}}` est `_nav.html`) ; pas de
-code dans une page. Chaque page est découpée une fois au démarrage : une page qui n'est celle d'aucun endpoint, la page
-d'un endpoint qui n'est pas là, ou une balise laissée ouverte arrête le démarrage, chaque problème nommé à la fois.
+attribut, URL, script, style : une adresse `javascript:` n'atteint jamais un `href`), `{{{Name}}}` tel quel, sections,
+sections inversées, commentaires et partials (`{{> _nav}}` est `_nav.html`) ; pas de code dans une page. Chaque page est
+découpée une fois au démarrage : une page qui n'est celle d'aucun endpoint, la page d'un endpoint qui n'est pas là, ou
+une balise laissée ouverte arrête le démarrage, chaque problème nommé à la fois.
 
 ```cesia norun
 use deps/www-celestial/centauri/src/app
@@ -129,8 +126,7 @@ $ curl -H 'hx-request: true' -H 'hx-target: rows' 'http://localhost:8080/notes?S
 Un endpoint prend un formulaire HTML simple, `application/x-www-form-urlencoded` (URL du WHATWG) ou
 `multipart/form-data` (RFC 7578), à côté du JSON, lu par la même forme avec le même `422` : les champs d'un formulaire
 sont des textes, lus comme ceux d'une query. Une case non cochée n'envoie rien, ce qu'un champ vrai ou faux lit comme
-`false` (comme le `BooleanField` de Django) ; un nom envoyé deux fois est une liste ; `Lines.2.Qty` est le champ `Qty`
-du deuxième élément de `Lines`.
+`false` ; un nom envoyé deux fois est une liste ; `Lines.2.Qty` est le champ `Qty` du deuxième élément de `Lines`.
 
 ```cesia norun
 use deps/www-celestial/centauri/src/app
@@ -151,14 +147,13 @@ type vérifié par ses premiers octets comme toujours. Une page qui demande une 
 ## 4. Fichiers simples, une app d'une seule page, Ceres
 
 **Fichiers simples** (`app.Static("static")`, `public` par défaut : `site/` est là où écrit `cesia doc --site`) : un
-chemin sert son fichier, `/about` sert `about.html` et `/docs/` `docs/index.html`, comme les adresses propres de
-Netlify ; un chemin qui n'en nomme aucun reçoit `404.html` quand il y en a un. Les pages appellent les endpoints par
-`fetch`, qui demande du JSON.
+chemin sert son fichier, `/about` sert `about.html` et `/docs/` `docs/index.html` ; un chemin qui n'en nomme aucun
+reçoit `404.html` quand il y en a un. Les pages appellent les endpoints par `fetch`, qui demande du JSON.
 
 **Une app d'une seule page** (`app.Spa("dist")`, ou `pages = "dist"` comme avant) : ses fichiers tels quels, et son
-`index.html` pour tout chemin qui ne nomme aucun fichier et n'a pas d'extension, la règle du serveur de développement
-de Vite et du `/* /index.html 200` de Netlify ; ses routes côté client (React Router, Vue Router, l'API History)
-montrent la page. Un fichier absent reste un `404`, et le `fetch` d'un script vers aucune route ne reçoit pas de page.
+`index.html` pour tout chemin qui ne nomme aucun fichier et n'a pas d'extension, la règle du serveur de développement de
+Vite ; ses routes côté client (React Router, Vue Router, l'API History) montrent la page. Un fichier absent reste un
+`404`, et le `fetch` d'un script vers aucune route ne reçoit pas de page.
 
 **Ceres** (`app.Ceres("web")`) : la page de `web/page.ce`, compilée par `cesia build --target wasm web/page.ce`, à
 `/` et à tout chemin qui ne nomme aucun fichier. Centauri fait la page qui la charge quand le dossier n'a pas
@@ -179,10 +174,9 @@ $ curl -H 'sec-fetch-dest: document' http://localhost:8080/about
   devrait garder ; `APP_ROBOTS=allow|deny|off` en décide autrement, `APP_ROBOTS_HIDE` liste les chemins à laisser
   (celui de l'administration toujours), et il nomme le sitemap.
 - `sitemap.xml` (sitemaps.org) : les endpoints `GET` publics d'une seule adresse qui ont une page, chaque page de
-  fichiers simples, `/` pour une app d'une seule page et pour Ceres, et les chemins que donne l'app
-  (`app.Of(..., sitemap = env -> ["/notes/7", {Path: "/notes/8", Changed: t}])`, comme `Sitemap.items` et `lastmod` de
-  Django) ; au-delà de 50 000 adresses, un index de `sitemap-1.xml`, `sitemap-2.xml`... Il lui faut `APP_ORIGIN` : un
-  sitemap donne des adresses entières.
+  fichiers simples, `/` pour une app d'une seule page et pour Ceres, et les chemins que donne l'app (`app.Of(...,
+  sitemap = env -> ["/notes/7", {Path: "/notes/8", Changed: t}])`) ; au-delà de 50 000 adresses, un index de
+  `sitemap-1.xml`, `sitemap-2.xml`... Il lui faut `APP_ORIGIN` : un sitemap donne des adresses entières.
 - Dans chaque page, les balises qui lui manquent : `<meta name="description">` (l'`about` de l'endpoint, sinon
   `APP_SITE_DESCRIPTION`), le lien canonique, Open Graph (`og:title` tiré du `<title>` de la page, `og:description`,
   `og:url`, `og:type`, `og:site_name`, `og:image` tiré d'`APP_SITE_IMAGE`), la carte Twitter, et `noindex` pour une
@@ -223,10 +217,3 @@ defn isAPageForABrowserJsonForAProgram()
     not text.Contains("<html", part.Body)
 end
 ```
-
-## 7. À côté de Django
-
-Django rend un template avec le contexte d'une vue, et une API JSON est une autre vue (Django REST Framework) : deux
-routes, deux codes. Ici l'endpoint est un seul : son contrat, ses droits, ses limites et ses tests valent pour la page
-et pour le JSON. `django.contrib.sitemaps` demande une classe par section ; ici les routes publiques sont le sitemap, et
-l'app ajoute ce que ses données savent.

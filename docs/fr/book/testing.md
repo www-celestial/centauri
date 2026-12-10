@@ -54,20 +54,6 @@ end
   `t.Advance(seconds)` avance l'horloge (des sessions, le temps où un utilisateur reste connecté, qui finissent ; des
   blocages qui passent). `t.Db` est le fork.
 
-```java
-// Spring Boot: @SpringBootTest with @AutoConfigureMockMvc, Testcontainers to start PostgreSQL in Docker (seconds),
-// @WithMockUser for the roles, and a @Sql or a builder for the data of each test
-@SpringBootTest @AutoConfigureMockMvc @Testcontainers
-class InvoiceTests {
-  @Container static PostgreSQLContainer<?> db = new PostgreSQLContainer<>("postgres:18");
-  @Autowired MockMvc mvc;
-  @Test @WithMockUser(roles = "accountant") void paidOnce() throws Exception {
-    mvc.perform(post("/invoices/1/pay").with(csrf())).andExpect(status().isOk());
-    mvc.perform(post("/invoices/1/pay").with(csrf())).andExpect(status().isConflict());
-  }
-}
-```
-
 ## 2. Isolement : aucun tenant ne lit les données d'un autre
 
 ```cesia norun

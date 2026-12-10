@@ -4,8 +4,8 @@ Centauri is the backend framework of Cesia, on the database Cepheus: an app is a
 kinds, its rules and its routes; a route is an endpoint of a contract and the function that answers it. Everything an
 app may want to choose is a setting, with a default: one tenant or many, sign-up open, by invitation or closed, the
 limits, the roles, the lockouts, proof of work, the providers to sign in with, the second factor, the languages. The
-chapters are tutorials: each does a real task of a real app, the invoices of an office, step by step, with the way of
-Spring Boot beside, and ends on tests that pass. The whole app is in
+chapters are tutorials: each does a real task of a real app, the invoices of an office, step by step, and ends on
+tests that pass. The whole app is in
 [`examples/invoices`](https://github.com/www-celestial/centauri/tree/main/examples/invoices), with its tests.
 
 1. [Your first API](first-api.md): a resource checked by its shapes, listed by pages and filters, with its rights by
@@ -32,7 +32,7 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 10. [When the connection drops](connection.md): a page that stays usable through a break and carries on after it
     without a reload: the line that says it, actions kept and run once (`Idempotency-Key`), live views that miss
     nothing, a change over a change shown as a conflict (`app.Unchanged`), uploads and downloads that go on
-    (`client.Upload`, `client.Download`), with Socket.IO, SignalR, MQTT and Spring Boot beside.
+    (`client.Upload`, `client.Download`).
 11. [Tell a partner, and take his answers](partner.md): webhooks signed as Standard Webhooks, tried again, received once;
     calls that never reach the app's own network (SSRF); `Idempotency-Key`.
 12. [Change the schema without a stop](schema.md): migrations run once whatever the processes, a field filled, expand then
@@ -55,31 +55,28 @@ Spring Boot beside, and ends on tests that pass. The whole app is in
 20. [The admin pages](admin.md): the pages of the super-admin in the browser, in WebAssembly (a live dashboard, users,
     tenants, events, issues, log, jobs, webhooks, files, settings, the data of every kind changed in place, the audit trail,
     the keys of programs, the feature flags, a user's second factors), a picture at each step, your own admin page for
-    the invoices, and the pages in French, with Django's admin beside.
+    the invoices, and the pages in French.
 21. [Telemetry](telemetry.md): a slow click found through its trace, from the page to the reads of Cepheus, in Jaeger
     (`APP_OTEL`, OpenTelemetry's traces, metrics and logs); what the pages tell their app of each visit, their speed,
     errors, devices and journey, and what the law lets it keep without asking (`APP_TELEMETRY_*`).
 22. [Issues](issues.md): a bug found among the app's errors, fixed, resolved in version 1.4 and proven fixed by the
-    requests of its routes since, then a regression caught and alerted (`APP_VERSION`, `APP_ISSUES_*`), with Sentry and
-    GlitchTip beside.
+    requests of its routes since, then a regression caught and alerted (`APP_VERSION`, `APP_ISSUES_*`).
 23. [A profile photo](photos.md): a photo sent from a phone, its format read from its bytes and its size from its
     header before a pixel is decoded, its variants for `srcset` made by a job (AVIF, WebP and JPEG, upright, never
     enlarged, without the phone's place), served at signed addresses cached for a year, a BlurHash while it loads,
-    replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`), with
-    Rails' Active Storage and Next.js beside.
+    replaced and deleted with its variants (`images.Kind`, `images.Store`, `images.Picture`, `APP_IMAGE_*`).
 24. [Services, routes and commands by annotation](services.md): a handler's parameters that get the services of their
     names, bound once at the start (`provide`, `@Service`, `@Maker`), routes declared above their handlers (`@Get`,
     `@Post`, `@Serve`), commands of the app's program (`@Command`), every problem of the start at once, a fake in a test
-    in one line, with Spring Boot beside.
+    in one line.
 25. [Databases](databases.md): the invoices on PostgreSQL, MySQL or MariaDB, or SQLite instead of Cepheus, by one URL
     (`APP_DATABASE_URL`); what each backend gives; the setup page of the first launch and its one-time code; all the
-    data moved to another database (`data`, `data.Move`), with Spring Boot's datasource beside.
+    data moved to another database (`data`, `data.Move`).
 26. [Fronts](fronts.md): the same app served as pages of templates with htmx, plain files, a single-page app or a page
     of Ceres at real paths (`app.Templates`, `app.Static`, `app.Spa`, `app.Ceres`); plain HTML forms beside JSON; what
-    a search engine reads, `robots.txt`, `sitemap.xml` and the tags of shared links, with Django beside.
+    a search engine reads, `robots.txt`, `sitemap.xml` and the tags of shared links.
 27. [Search](search.md): a search box that finds the invoices and the clients by their words as one types, the best
     first, the words in bold, in the user's office only and never past his role's rights, a page at a time by a sealed
-    cursor, and the admin's search across the offices (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`), with
-    Elasticsearch and Django beside.
+    cursor, and the admin's search across the offices (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`).
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).

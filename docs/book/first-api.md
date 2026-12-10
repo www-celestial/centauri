@@ -2,8 +2,8 @@
 
 The task: an office keeps its clients. An admin of the office adds one, lists them by pages with a search as he
 types, opens one, changes it, deletes one that has no invoice; nobody of another office sees them, and an accountant
-doesn't touch them. This chapter writes it on Centauri, step by step, and the same with Spring Boot 4 beside. The whole
-code is `examples/invoices/src/invoices/` (clients.ce and endpoints/), and its tests `examples/invoices/tests/`.
+doesn't touch them. This chapter writes it on Centauri, step by step. The whole code is
+`examples/invoices/src/invoices/` (clients.ce and endpoints/), and its tests `examples/invoices/tests/`.
 
 What it uses: contracts (`api.Post`, `api.Get`, `api.Put`, `api.Delete`), shapes (`std/check`), the output filtered by
 its shape, errors (`app.Fail`, Problem Details), pages by a cursor (`api.Page`), the tenant in every question and
@@ -39,9 +39,6 @@ allow = ["native=cepheus", "ffi=sodium"]
 `cesia pkg install` puts them in `deps/`, with Cepheus's engine from its release, and writes `cesia.lock`, the fingerprint
 of every file, which Cesia checks before it loads one. (`cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app
 src/api src/auth src/apptest` writes the first table and installs it, as Centauri's README says.)
-
-Spring Boot: a `pom.xml` with `spring-boot-starter-web`, `-data-jpa`, `-security`, `-validation`, the driver of
-PostgreSQL and Flyway; then `application.yml` for the database.
 
 ### A module from the generator
 
@@ -80,9 +77,6 @@ none ("src/tickets/kinds.ce is there already: nothing was written."). `member` i
 an app of its own roles, as the invoices (owner, admin, accountant), changes the role in the contract, or its start
 stops on it ("POST /tickets: the role member is no role of the app (...)."). What it writes is the module of
 `examples/notes/src/tickets`, whose test passes there (`isTheTicketsOfTheNotes` in `tests/gen.test.ce`).
-
-Spring Boot has no generator of a module: Spring Initializr (start.spring.io) makes a project; JHipster's
-`jhipster entity` makes an entity with its pages, on its own stack.
 
 ## 2. The contract
 
@@ -139,14 +133,6 @@ What a shape does to what comes in, before the handler sees it:
   letters; a field the sender adds (`Admin: true`) is dropped; an optional field left out is there as its default;
 - a wrong field gives a 422 with each wrong field and its message, which the page shows beside the field.
 
-```java
-// Spring Boot: a DTO per direction, with Bean Validation
-record ClientIn(@NotBlank @Size(max = 120) String name, @NotBlank @Email @Size(max = 254) String email, @Size(max = 80) String city) {}
-record ClientOut(Long id, String name, String email, String city, Boolean overdue) {
-  static ClientOut of(Client c) { return new ClientOut(c.id, c.name, c.email, c.city, c.overdue); }
-}
-```
-
 ## 3. What the database keeps
 
 ```cesia norun
@@ -161,19 +147,6 @@ Client = app.Kind("client", {Tenant: cepheus.Link(), Name: cepheus.Text(), Searc
 `app.Kind` is `cepheus.Kind` that keeps its name and fields for the administration. `Tenant` links each client to its
 office; `Key`, unique, is the office and the e-mail, so two clients of an office never share an e-mail while two offices
 may. Cepheus declares at the start what the database lacks: adding a field needs no migration.
-
-```java
-@Entity @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"office_id", "email"}))
-class Client {
-  @Id @GeneratedValue Long id;
-  @ManyToOne(optional = false) Office office;
-  String name; String search; String email; String city; Boolean overdue;
-}
-interface ClientRepo extends JpaRepository<Client, Long> {
-  Optional<Client> findByIdAndOfficeId(Long id, Long officeId);
-}
-// and V2__clients.sql for Flyway: CREATE TABLE client (...), its index and its constraint
-```
 
 ## 4. The handlers
 
@@ -215,28 +188,6 @@ Each line that matters:
 Any other `Err`, and a bug, gives a 500 that tells the client only the number of its request; the log has the rest, and
 in the profiles dev and test the detail comes too.
 
-```java
-@RestController @RequestMapping("/clients") @PreAuthorize("hasRole('admin')")
-class ClientController {
-  private final ClientRepo clients; private final OfficeRepo offices;
-  ClientController(ClientRepo c, OfficeRepo o) { clients = c; offices = o; }
-
-  @PostMapping @ResponseStatus(HttpStatus.CREATED) @Transactional
-  ClientOut add(@Valid @RequestBody ClientIn in, @AuthenticationPrincipal Principal u) {
-    var c = new Client(); c.office = offices.getReferenceById(u.officeId()); c.name = in.name().trim();
-    c.search = in.name().trim().toLowerCase(); c.email = in.email().toLowerCase(); c.city = in.city();
-    try { return ClientOut.of(clients.saveAndFlush(c)); }
-    catch (DataIntegrityViolationException e) { throw new ResponseStatusException(HttpStatus.CONFLICT, "Another client has this e-mail."); }
-  }
-
-  @GetMapping("/{id}") ClientView one(@PathVariable Long id, @AuthenticationPrincipal Principal u) {
-    var c = clients.findByIdAndOfficeId(id, u.officeId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
-    return new ClientView(ClientOut.of(c), balances.of(c.id));
-  }
-}
-// plus a @ControllerAdvice that turns MethodArgumentNotValidException into Problem Details with the fields
-```
-
 ## 5. A list by pages
 
 ```cesia norun
@@ -255,14 +206,6 @@ row, sealed (XSalsa20-Poly1305 under the app's key) with the endpoint and the te
 can't be made by hand, and serves in no other list (a 400). A page is read after a row, never by an offset: the
 thousandth page costs as the first, and a client added between two pages moves none of them. The search is a prefix
 of the name folded by `text.Fold` (Élodie and ÉLODIE fold the same), or of the e-mail.
-
-```java
-@GetMapping PageOut<ClientOut> list(@RequestParam Optional<String> search, @RequestParam Optional<String> after, @AuthenticationPrincipal Principal u) {
-  Specification<Client> spec = (root, q, cb) -> { /* office, prefix of search or e-mail, after the cursor's name and id */ };
-  var rows = clients.findAll(spec, PageRequest.of(0, 20, Sort.by("name", "id"))).map(ClientOut::of).getContent();
-  return new PageOut<>(rows, rows.size() == 20 ? encode(rows.get(19)) : null);   // a cursor to sign by hand, or a page number (an offset)
-}
-```
 
 ## 6. The module and the app
 
