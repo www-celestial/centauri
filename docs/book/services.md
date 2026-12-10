@@ -160,5 +160,6 @@ end
 A unit test needs no start at all: a handler is a function, `hello(r, name -> "hi")`. Two tests in one process
 each have their own app and their own services: nothing is shared.
 
-The next chapters, from [Your first API](first-api.md) on, write their routes in lists; each list can be labels instead,
-as here, and the tests of [Tests without a server or Docker](testing.md) are the same.
+The tutorials, from [Your first API](first-api.md) on, label their routes too: `@app.Serve(e.AddClient)` above each
+handler, its endpoint kept in the package of contracts that the pages read; [Basics](basics.md) writes the endpoint in
+the label itself, `@Get("/hello", ...)`. The tests of [Tests without a server or Docker](testing.md) are the same.

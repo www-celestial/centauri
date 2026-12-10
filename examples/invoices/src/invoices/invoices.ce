@@ -5,6 +5,7 @@ use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/flags
 use deps/www-celestial/centauri/src/hooks
+use src/invoices/endpoints as e
 use std/csv
 use std/date
 use std/dict
@@ -42,6 +43,11 @@ defn invoiceOf(id, r)
   result.Ok(inv)
 end
 
+(** GET /invoices/:id. *)
+@app.Serve(e.Invoice)
+invoice(r) = invoiceOf(r.Params.id, r)
+
+@app.Serve(e.AddInvoice)
 defn addInvoice(r, x)
   (** POST /invoices: the invoice and its lines in one group, its number the office's next (app.Next). *)
   c = app.Own(Client, x.Client, r)?
@@ -56,6 +62,7 @@ defn addInvoice(r, x)
   invoiceOf(made?.Things[1], r)
 end
 
+@app.Serve(e.EditInvoice)
 defn editInvoice(r, x)
   (** PUT /invoices/:id: new dates and lines while not paid, as it was read; a late invoice due later is unpaid again. *)
   inv = invoiceOf(r.Params.id, r)?
@@ -86,8 +93,10 @@ defn paying(r)
 end
 
 (** POST /invoices/:id/pay: paid once; a second payment, or one at the same moment, gets a 409. *)
+@app.Serve(e.Pay)
 pay(r) = app.Retry(() -> paying(r))
 
+@app.Serve(e.AdminInvoices)
 defn adminInvoices(r, q)
   (** GET /admin/invoices: the invoices of every office of a status, the latest first; late ones count as unpaid. *)
   statuses = if q.Status == "paid" ["paid"] else ["unpaid", "late"] end
@@ -111,8 +120,10 @@ defn adminPaying(r)
 end
 
 (** POST /admin/invoices/:id/pay. *)
+@app.Serve(e.AdminPay)
 adminPay(r) = app.Retry(() -> adminPaying(r))
 
+@app.Serve(e.DeleteInvoice)
 defn deleteInvoice(r)
   (** DELETE /invoices/:id: an invoice not paid, with its lines, as it was read. *)
   inv = invoiceOf(r.Params.id, r)?
@@ -153,6 +164,7 @@ defn question(r, f, limit, after)
 end
 
 (** GET /invoices: a page of the tenant's invoices, filtered, in an order: one sorted question of 8 to 11 patterns. *)
+@app.Serve(e.Invoices)
 invoices(r, f) = data.Find(8, question(r, f, r.Limit, r.After), r.Db)
 
 defn cell(s)
@@ -161,6 +173,7 @@ defn cell(s)
   if s != "" and text.ByteSlice(1, 1, s) in ["=", "+", "-", "@", text.Char(9), text.Char(13)] "'$s" else s end
 end
 
+@app.Serve(e.Export)
 defn export(r, f)
   (** GET /invoices.csv: every invoice of the filter, in the order of their numbers, with the day each was paid. *)
   f.Sort = "number"
@@ -191,6 +204,7 @@ defn countryOf(invoice, r)
   result.Ok(dict.GetOr("Country", "", c))
 end
 
+@app.Serve(e.Dashboard)
 defn dashboard(r)
   (** GET /dashboard: what is not paid, what is late, the ten latest payments. *)
   sum(rows) = if value.Len(rows) == 0 {Total: 0, Count: 0} else rows[1] end

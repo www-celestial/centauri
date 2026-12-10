@@ -1,19 +1,22 @@
 # Centauri
 
 Centauri is the backend framework of Cesia, on the database Cepheus: an app is a list of modules, each a record of its
-kinds, its rules and its routes; a route is an endpoint of a contract and the function that answers it. Everything an
-app may want to choose is a setting, with a default: one tenant or many, sign-up open, by invitation or closed, the
-limits, the roles, the lockouts, proof of work, the providers to sign in with, the second factor, the languages. The
-first chapter, Basics, shows the simplest things one at a time; the others are tutorials: each does a real task of a
-real app, the invoices of an office, step by step, and ends on tests that pass. The app of the tutorials is in
+kinds, its rules and its routes; a route is an endpoint of a contract and the function that answers it, declared by a
+label above that function, `@Get("/hello", ...)`, which the module takes from its package. Everything an app may want to
+choose is a setting, with a default: one tenant or many, sign-up open, by invitation or closed, the limits, the roles,
+the lockouts, proof of work, the providers to sign in with, the second factor, the languages. The first chapter, Basics,
+shows the simplest things one at a time; the others are tutorials: each does a real task of a real app, the invoices of
+an office, step by step, and ends on tests that pass. The app of the tutorials is in
 [`examples/invoices`](https://github.com/www-celestial/centauri/tree/main/examples/invoices), with its tests.
 
-1. [Basics](basics.md): the simplest things, one at a time, each with what it answers: a new project, a route, its
-   path and query parameters, a JSON body checked by a shape, status codes and errors, accounts, the database, a route
-   for a role, a page, settings and a test.
+1. [Basics](basics.md): the simplest things, one at a time, each with what it answers: a new project, a route, its path
+   and query parameters, a JSON body checked by a shape, status codes and errors, accounts, the database, a route for a
+   role, a page, settings and a test, each route a label above its handler; a contract shared with a page, and what
+   keeps an app fast and scalable.
 2. [Your first API](first-api.md): a resource checked by its shapes, listed by pages and filters, with its rights by
-   role and by tenant: contracts, routes, shapes, the output filtered, errors as Problem Details, pages by a cursor,
-   `app.Own`, OpenAPI; and a module from the generator, `cesia do new-module`.
+   role and by tenant: contracts, routes labelled above their handlers (`@app.Serve`), shapes, the output filtered,
+   errors as Problem Details, pages by a cursor, `app.Own`, OpenAPI; and a module from the generator, `cesia do
+   new-module`.
 3. [Sign up and sign in](sign-up.md): accounts, passwords, sessions, signing out everywhere, tenants, invitations,
    roles, and the defenses: limits, lockouts, proof of work, the trap for bots, other sites refused, headers.
 4. [Pay an invoice once](pay-once.md): a group of writes, all or nothing, `Expect` for a payment made once, numbers

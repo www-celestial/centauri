@@ -28,6 +28,7 @@ totalOf = json.Parse("{}")!
 ```
 
 ```cesia norun
+@app.Serve(e.AddInvoice)
 defn addInvoice(r, x)
   c = app.Own(Client, x.Client, r)?
   total = totalOf(x)?
@@ -65,6 +66,7 @@ defn paying(r)
   invoiceOf(inv.Id, r)
 end
 
+@app.Serve(e.Pay)
 pay(r) = app.Retry(() -> paying(r))
 ```
 

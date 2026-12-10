@@ -23,6 +23,7 @@ use std/value
 use std/json
 Invoice = json.Parse("{}")!
 Scans = json.Parse("{}")!
+e = json.Parse("{}")!
 ```
 
 ```cesia norun
@@ -35,6 +36,7 @@ A page sends the file itself as the body, with its type and its name: `fetch("/i
 "POST", body: file, headers: {"content-type": file.type}})`. The handler gets `file`, `{Name, Type, Size, Read}`:
 
 ```cesia norun
+@app.Serve(e.Scan)
 defn scan(r, file)
   inv = app.Own(Invoice, r.Params.id, r)?
   f = app.Store(Scans, file, r)?
@@ -42,6 +44,7 @@ defn scan(r, file)
   {File: f, Size: file.Size}
 end
 
+@app.Serve(e.ScanFile)
 defn scanFile(r)
   inv = app.Own(Invoice, r.Params.id, r)?
   if value.IsMissing(dict.Get("Scan", inv))

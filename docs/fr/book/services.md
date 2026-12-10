@@ -163,6 +163,7 @@ end
 Un test unitaire n'a besoin d'aucun démarrage : un handler est une fonction, `hello(r, name -> "hi")`. Deux tests dans
 un même processus ont chacun leur app et leurs services : rien n'est partagé.
 
-Les chapitres suivants, à partir de [Votre première API](first-api.md), écrivent leurs routes dans des listes ; chaque
-liste peut devenir des étiquettes, comme ici, et les tests de [Des tests sans serveur ni Docker](testing.md) sont les
-mêmes.
+Les tutoriels, à partir de [Votre première API](first-api.md), étiquettent leurs routes aussi :
+`@app.Serve(e.AddClient)` au-dessus de chaque handler, son endpoint gardé dans le package des contrats que lisent les
+pages ; [Les bases](basics.md) écrit l'endpoint dans l'étiquette elle-même, `@Get("/hello", ...)`. Les tests de [Des
+tests sans serveur ni Docker](testing.md) sont les mêmes.

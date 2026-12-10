@@ -6,8 +6,8 @@ the same door as over HTTP; and a page of another office, of another site, or of
 The code is `src/app/live.ce` (on `std/live` of Cesia), its tests `tests/live.test.ce`; the invoices' list is `unpaid`
 in `examples/invoices/src/invoices/month.ce`, checked by `isUnpaidLiveOnEveryPage` on two servers.
 
-What it uses: `api.Live`, `app.Live`, a `cepheus.Watch` written by the server, `std/live` mounted at `/live` with the
-session and the rights, the endpoints as actions.
+What it uses: `api.Live` and its handler labelled `@app.Serve`, a `cepheus.Watch` written by the server, `std/live`
+mounted at `/live` with the session and the rights, the endpoints as actions.
 
 ## 1. The contract and the question
 
@@ -26,16 +26,19 @@ e = json.Parse("{}")!
 ```cesia norun
 Unpaid = api.Live("invoices.unpaid", out = InvoiceRow, role = "accountant")
 
+@app.Serve(e.Unpaid)
 unpaid(s, args) = cepheus.Watch(7, (i, no, b, d, u, st, t) -> {Where: [[i, Invoice.Tenant, s.User.Tenant], [i, Invoice.Number, no],
   [i, Invoice.BillTo, b], [i, Invoice.Date, d], [i, Invoice.Due, u], [i, Invoice.Status, st], cepheus.Not([i, Invoice.Status, "paid"]), [i, Invoice.Total, t]],
   Give: {Id: i, Number: no, BillTo: b, Date: d, Due: u, Status: st, Total: t}}, s.Db, until = s.Ended)
 
-Module = app.Module("invoices", (* ... *) serve = [(* ... *) app.Live(e.Unpaid, unpaid), (* ... *)])
+Module = app.Module("invoices", (* ... *) from = ["src/invoices"] (* ... *))
 ```
 
-The handler gets the screen `s` (`{User, Db, Ended, Settings, Env, Now}`) and the arguments the page asked, read
-through the endpoint's shape. It writes the question itself, with the office of `s.User` in it: the page never sends a
-question, only the name of a show. `until = s.Ended` ends the watch with the screen.
+`@app.Serve(e.Unpaid)` serves a live endpoint as it serves the others, and the module's `from` takes it; written without
+a label, it is `app.Live(e.Unpaid, unpaid)` in the module's `serve`. The handler gets the screen `s` (`{User, Db, Ended,
+Settings, Env, Now}`) and the arguments the page asked, read through the endpoint's shape. It writes the question
+itself, with the office of `s.User` in it: the page never sends a question, only the name of a show. `until = s.Ended`
+ends the watch with the screen.
 
 A page opens its screen with its cookie, from the app's origin, and names its shows (the page's side is `live.js` of
 `std/live`, at `/live/live.js`):

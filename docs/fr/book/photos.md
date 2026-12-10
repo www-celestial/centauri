@@ -22,7 +22,7 @@ de l'écriture, et la clé de l'app pour les adresses signées.
 (* For the check of this page: the packages its code uses. *)
 use deps/www-celestial/cepheus/cesia/cepheus
 use deps/www-celestial/centauri/src/api
-use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app {Serve}
 use deps/www-celestial/centauri/src/auth
 use deps/www-celestial/centauri/src/images
 use deps/www-celestial/centauri/src/images/endpoints as ie
@@ -54,6 +54,11 @@ MyPhoto = api.Get("/me/photo", out = ie.Picture, role = "member", about = "My ph
 DropPhoto = api.Delete("/me/photo", role = "member", about = "Deletes my photo.")
 ```
 
+```cesia norun hide=code
+(* For the check of this page: the handlers below take these contracts from src/profile/api, used as e. *)
+e = {SetPhoto: SetPhoto, MyPhoto: MyPhoto, DropPhoto: DropPhoto}
+```
+
 Une page envoie le fichier lui-même comme corps : `fetch("/me/photo?name=" + encodeURIComponent(file.name), {method:
 "POST", body: file, headers: {"content-type": file.type}})`, et reçoit l'image en retour :
 
@@ -75,6 +80,7 @@ defn profileOf(user, r)
   result.Ok(dict.Put("Id", rows[1].Id, cepheus.Get(Profile, rows[1].Id, r.Db)?))
 end
 
+@Serve(e.SetPhoto)
 defn set(r, file)
   p = profileOf(r.User.Id, r)?
   old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
@@ -84,6 +90,9 @@ defn set(r, file)
   images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
 end
 ```
+
+`@Serve(e.SetPhoto)` fait de `set` la route de `SetPhoto` (les contrats sont le package `src/profile/api`, utilisé
+sous le nom `e`), et le module prend ses routes étiquetées avec `from = ["src/profile"]`.
 
 `images.Store(Photos, file, r, ops, replaces)` vérifie, dans cet ordre, et garde :
 
@@ -231,6 +240,7 @@ suite, si bien que toutes ses adresses répondent `404` tout de suite, et le job
 variantes et ses octets, cent à la fois. `images.Delete(Photos, id, r, ops)` fait de même pour une photo supprimée :
 
 ```cesia norun
+@Serve(e.DropPhoto)
 defn drop(r)
   p = profileOf(r.User.Id, r)?
   if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))

@@ -277,6 +277,8 @@ defn adminPaying(r)
   paying(office)?   (* the payment of chapter 3: once, its partner told in the same group *)
   result.Ok(missing)
 end
+
+@app.Serve(e.AdminPay)
 adminPay(r) = app.Retry(() -> adminPaying(r))
 ```
 

@@ -20,7 +20,7 @@ worker), the files of [the scan of an invoice](scans.md) (`app.Files`, a body re
 (* For the check of this page: the packages its code uses. *)
 use deps/www-celestial/cepheus/cesia/cepheus
 use deps/www-celestial/centauri/src/api
-use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app {Serve}
 use deps/www-celestial/centauri/src/auth
 use deps/www-celestial/centauri/src/images
 use deps/www-celestial/centauri/src/images/endpoints as ie
@@ -51,6 +51,11 @@ MyPhoto = api.Get("/me/photo", out = ie.Picture, role = "member", about = "My ph
 DropPhoto = api.Delete("/me/photo", role = "member", about = "Deletes my photo.")
 ```
 
+```cesia norun hide=code
+(* For the check of this page: the handlers below take these contracts from src/profile/api, used as e. *)
+e = {SetPhoto: SetPhoto, MyPhoto: MyPhoto, DropPhoto: DropPhoto}
+```
+
 A page sends the file itself as the body: `fetch("/me/photo?name=" + encodeURIComponent(file.name), {method: "POST",
 body: file, headers: {"content-type": file.type}})`, and gets the picture back:
 
@@ -72,6 +77,7 @@ defn profileOf(user, r)
   result.Ok(dict.Put("Id", rows[1].Id, cepheus.Get(Profile, rows[1].Id, r.Db)?))
 end
 
+@Serve(e.SetPhoto)
 defn set(r, file)
   p = profileOf(r.User.Id, r)?
   old = if value.IsMissing(p) missing else dict.Get("Photo", p) end
@@ -81,6 +87,9 @@ defn set(r, file)
   images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
 end
 ```
+
+`@Serve(e.SetPhoto)` makes `set` the route of `SetPhoto` (the contracts are the package `src/profile/api`, used as
+`e`), and the module takes its labelled routes with `from = ["src/profile"]`.
 
 `images.Store(Photos, file, r, ops, replaces)` checks, in this order, and keeps:
 
@@ -221,6 +230,7 @@ addresses answer `404` at once, and the job `centauri.images.drop` takes its var
 time. `images.Delete(Photos, id, r, ops)` does the same for a photo deleted:
 
 ```cesia norun
+@Serve(e.DropPhoto)
 defn drop(r)
   p = profileOf(r.User.Id, r)?
   if value.IsMissing(p) or value.IsMissing(dict.Get("Photo", p))

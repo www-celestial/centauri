@@ -29,13 +29,9 @@ Search = app.Search([app.Searchable(Client, label = "Client", role = "admin", pa
 (** The roles, each with those it includes. *)
 Roles = {owner: ["admin"], admin: ["accountant"], accountant: []}
 
-Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, serve = [
-  app.Serve(e.AddClient, addClient), app.Serve(e.Clients, clients), app.Serve(e.Client, client), app.Serve(e.EditClient, editClient),
-  app.Serve(e.DeleteClient, deleteClient), app.Serve(e.AddInvoice, addInvoice), app.Serve(e.Invoices, invoices), app.Serve(e.Export, export),
-  app.Serve(e.Invoice, r -> invoiceOf(r.Params.id, r)), app.Serve(e.EditInvoice, editInvoice), app.Serve(e.Pay, pay),
-  app.Serve(e.DeleteInvoice, deleteInvoice), app.Serve(e.Dashboard, dashboard), app.Serve(e.Scan, scan), app.Serve(e.ScanFile, scanFile),
-  app.Live(e.Unpaid, unpaid), app.Serve(e.AddPartner, addPartner), app.Serve(e.PartnerAnswer, partnerAnswer),
-  app.Serve(e.AdminInvoices, adminInvoices), app.Serve(e.AdminPay, adminPay)], migrations = [Countries], messages = words.Words)
+(** The module of the invoices: its kinds and rules, and its routes, each a label @app.Serve(e.X) above its handler in the
+    files of this package, which from takes; their contracts are in src/invoices/endpoints, which the pages read too. *)
+Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, from = ["src/invoices"], migrations = [Countries], messages = words.Words)
 
 (** The settings of the app's own: the secret the partner signs his answers with. *)
 Settings = {PartnerSecret: check.Secret(10, 200, optional = true, default = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")}

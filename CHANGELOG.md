@@ -10,9 +10,10 @@
   of the page.
 - The book shows Centauri alone: the code of other frameworks and the comparisons with them are gone, in English and
   in French.
-- Routes by annotation are the way the docs teach, `@Get("/hello", ...)` above its handler and `app.Module(from = [...])`:
-  in Basics (with a contract shared with a page, `@Serve(e.X)`, and what keeps an app fast and scalable), the README,
-  `examples/hello` and `examples/notes`, and the module `cesia do new-module` writes; in English and in French.
+- Routes by annotation are the way the docs teach, `@Get("/hello", ...)` above its handler and `app.Module(from =
+  [...])`: in Basics (with a contract shared with a page, `@Serve(e.X)`, and what keeps an app fast and scalable), the
+  README, `examples/hello` and `examples/notes`, the module `cesia do new-module` writes, and `examples/invoices` with
+  the tutorials that quote it (`@app.Serve(e.X)`, its contracts read by its pages); in English and in French.
 
 ### Fixes
 

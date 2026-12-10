@@ -8,10 +8,10 @@ voit rien. Le code est dans `src/app/live.ce` (au-dessus de `std/live` de Cesia)
 La liste de l'exemple des factures est `unpaid` dans `examples/invoices/src/invoices/month.ce`, vérifiée par
 `isUnpaidLiveOnEveryPage` sur deux serveurs.
 
-Ce qu'il utilise : `api.Live`, `app.Live` ; un `cepheus.Watch` (une question à la base qui se relance à chaque
-changement) écrit par le serveur ; `std/live` monté sur `/live` avec la session (le temps où un utilisateur reste
-connecté) et les droits ; les endpoints comme actions (un endpoint est une adresse de l'API avec sa méthode HTTP, comme
-`POST /clients`).
+Ce qu'il utilise : `api.Live` et son handler étiqueté par `@app.Serve` ; un `cepheus.Watch` (une question à la base qui
+se relance à chaque changement) écrit par le serveur ; `std/live` monté sur `/live` avec la session (le temps où un
+utilisateur reste connecté) et les droits ; les endpoints comme actions (un endpoint est une adresse de l'API avec sa
+méthode HTTP, comme `POST /clients`).
 
 ## 1. Le contrat et la question
 
@@ -30,18 +30,21 @@ e = json.Parse("{}")!
 ```cesia norun
 Unpaid = api.Live("invoices.unpaid", out = InvoiceRow, role = "accountant")
 
+@app.Serve(e.Unpaid)
 unpaid(s, args) = cepheus.Watch(7, (i, no, b, d, u, st, t) -> {Where: [[i, Invoice.Tenant, s.User.Tenant], [i, Invoice.Number, no],
   [i, Invoice.BillTo, b], [i, Invoice.Date, d], [i, Invoice.Due, u], [i, Invoice.Status, st], cepheus.Not([i, Invoice.Status, "paid"]), [i, Invoice.Total, t]],
   Give: {Id: i, Number: no, BillTo: b, Date: d, Due: u, Status: st, Total: t}}, s.Db, until = s.Ended)
 
-Module = app.Module("invoices", (* ... *) serve = [(* ... *) app.Live(e.Unpaid, unpaid), (* ... *)])
+Module = app.Module("invoices", (* ... *) from = ["src/invoices"] (* ... *))
 ```
 
-Le handler (la fonction qui répond à une requête) reçoit l'écran `s` (`{User, Db, Ended, Settings, Env, Now}`) et les
-arguments que la page a demandés, lus à travers la forme de l'endpoint (une forme dit ce qu'une valeur doit être : un
-texte de 1 à 120 octets, un nombre entier...). Il écrit lui-même la question, avec le cabinet de `s.User` dedans : la
-page n'envoie jamais de question, seulement le nom d'un show (une liste en direct qu'une page demande par son nom).
-`until = s.Ended` termine le watch avec l'écran.
+`@app.Serve(e.Unpaid)` sert un endpoint en direct comme il sert les autres, et le `from` du module le prend ; écrit sans
+étiquette, c'est `app.Live(e.Unpaid, unpaid)` dans le `serve` du module. Le handler (la fonction qui répond à une
+requête) reçoit l'écran `s` (`{User, Db, Ended, Settings, Env, Now}`) et les arguments que la page a demandés, lus à
+travers la forme de l'endpoint (une forme dit ce qu'une valeur doit être : un texte de 1 à 120 octets, un nombre
+entier...). Il écrit lui-même la question, avec le cabinet de `s.User` dedans : la page n'envoie jamais de question,
+seulement le nom d'un show (une liste en direct qu'une page demande par son nom). `until = s.Ended` termine le watch
+avec l'écran.
 
 Une page ouvre son écran avec son cookie (un petit texte que le navigateur garde et renvoie à chaque requête), depuis
 l'origine de l'app (son schéma, son domaine et son port), et nomme ses shows (le côté de la page, c'est `live.js` de

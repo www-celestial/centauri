@@ -27,10 +27,12 @@ use std/value
 use std/json
 Invoice = json.Parse("{}")!
 invoiceOf = json.Parse("{}")!
+e = json.Parse("{}")!
 ```
 
 ```cesia norun
 AddPartner = api.Post("/partners", body = check.Record({Url: check.Url(https = true)}), out = check.Record({Id: check.Id(), Secret: check.Text()}), role = "admin")
+@app.Serve(e.AddPartner)
 addPartner(r, x) = hooks.Add(x.Url, ["invoice.paid"], r)
 ```
 
@@ -94,6 +96,7 @@ forgery*, SSRF, the A10 of OWASP's 2021 list: `http://169.254.169.254/` gives th
 ```cesia norun
 PartnerAnswer = api.Post("/partner/answers", out = check.Record({Done: check.Bool()}), role = api.Public)
 
+@app.Serve(e.PartnerAnswer)
 defn partnerAnswer(r)
   m = hooks.Verify(r, r.Settings.PartnerSecret)?
   if m.Again or m.Type != "invoice.acknowledged"

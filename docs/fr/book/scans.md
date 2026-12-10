@@ -28,6 +28,7 @@ use std/value
 use std/json
 Invoice = json.Parse("{}")!
 Scans = json.Parse("{}")!
+e = json.Parse("{}")!
 ```
 
 ```cesia norun
@@ -41,6 +42,7 @@ Une page envoie le fichier lui-même comme corps de la requête, avec son type e
 handler (la fonction qui répond à une requête) reçoit `file`, `{Name, Type, Size, Read}` :
 
 ```cesia norun
+@app.Serve(e.Scan)
 defn scan(r, file)
   inv = app.Own(Invoice, r.Params.id, r)?
   f = app.Store(Scans, file, r)?
@@ -48,6 +50,7 @@ defn scan(r, file)
   {File: f, Size: file.Size}
 end
 
+@app.Serve(e.ScanFile)
 defn scanFile(r)
   inv = app.Own(Invoice, r.Params.id, r)?
   if value.IsMissing(dict.Get("Scan", inv))

@@ -72,7 +72,7 @@ Le module donne son catalogue, et l'app dit quelles langues elle parle, la premi
 
 ```cesia norun
 (* src/invoices/module.ce *)
-Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, serve = [(* ... *)], migrations = [Countries], messages = words.Words)
+Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, from = ["src/invoices"], migrations = [Countries], messages = words.Words)
 
 App = app.Of([auth.Module(), jobs.Module(every = [Report]), hooks.Module(), flags.Module([ExportCountry]), admin.Module(folder = "admin"), Module], name = "invoices", roles = Roles, settings = Settings,
   defaults = {MemberRoles: "accountant", EmailCheck: "required", SignUpAnswer: "neutral", Langs: "en,fr"})

@@ -251,8 +251,8 @@ contacts(r) = data.Find(3, (c, n, m) -> {Where: [[c, Contact.Tenant, r.User.Tena
   Give: {Id: c, Name: n, Email: m}, Sort: [c], Limit: r.Limit, After: r.After}, r.Db)
 ```
 
-The module names its kinds, `app.Module("hello", kinds = [Contact], from = ["src/hello"])`, and the database makes what it
-lacks at the start: no migration to write.
+The module names its kinds, `app.Module("hello", kinds = [Contact], from = ["src/hello"])`, and the database makes what
+it lacks at the start: no migration to write.
 
 - `data.Insert` writes a new thing and gives its id; `by` and `why` keep who wrote it and from which route.
 - `app.Own(kind, id, r)` reads a thing of the user's team, with its `Id`: another team's thing, a thing that isn't
@@ -390,9 +390,9 @@ which the environment still overrides. Every setting, and the profiles, are in t
 
 `apptest.Start(App)` runs the app in memory, on a database of its own: no server, no port. Its clients call the
 endpoints by their contracts: `t.Anyone()` is a visitor, `t.SignUp(...)` a new account. A route written as a label has
-no name in the code: `route("GET /hello")` takes its contract from `App.Endpoints`, by its method and its path. A test is a function whose
-name starts with `is` and a capital, which gives `true`, in a file whose name ends with `.test.ce`. This one sits beside
-the app, in its package, and sees its names:
+no name in the code: `route("GET /hello")` takes its contract from `App.Endpoints`, by its method and its path. A test
+is a function whose name starts with `is` and a capital, which gives `true`, in a file whose name ends with `.test.ce`.
+This one sits beside the app, in its package, and sees its names:
 
 ```cesia norun
 (* src/hello/hello.test.ce *)
@@ -419,10 +419,10 @@ $ cesia test
 3 passed, 0 failed
 ```
 
-`c.Call(endpoint, x)` gives an `Ok` of the answer, or an `Err` of its `Status`, `Message` and `Fields`; the parameters of
-the path are taken from `x` by their names. `apptest.Isolated(App)` calls every endpoint of the app as the user of one
-team with the ids of another's things, and fails if any answer shows them. `examples/hello/tests/answers.test.ce` checks
-every answer of this page the same way.
+`c.Call(endpoint, x)` gives an `Ok` of the answer, or an `Err` of its `Status`, `Message` and `Fields`; the parameters
+of the path are taken from `x` by their names. `apptest.Isolated(App)` calls every endpoint of the app as the user of
+one team with the ids of another's things, and fails if any answer shows them. `examples/hello/tests/answers.test.ce`
+checks every answer of this page the same way.
 
 ## 13. A contract shared with a page
 
@@ -469,16 +469,22 @@ start, and a request goes from the table of routes straight to its handler. As t
 
 - **Every core**: `cesia run --workers 4` serves the port with 4 processes ([Settings](settings.md#4-production)).
 - **Several servers** on one database, with the same `APP_SECRET`; `APP_LIMITS=database` counts the limits for all
-  ([Sign up and sign in](sign-up.md#limits-shared-by-the-servers)), and each write reaches every live screen ([Live](live.md#2-no-broker-the-writes-are-the-events)).
-- **Reads close by**: on Cepheus's machine they are served in the app's own memory, and `?read=follower` in the URL
-  of a cluster serves them at the member that answers first ([Cepheus](https://www-celestial.github.io/cepheus/server.html#local-reads-g15)).
-- **Pages by a cursor**: `api.Page` reads one page after its cursor, whatever the size of the table ([Your first API](first-api.md#5-a-list-by-pages)).
-- **Work after the answer**: a background job runs outside the request, in every process ([The report of each night](nightly-report.md)).
+  ([Sign up and sign in](sign-up.md#limits-shared-by-the-servers)), and each write reaches every live screen
+  ([Live](live.md#2-no-broker-the-writes-are-the-events)).
+- **Reads close by**: on Cepheus's machine they are served in the app's own memory, and `?read=follower` in the URL of a
+  cluster serves them at the member that answers first
+  ([Cepheus](https://www-celestial.github.io/cepheus/server.html#local-reads-g15)).
+- **Pages by a cursor**: `api.Page` reads one page after its cursor, whatever the size of the table ([Your first
+  API](first-api.md#5-a-list-by-pages)).
+- **Work after the answer**: a background job runs outside the request, in every process ([The report of each
+  night](nightly-report.md)).
 - **Files from memory**, with their `ETag` and their brotli form ([Fronts](fronts.md#1-one-app-four-fronts)); images
   that every cache keeps ([A profile photo](photos.md#4-its-addresses)).
 - **Sessions kept** by each process for `APP_SESSION_CACHE` seconds ([Sign up and sign in](sign-up.md#3-sessions)).
-- **HTTP/3**: `APP_HTTP3=on`, the same routes over QUIC ([When the connection drops](connection.md#9-what-quic-adds-and-when-it-falls-back)).
-- **Where the time goes**: each request's time in its log line, `/metrics`, and traces with `APP_OTEL=on` ([Telemetry](telemetry.md)).
+- **HTTP/3**: `APP_HTTP3=on`, the same routes over QUIC ([When the connection
+  drops](connection.md#9-what-quic-adds-and-when-it-falls-back)).
+- **Where the time goes**: each request's time in its log line, `/metrics`, and traces with `APP_OTEL=on`
+  ([Telemetry](telemetry.md)).
 
 ## Next
 

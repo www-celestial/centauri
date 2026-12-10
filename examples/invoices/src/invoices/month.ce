@@ -7,12 +7,14 @@ use deps/www-celestial/centauri/src/auth
 use deps/www-celestial/centauri/src/hooks
 use deps/www-celestial/centauri/src/jobs
 use deps/www-celestial/centauri/src/mail
+use src/invoices/endpoints as e
 use std/dict
 use std/list
 use std/result
 use std/text
 use std/value
 
+@app.Serve(e.Scan)
 defn scan(r, file)
   (** POST /invoices/:id/scan: the file, checked already (its type by its first bytes, its size), stored as it comes,
       and the invoice linked to it. *)
@@ -22,6 +24,7 @@ defn scan(r, file)
   {File: f, Size: file.Size}
 end
 
+@app.Serve(e.ScanFile)
 defn scanFile(r)
   (** GET /invoices/:id/scan: the scan of an invoice of the office, whole or the range asked. *)
   inv = app.Own(Invoice, r.Params.id, r)?
@@ -32,12 +35,15 @@ defn scanFile(r)
 end
 
 (** The invoices not paid of the office of the screen, as their rows of the list: a live question. *)
+@app.Serve(e.Unpaid)
 unpaid(s, args) = data.Watch(7, (i, no, b, d, u, st, t) -> {Where: [[i, Invoice.Tenant, s.User.Tenant], [i, Invoice.Number, no],
   [i, Invoice.BillTo, b], [i, Invoice.Date, d], [i, Invoice.Due, u], [i, Invoice.Status, st], data.Not([i, Invoice.Status, "paid"]), [i, Invoice.Total, t]],
   Give: {Id: i, Number: no, BillTo: b, Date: d, Due: u, Status: st, Total: t}}, s.Db, until = s.Ended)
 
+@app.Serve(e.AddPartner)
 addPartner(r, x) = hooks.Add(x.Url, ["invoice.paid"], r)   (* POST /partners: an endpoint told of each payment. *)
 
+@app.Serve(e.PartnerAnswer)
 defn partnerAnswer(r)
   (** POST /partner/answers: a message of the partner, checked (its signature by APP_PARTNER_SECRET, its time), done
       once: the invoice it names marked acknowledged, in one group with its id. *)
@@ -59,8 +65,8 @@ end
 
 defn owners(tenant, db)
   (** The addresses of the owners of an office. *)
-  rows = data.Find(3, (m, u, e) -> {Where: [[m, auth.Member.Tenant, tenant], [m, auth.Member.Roles, "owner"], [m, auth.Member.User, u],
-    [u, auth.User.Email, e]], Give: {Email: e}}, db)?
+  rows = data.Find(3, (m, u, a) -> {Where: [[m, auth.Member.Tenant, tenant], [m, auth.Member.Roles, "owner"], [m, auth.Member.User, u],
+    [u, auth.User.Email, a]], Give: {Email: a}}, db)?
   result.Ok(list.Unique([x.Email for x in rows]))
 end
 

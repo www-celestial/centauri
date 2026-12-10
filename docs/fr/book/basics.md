@@ -478,16 +478,24 @@ fois, au démarrage, et une requête va de la table des routes droit à son hand
 
 - **Chaque cœur** : `cesia run --workers 4` sert le port avec 4 processus ([Réglages](settings.md#4-en-production)).
 - **Plusieurs serveurs** sur une base, avec le même `APP_SECRET` ; `APP_LIMITS=database` compte les limites pour tous
-  ([S'inscrire et se connecter](sign-up.md#des-limites-partagées-par-les-serveurs)), et chaque écriture atteint chaque écran en direct ([En direct](live.md#2-pas-de-broker--les-écritures-sont-les-événements)).
+  ([S'inscrire et se connecter](sign-up.md#des-limites-partagées-par-les-serveurs)), et chaque écriture atteint chaque
+  écran en direct ([En direct](live.md#2-pas-de-broker--les-écritures-sont-les-événements)).
 - **Des lectures tout près** : sur la machine de Cepheus elles sont servies dans la mémoire de l'app elle-même, et
-  `?read=follower` dans l'URL d'un cluster les sert au membre qui répond le premier ([Cepheus](https://www-celestial.github.io/cepheus/server.html#local-reads-g15)).
-- **Des pages par un curseur** : `api.Page` lit une page après son curseur, quelle que soit la taille de la table ([Votre première API](first-api.md#5-une-liste-par-pages)).
-- **Le travail après la réponse** : un job de fond tourne hors de la requête, dans chaque processus ([Le rapport de chaque nuit](nightly-report.md)).
-- **Des fichiers depuis la mémoire**, avec leur `ETag` et leur forme brotli ([Fronts](fronts.md#1-une-app-quatre-fronts)) ;
-  des images que chaque cache garde ([Une photo de profil](photos.md#4-ses-adresses)).
-- **Des sessions gardées** par chaque processus pendant `APP_SESSION_CACHE` secondes ([S'inscrire et se connecter](sign-up.md#3-les-sessions)).
-- **HTTP/3** : `APP_HTTP3=on`, les mêmes routes sur QUIC ([Quand la connexion tombe](connection.md#9-ce-que-quic-ajoute-et-quand-on-revient-à-tcp)).
-- **Où va le temps** : le temps de chaque requête dans sa ligne du log, `/metrics`, et les traces avec `APP_OTEL=on` ([Télémétrie](telemetry.md)).
+  `?read=follower` dans l'URL d'un cluster les sert au membre qui répond le premier
+  ([Cepheus](https://www-celestial.github.io/cepheus/server.html#local-reads-g15)).
+- **Des pages par un curseur** : `api.Page` lit une page après son curseur, quelle que soit la taille de la table
+  ([Votre première API](first-api.md#5-une-liste-par-pages)).
+- **Le travail après la réponse** : un job de fond tourne hors de la requête, dans chaque processus ([Le rapport de
+  chaque nuit](nightly-report.md)).
+- **Des fichiers depuis la mémoire**, avec leur `ETag` et leur forme brotli
+  ([Fronts](fronts.md#1-une-app-quatre-fronts)) ; des images que chaque cache garde ([Une photo de
+  profil](photos.md#4-ses-adresses)).
+- **Des sessions gardées** par chaque processus pendant `APP_SESSION_CACHE` secondes ([S'inscrire et se
+  connecter](sign-up.md#3-les-sessions)).
+- **HTTP/3** : `APP_HTTP3=on`, les mêmes routes sur QUIC ([Quand la connexion
+  tombe](connection.md#9-ce-que-quic-ajoute-et-quand-on-revient-à-tcp)).
+- **Où va le temps** : le temps de chaque requête dans sa ligne du log, `/metrics`, et les traces avec `APP_OTEL=on`
+  ([Télémétrie](telemetry.md)).
 
 ## La suite
 

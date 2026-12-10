@@ -5,23 +5,26 @@ d'une app (l'application, le serveur et ses pages). Une app est une liste de mod
 de champs nommés) de ses kinds (un kind : une sorte de chose dans la base de données, comme les factures ou les
 clients), de ses règles et de ses routes. Une route est un endpoint (une adresse de l'API avec sa méthode HTTP, comme
 `POST /clients`) d'un contrat (ce qu'un endpoint prend, ce qu'il rend et le rôle qu'il demande, lu par le serveur et par
-les pages), et la fonction qui y répond. Tout ce qu'une app peut vouloir choisir est un réglage, avec un défaut : un
-tenant (un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à lui) ou plusieurs,
-l'inscription ouverte, sur invitation ou fermée, les limites, les rôles, les blocages, la preuve de travail (proof of
-work : un petit calcul que le navigateur doit faire avant d'envoyer, qui coûte cher à un robot), les fournisseurs
-(providers, comme Google) avec lesquels se connecter, le second facteur, les langues. Le premier chapitre, Les bases,
-montre les choses les plus simples une à la fois ; les autres sont des tutoriels : chacun fait une vraie tâche d'une
-vraie app, les factures d'un cabinet, pas à pas, et finit sur des tests qui passent. L'app des tutoriels est dans
+les pages), et la fonction qui y répond, déclarée par une étiquette au-dessus de cette fonction, `@Get("/hello", ...)`,
+que le module prend dans son package. Tout ce qu'une app peut vouloir choisir est un réglage, avec un défaut : un tenant
+(un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à lui) ou plusieurs, l'inscription
+ouverte, sur invitation ou fermée, les limites, les rôles, les blocages, la preuve de travail (proof of work : un petit
+calcul que le navigateur doit faire avant d'envoyer, qui coûte cher à un robot), les fournisseurs (providers, comme
+Google) avec lesquels se connecter, le second facteur, les langues. Le premier chapitre, Les bases, montre les choses
+les plus simples une à la fois ; les autres sont des tutoriels : chacun fait une vraie tâche d'une vraie app, les
+factures d'un cabinet, pas à pas, et finit sur des tests qui passent. L'app des tutoriels est dans
 [`examples/invoices`](https://github.com/www-celestial/centauri/tree/main/examples/invoices), avec ses tests.
 
 1. [Les bases](basics.md) : les choses les plus simples, une à la fois, chacune avec ce qu'elle répond : un nouveau
    projet, une route, ses paramètres de chemin et de requête, un corps JSON vérifié par une forme, les codes de statut
-   et les erreurs, les comptes, la base de données, une route pour un rôle, une page, les réglages et un test.
-2. [Votre première API](first-api.md) : une ressource vérifiée par ses formes (une forme dit ce qu'une valeur doit
-   être : un texte de 1 à 120 octets, un nombre entier...), listée par pages et par filtres, avec ses droits par rôle et
-   par tenant. Les contrats, les routes, les formes, la sortie filtrée, les erreurs en Problem Details (le format
-   standard des erreurs d'une API HTTP, RFC 9457), les pages par un curseur, `app.Own`, OpenAPI ; et un module fait par
-   le générateur, `cesia do new-module`.
+   et les erreurs, les comptes, la base de données, une route pour un rôle, une page, les réglages et un test, chaque
+   route une étiquette au-dessus de son handler ; un contrat partagé avec une page, et ce qui garde une app rapide et
+   scalable.
+2. [Votre première API](first-api.md) : une ressource vérifiée par ses formes (une forme dit ce qu'une valeur doit être
+   : un texte de 1 à 120 octets, un nombre entier...), listée par pages et par filtres, avec ses droits par rôle et par
+   tenant. Les contrats, les routes étiquetées au-dessus de leurs handlers (`@app.Serve`), les formes, la sortie
+   filtrée, les erreurs en Problem Details (le format standard des erreurs d'une API HTTP, RFC 9457), les pages par un
+   curseur, `app.Own`, OpenAPI ; et un module fait par le générateur, `cesia do new-module`.
 3. [S'inscrire et se connecter](sign-up.md) : les comptes, les mots de passe, les sessions (une session : le temps où
    un utilisateur reste connecté), la déconnexion partout, les tenants, les invitations, les rôles, et les défenses :
    les limites, les blocages, la preuve de travail, le piège à bots (un bot : un programme qui se fait passer pour un

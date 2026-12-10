@@ -1,6 +1,7 @@
 (* Clients: made, listed by pages with a search, shown with what they owe, changed, deleted while they have no invoice. *)
 use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/app
+use src/invoices/endpoints as e
 use std/dict
 use std/list
 use std/result
@@ -11,12 +12,14 @@ taken(x) = result.IsErr(x) and x.Error.Code == "unique"
 emailTaken() = app.Fail(409, "Check the fields.", fields = {Email: "Another client has this e-mail."})
 fields(x, r) = {Name: x.Name, Search: text.Fold(x.Name), Email: x.Email, Key: "$(r.User.Tenant)/$(x.Email)", City: x.City, Country: x.Country}
 
+@app.Serve(e.AddClient)
 defn addClient(r, x)
   (** POST /clients. *)
   made = data.Insert(Client, dict.Put("Tenant", r.User.Tenant, fields(x, r)), r.Db, by = r.User.Id, why = r.Why)
   if taken(made) emailTaken() else app.Own(Client, made?, r) end
 end
 
+@app.Serve(e.Clients)
 defn clients(r, q)
   (** GET /clients?Search=&Sort=: a page of the tenant's clients whose name or e-mail starts with Search. *)
   search = text.Fold(q.Search)
@@ -33,12 +36,14 @@ defn balance(id, db)
   result.Ok(if value.Len(rows) == 0 {Total: 0, Count: 0} else rows[1] end)
 end
 
+@app.Serve(e.Client)
 defn client(r)
   (** GET /clients/:id: the client and what it owes. *)
   c = app.Own(Client, r.Params.id, r)?
   {Client: c, Balance: balance(c.Id, r.Db)?}
 end
 
+@app.Serve(e.EditClient)
 defn editClient(r, x)
   (** PUT /clients/:id. *)
   id = app.Own(Client, r.Params.id, r)?.Id
@@ -50,6 +55,7 @@ defn editClient(r, x)
   app.Own(Client, id, r)
 end
 
+@app.Serve(e.DeleteClient)
 defn deleteClient(r)
   (** DELETE /clients/:id: a client without invoices; the rule NoInvoiceOfDeleted refuses the group if one came meanwhile. *)
   c = app.Own(Client, r.Params.id, r)?

@@ -19,6 +19,7 @@ Ce qu'il utilise :
 - le tenant (un client de la plateforme, comme un cabinet ou une entreprise, avec ses données à lui) dans chaque
   question, et `app.Own` ;
 - les rôles sur les endpoints ;
+- les routes déclarées par une étiquette au-dessus de leurs handlers (`@app.Serve`, le `from` d'un module) ;
 - OpenAPI (le format standard qui décrit une API HTTP : ses adresses, ce qu'elles prennent et ce qu'elles rendent).
 
 ## 1. Le projet
@@ -89,11 +90,11 @@ Add it to the app: use src/tickets, then tickets.Module in app.Of([...]). Then c
 
 Les deux lignes qu'il nomme vont dans l'app : `use src/tickets`, et `tickets.Module` dans la liste de `app.Of`. Le nom
 fait de 2 à 40 lettres minuscules et chiffres, une lettre en premier. Le kind est le nom sans son dernier `s`, ou le
-second mot (`cesia do new-module people person`). Le générateur n'écrit jamais par-dessus un fichier : si l'un des
-trois existe déjà, il n'en écrit aucun (« src/tickets/kinds.ce is there already: nothing was written. »). `member` est
-un rôle de la table par défaut de Centauri. Une app qui a ses propres rôles, comme celle des factures (owner, admin,
-accountant), change le rôle dans les étiquettes ; sinon son démarrage s'arrête dessus (« POST /tickets: the role member is
-no role of the app (...). »). Ce qu'il écrit est le module de `examples/notes/src/tickets`, dont le test passe là-bas
+second mot (`cesia do new-module people person`). Le générateur n'écrit jamais par-dessus un fichier : si l'un des trois
+existe déjà, il n'en écrit aucun (« src/tickets/kinds.ce is there already: nothing was written. »). `member` est un rôle
+de la table par défaut de Centauri. Une app qui a ses propres rôles, comme celle des factures (owner, admin,
+accountant), change le rôle dans les étiquettes ; sinon son démarrage s'arrête dessus (« POST /tickets: the role member
+is no role of the app (...). »). Ce qu'il écrit est le module de `examples/notes/src/tickets`, dont le test passe là-bas
 (`isTheTicketsOfTheNotes` dans `tests/gen.test.ce`).
 
 ## 2. Le contrat
@@ -124,6 +125,8 @@ invoices = json.Parse("{}")!
 keep = json.Parse("{}")!
 office = json.Parse("{}")!
 taken = json.Parse("{}")!
+Countries = json.Parse("{}")!
+words = json.Parse("{}")!
 ```
 
 ```cesia norun
@@ -141,6 +144,10 @@ Client = api.Get("/clients/:id", out = check.Record({Client: ClientOut, Balance:
 EditClient = api.Put("/clients/:id", body = ClientIn, out = ClientOut, role = "admin")
 DeleteClient = api.Delete("/clients/:id", role = "admin")
 ```
+
+Le serveur sert chaque endpoint par une étiquette au-dessus de son handler, `@app.Serve(e.AddClient)` (partie 4).
+Une app dont les pages ne lisent pas les contrats écrit l'endpoint dans l'étiquette elle-même, `@Post("/clients", Body =
+ClientIn, Out = ClientOut, Role = "admin")`, comme le fait [Les bases](basics.md).
 
 Un endpoint est un record (une valeur faite de champs nommés) :
 `AddClient` est `{Method: "POST", Path: "/clients", In: ClientIn, Out: ClientOut, Role:
@@ -182,11 +189,13 @@ fonction qui y répond) et le numéro de la requête, gardés dans l'historique.
 (* src/invoices/clients.ce *)
 fields(x, r) = {Name: x.Name, Search: text.Fold(x.Name), Email: x.Email, Key: "$(r.User.Tenant)/$(x.Email)", City: x.City}
 
+@app.Serve(e.AddClient)
 defn addClient(r, x)
   made = cepheus.Insert(Client, dict.Put("Tenant", r.User.Tenant, fields(x, r)), r.Db, by = r.User.Id, why = r.Why)
   if taken(made) emailTaken() else app.Own(Client, made?, r) end
 end
 
+@app.Serve(e.Client)
 defn client(r)
   c = app.Own(Client, r.Params.id, r)?
   {Client: c, Balance: balance(c.Id, r.Db)?}
@@ -195,6 +204,9 @@ end
 
 Chaque ligne qui compte :
 
+- `@app.Serve(e.AddClient)` au-dessus du handler en fait la route de l'endpoint `AddClient` : l'étiquette `Serve` du
+  package `app`, écrite avec son package parce que le `use` d'`app` de ce fichier n'a pas d'accolades (avec `{Serve}`
+  dessus, c'est `@Serve`). Le fichier utilise le contrat sous le nom `e` : `use src/invoices/endpoints as e`.
 - Le tenant vient de `r.User.Tenant`, jamais de la requête : un expéditeur ne peut pas écrire dans un autre cabinet.
 - `app.Own(Client, id, r)` lit le client, et donne un 404 (le code HTTP « introuvable ») quand il est à un autre
   cabinet, ou qu'il n'existe pas. Un 404 et pas un 403 (le code « interdit ») : personne n'apprend qu'il existe. C'est
@@ -219,6 +231,7 @@ prod), le détail vient aussi.
 ## 5. Une liste par pages
 
 ```cesia norun
+@app.Serve(e.Clients)
 defn clients(r, q)
   search = text.Fold(q.Search)
   cepheus.Find(6, (c, n, y, m, k, t) -> {
@@ -243,15 +256,17 @@ par `text.Fold` (mis sans majuscules, à la façon d'Unicode : Élodie et ÉLODI
 (* src/invoices/module.ce *)
 Roles = {owner: ["admin"], admin: ["accountant"], accountant: []}
 
-Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, serve = [
-  app.Serve(e.AddClient, addClient), app.Serve(e.Clients, clients), app.Serve(e.Client, client), app.Serve(e.EditClient, editClient),
-  app.Serve(e.DeleteClient, deleteClient), (* ... *)])
+Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, from = ["src/invoices"], migrations = [Countries], messages = words.Words)
 
 App = app.Of([auth.Module(), Module], name = "invoices", roles = Roles, defaults = {MemberRoles: "accountant"})
 
 (* src/main.ce *)
 app.Run(invoices.App)
 ```
+
+`from = ["src/invoices"]` donne au module les routes étiquetées dans le package `src/invoices`, dans chacun de ses
+fichiers (clients.ce, invoices.ce, month.ce) : aucune liste de routes à tenir. `migrations` et `messages` viennent avec
+des chapitres plus loin ([Changer le schéma sans rien arrêter](schema.md), [Traduire l'app](languages.md)).
 
 Les rôles sont une table : chacun avec les rôles qu'il inclut, si bien qu'un owner est aussi un admin et un
 accountant. Un endpoint dont le rôle n'est pas dans la table arrête le démarrage : un rôle mal écrit (`"acountant"`)
@@ -309,6 +324,8 @@ invoices = json.Parse("{}")!
 keep = json.Parse("{}")!
 office = json.Parse("{}")!
 taken = json.Parse("{}")!
+Countries = json.Parse("{}")!
+words = json.Parse("{}")!
 ```
 
 ```cesia norun

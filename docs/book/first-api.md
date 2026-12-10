@@ -7,7 +7,8 @@ doesn't touch them. This chapter writes it on Centauri, step by step. The whole 
 
 What it uses: contracts (`api.Post`, `api.Get`, `api.Put`, `api.Delete`), shapes (`std/check`), the output filtered by
 its shape, errors (`app.Fail`, Problem Details), pages by a cursor (`api.Page`), the tenant in every question and
-`app.Own`, roles on the endpoints, OpenAPI.
+`app.Own`, roles on the endpoints, routes declared by a label above their handlers (`@app.Serve`, a module's `from`),
+OpenAPI.
 
 ## 1. The project
 
@@ -105,6 +106,8 @@ invoices = json.Parse("{}")!
 keep = json.Parse("{}")!
 office = json.Parse("{}")!
 taken = json.Parse("{}")!
+Countries = json.Parse("{}")!
+words = json.Parse("{}")!
 ```
 
 ```cesia norun
@@ -122,6 +125,10 @@ Client = api.Get("/clients/:id", out = check.Record({Client: ClientOut, Balance:
 EditClient = api.Put("/clients/:id", body = ClientIn, out = ClientOut, role = "admin")
 DeleteClient = api.Delete("/clients/:id", role = "admin")
 ```
+
+The server serves each endpoint by a label above its handler, `@app.Serve(e.AddClient)` (part 4). An app whose pages
+don't read its contracts writes the endpoint in the label itself, `@Post("/clients", Body = ClientIn, Out = ClientOut,
+Role = "admin")`, as [Basics](basics.md) does.
 
 An endpoint is a record: `AddClient` is `{Method: "POST", Path: "/clients", In: ClientIn, Out: ClientOut, Role:
 "admin", Name: "POST /clients", ...}`, and `api.Post(...)` is only the short way to write it. Its name, the method and
@@ -157,11 +164,13 @@ A handler is a function of the request `r`, and of what came in, `x`, already ch
 (* src/invoices/clients.ce *)
 fields(x, r) = {Name: x.Name, Search: text.Fold(x.Name), Email: x.Email, Key: "$(r.User.Tenant)/$(x.Email)", City: x.City}
 
+@app.Serve(e.AddClient)
 defn addClient(r, x)
   made = cepheus.Insert(Client, dict.Put("Tenant", r.User.Tenant, fields(x, r)), r.Db, by = r.User.Id, why = r.Why)
   if taken(made) emailTaken() else app.Own(Client, made?, r) end
 end
 
+@app.Serve(e.Client)
 defn client(r)
   c = app.Own(Client, r.Params.id, r)?
   {Client: c, Balance: balance(c.Id, r.Db)?}
@@ -170,6 +179,9 @@ end
 
 Each line that matters:
 
+- `@app.Serve(e.AddClient)` above the handler makes it the route of the endpoint `AddClient`: the label `Serve` of the
+  package `app`, written with its package because this file's `use` of `app` has no braces (with `{Serve}` on it, it
+  is `@Serve`). The file uses the contract as `e`: `use src/invoices/endpoints as e`.
 - The tenant comes from `r.User.Tenant`, never from the request: a sender can't write into another office.
 - `app.Own(Client, id, r)` reads the client and gives a 404 when it is another office's, or not there. A 404 and not a
   403: nobody learns that it exists. This is the second wall of the rights (OWASP A01, the insecure direct object
@@ -191,6 +203,7 @@ in the profiles dev and test the detail comes too.
 ## 5. A list by pages
 
 ```cesia norun
+@app.Serve(e.Clients)
 defn clients(r, q)
   search = text.Fold(q.Search)
   cepheus.Find(6, (c, n, y, m, k, t) -> {
@@ -213,15 +226,17 @@ of the name folded by `text.Fold` (Élodie and ÉLODIE fold the same), or of the
 (* src/invoices/module.ce *)
 Roles = {owner: ["admin"], admin: ["accountant"], accountant: []}
 
-Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, serve = [
-  app.Serve(e.AddClient, addClient), app.Serve(e.Clients, clients), app.Serve(e.Client, client), app.Serve(e.EditClient, editClient),
-  app.Serve(e.DeleteClient, deleteClient), (* ... *)])
+Module = app.Module("invoices", kinds = Kinds, rules = Rules, start = keep, from = ["src/invoices"], migrations = [Countries], messages = words.Words)
 
 App = app.Of([auth.Module(), Module], name = "invoices", roles = Roles, defaults = {MemberRoles: "accountant"})
 
 (* src/main.ce *)
 app.Run(invoices.App)
 ```
+
+`from = ["src/invoices"]` gives the module the routes labelled in the package `src/invoices`, in each of its files
+(clients.ce, invoices.ce, month.ce): no list of routes to keep. `migrations` and `messages` come with later chapters
+([Change the schema without a stop](schema.md), [Translate the app](languages.md)).
 
 The roles are a table: each with the roles it includes, so an owner is an admin and an accountant too. An endpoint
 whose role is not in the table stops the start: a role written wrong (`"acountant"`) never opens a route. The first
@@ -277,6 +292,8 @@ invoices = json.Parse("{}")!
 keep = json.Parse("{}")!
 office = json.Parse("{}")!
 taken = json.Parse("{}")!
+Countries = json.Parse("{}")!
+words = json.Parse("{}")!
 ```
 
 ```cesia norun
