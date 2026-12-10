@@ -25,23 +25,42 @@ tlsDir = ".cesia/tls"
 
 defn TestCerts()
   (** An authority and a certificate of localhost and 127.0.0.1 it signed, made once by openssl in .cesia/tls: an Ok of
-      {Ca, Cert, Key}, their paths. *)
-  if result.IsOk(sys.Read("$tlsDir/server.pem")) and result.IsOk(sys.Read("$tlsDir/ca.pem"))
-    return result.Ok({Ca: "$tlsDir/ca.pem", Cert: "$tlsDir/server.pem", Key: "$tlsDir/server.key"})
+      {Ca, Cert, Key}, their paths. They are made in a folder of their own and moved into place whole: test files that
+      run side by side on a fresh checkout each make theirs, the first move wins and the others take it, so none reads
+      an authority and a certificate of two different makings. *)
+  made = {Ca: "$tlsDir/ca.pem", Cert: "$tlsDir/server.pem", Key: "$tlsDir/server.key"}
+  if result.IsOk(sys.Read(made.Cert)) and result.IsOk(sys.Read(made.Ca))
+    return result.Ok(made)
   end
-  sys.Mkdir(tlsDir)?
-  sys.Write("$tlsDir/san.txt", "subjectAltName=DNS:localhost,IP:127.0.0.1\n")?
-  steps = [["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=centauri test authority", "-days", "3650", "-keyout", "$tlsDir/ca.key", "-out", "$tlsDir/ca.pem"],
-    ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-keyout", "$tlsDir/server.key", "-out", "$tlsDir/server.csr"],
-    ["x509", "-req", "-in", "$tlsDir/server.csr", "-CA", "$tlsDir/ca.pem", "-CAkey", "$tlsDir/ca.key", "-CAcreateserial", "-days", "3650", "-out", "$tlsDir/server.pem", "-extfile", "$tlsDir/san.txt"]]
+  own = "$tlsDir.$(encode.Hex(crypto.Random(8, crypto.Open()?)))"
+  sys.Mkdir(own)?
+  sys.Write("$own/san.txt", "subjectAltName=DNS:localhost,IP:127.0.0.1\n")?
+  steps = [["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=centauri test authority", "-days", "3650", "-keyout", "$own/ca.key", "-out", "$own/ca.pem"],
+    ["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=localhost", "-keyout", "$own/server.key", "-out", "$own/server.csr"],
+    ["x509", "-req", "-in", "$own/server.csr", "-CA", "$own/ca.pem", "-CAkey", "$own/ca.key", "-CAcreateserial", "-days", "3650", "-out", "$own/server.pem", "-extfile", "$own/san.txt"]]
   for args in steps
     p = sys.Start("openssl", args = args)?
     _ = sys.ReadOutput(p)
     if sys.WaitExit(p) != 0
+      throwAway(own)
       return result.Err({Kind: "apptest", Message: "openssl $(args[1]) failed"})
     end
   end
-  result.Ok({Ca: "$tlsDir/ca.pem", Cert: "$tlsDir/server.pem", Key: "$tlsDir/server.key"})
+  if result.IsErr(sys.Rename(own, tlsDir))
+    throwAway(own)
+    if result.IsErr(sys.Read(made.Cert)) or result.IsErr(sys.Read(made.Ca))
+      return result.Err({Kind: "apptest", Message: "$tlsDir holds no certificate of a whole making: remove it, the next test makes it again"})
+    end
+  end
+  result.Ok(made)
+end
+
+defn throwAway(own)
+  (** The folder of a making that was not moved into place. *)
+  for name in ["san.txt", "ca.key", "ca.pem", "ca.srl", "server.key", "server.csr", "server.pem"]
+    _ = sys.Remove("$own/$name")
+  end
+  _ = sys.Remove(own)
 end
 
 defn ProviderKey(kid, pair, alg)

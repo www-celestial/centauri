@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+### Fixes
+
+- `apptest.TestCerts` makes its authority and certificate in a folder of its own and moves it into place whole: test
+  files run side by side on a fresh checkout could read an authority and a certificate of two different makings, and a
+  TLS test failed now and then.
+
 ## 0.5.0 (2026-12-10)
 
 The first release: an app takes Centauri, Cepheus and Ceres with `cesia pkg add` (the README's Install), and `cesia pkg
