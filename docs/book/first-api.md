@@ -21,7 +21,7 @@ cesia = "1.3"
 
 [deps.centauri]
 from = "github.com/www-celestial/centauri"
-version = "v0.5.0"
+version = "v0.5.1"
 take = ["src/app", "src/api", "src/auth", "src/apptest"]
 
 [deps.cepheus]
@@ -38,7 +38,7 @@ allow = ["native=cepheus", "ffi=sodium"]
 ```
 
 `cesia pkg install` puts them in `deps/`, with Cepheus's engine from its release, and writes `cesia.lock`, the fingerprint
-of every file, which Cesia checks before it loads one. (`cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app
+of every file, which Cesia checks before it loads one. (`cesia pkg add github.com/www-celestial/centauri@v0.5.1 src/app
 src/api src/auth src/apptest` writes the first table and installs it, as Centauri's README says.)
 
 ### A module from the generator

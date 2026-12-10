@@ -11,7 +11,7 @@ whole app in memory. Its data lives in [Cepheus](https://github.com/www-celestia
 Centauri is a Cesia package. In a project made with `cesia new`, one command adds it, and Cepheus with it:
 
 ```bash
-cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest
+cesia pkg add github.com/www-celestial/centauri@v0.5.1 src/app src/api src/auth src/apptest
 ```
 
 It needs Cesia 1.3 or later.

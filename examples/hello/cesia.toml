@@ -5,7 +5,7 @@ cesia = "1.3"
 # The app of the chapter Basics: a few routes, a kind of the database, accounts and a role, a page, a setting.
 [deps.centauri]
 from = "github.com/www-celestial/centauri"
-version = "v0.5.0"
+version = "v0.5.1"
 take = ["src/app", "src/api", "src/auth", "src/apptest"]
 
 # cesia do serve: the app on localhost:8080, its database in memory unless APP_DATABASE_URL names one.

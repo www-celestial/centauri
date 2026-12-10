@@ -12,7 +12,7 @@ données vivent dans [Cepheus](https://github.com/www-celestial/cepheus).
 Centauri est un package de Cesia. Dans un projet créé par `cesia new`, une commande l'ajoute, et Cepheus avec lui :
 
 ```bash
-cesia pkg add github.com/www-celestial/centauri@v0.5.0 src/app src/api src/auth src/apptest
+cesia pkg add github.com/www-celestial/centauri@v0.5.1 src/app src/api src/auth src/apptest
 ```
 
 Il lui faut Cesia 1.3 ou plus récent.
