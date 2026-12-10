@@ -116,3 +116,21 @@ defn isALabelServedAsServeIs()
   label.Handler == bare and value.Equal(label.Endpoint, hand.Endpoint) and value.Equal(dict.Keys(label), dict.Keys(hand)) and
     served.Handler == bare and value.Equal(dict.Keys(served), dict.Keys(same)) and started.Anyone().Raw("GET", "/bare").Body == "{\"Text\":\"bare\"}"
 end
+
+(* The message of the panic of f, run in a fiber of its own: "" when it gives a value. *)
+defn stopped(f)
+  r = fiber.Wait(fiber.Spawn(f))
+  if result.IsErr(r) value.Text(r.Error) else "" end
+end
+
+defn isAWrongFromStopped()
+  (* a package written wrong in from: the start stops and says the near one, not an app without its routes *)
+  typo = stopped(() -> app.Module("labelled", from = ["tests/servces.test"]))
+  text.Contains("tests/servces.test is no package of this program (did you mean tests/services.test?)", typo)
+end
+
+defn isAFromWithoutLabelsStopped()
+  (* a package that the program loads but that labels no route and no command: it gives the module nothing *)
+  bare = stopped(() -> app.Module("labelled", from = ["src/api"]))
+  text.Contains("src/api has no route and no command labelled", bare) and stopped(() -> module()) == ""
+end

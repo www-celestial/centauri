@@ -59,7 +59,8 @@ App = app.Of([app.Module("hello", from = ["src/hello"])], name = "hello")
 `{Delete, Get, Post, Serve}` après le `use` d'`app` apporte ses étiquettes, à côté d'`app.` lui-même : `@Get` ici,
 les autres plus bas. `from = ["src/hello"]` donne au
 module chaque route étiquetée dans le package `src/hello`, le chemin tel qu'un `use` le nomme : aucune liste de routes
-à tenir.
+à tenir. Un chemin mal écrit arrête le démarrage, sur sa ligne :
+`src/helo is no package of this program (did you mean src/hello?)`.
 
 Le programme qui la sert, `src/main.ce` :
 

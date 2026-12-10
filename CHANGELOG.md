@@ -17,6 +17,10 @@
 
 ### Fixes
 
+- A module's `from` that names a package the program doesn't load, or one with no route and no command labelled,
+  stops the start on its line and names the near package (`src/helo is no package of this program (did you mean
+  src/hello?)`), where it gave an app without those routes and said nothing.
+
 - `apptest.TestCerts` makes its authority and certificate in a folder of its own and moves it into place whole: test
   files run side by side on a fresh checkout could read an authority and a certificate of two different makings, and a
   TLS test failed now and then.

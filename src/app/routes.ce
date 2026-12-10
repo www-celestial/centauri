@@ -4,6 +4,8 @@
    (MIT, Apache-2.0): here the labels are read by program.Collected when a module asks, the packages being the
    program's own uses, so nothing is scanned, and a request calls a handler that already holds its services. *)
 use src/api
+use std/algo
+use std/bug
 use std/dict
 use std/inject
 use std/io
@@ -142,6 +144,21 @@ routesOf(from) = labelled(if value.Len(from) == 0 [] else [program.Collected(Ser
 
 (** The commands labelled in these packages. *)
 commandsOf(from) = labelled(if value.Len(from) == 0 [] else [program.Collected(Command)] end, from)
+
+defn fromChecked(name, from, routes, commands)
+  (** Stops a module whose from names a package that gives it nothing: one the program never loads, a path written
+      wrong, or one with no route and no command labelled. A typo there would serve an app without those routes. *)
+  loaded = [k.Path for k in program.Packages()]
+  for p in from
+    if not (p in loaded)
+      near = [q for q in loaded if algo.Levenshtein(p, q) <= list.Max([2, value.Len(p) / 4])]
+      bug.Panic("app.Module(\"$name\", from = [...]): $p is no package of this program$(if value.Len(near) > 0 " (did you mean $(near[1])?)" else "" end). from names a package as a use does, \"src/notes\", and the program must use it, in its main or a package it uses.")
+    end
+    if value.Len([x for x in list.Concat(routes, commands) if x.Package == p]) == 0
+      bug.Panic("app.Module(\"$name\", from = [...]): $p has no route and no command labelled: write @Get, @Post, @Put, @Patch, @Delete, @Serve or @Command above a function of it, or take it out of from.")
+    end
+  end
+end
 
 defn Help(a)
   (** The help of an app's commands: one a line, its name, then its Help. *)

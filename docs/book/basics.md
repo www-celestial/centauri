@@ -56,7 +56,8 @@ App = app.Of([app.Module("hello", from = ["src/hello"])], name = "hello")
 
 `{Delete, Get, Post, Serve}` after the `use` of `app` brings its labels, beside `app.` itself: `@Get` here, the
 others further down. `from = ["src/hello"]` gives the module
-every route labelled in the package `src/hello`, the path as a `use` names it: no list of routes to keep.
+every route labelled in the package `src/hello`, the path as a `use` names it: no list of routes to keep. A path
+written wrong stops the start, on its line: `src/helo is no package of this program (did you mean src/hello?)`.
 
 The program that serves it, `src/main.ce`:
 

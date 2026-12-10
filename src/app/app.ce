@@ -86,10 +86,15 @@ Kind(name, fields, secret = [], title = missing, audit = true) = data.Kind(name,
     routes (@Serve, @Get, @Post, @Put, @Patch, @Delete) after serve, and their commands (@Command) after commands.
 
       Module("notes", serve = []).Name --> "notes" *)
-Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
-  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing, sealed = []) = {Name: name, Kinds: kinds, Rules: rules,
-  Serve: list.Concat(serve, routesOf(from)), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends,
-  Pages: pages, Messages: messages, Commands: list.Concat(commands, commandsOf(from)), Provide: provide, First: first, Sealed: sealed}
+defn Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
+  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing, sealed = [])
+  routes = routesOf(from)
+  labelled = commandsOf(from)
+  fromChecked(name, from, routes, labelled)
+  {Name: name, Kinds: kinds, Rules: rules,
+  Serve: list.Concat(serve, routes), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends,
+  Pages: pages, Messages: messages, Commands: list.Concat(commands, labelled), Provide: provide, First: first, Sealed: sealed}
+end
 
 (** The roles of an app unless it names its own: each role with the roles it includes. owner and admin manage the
     members of their tenant (the endpoints of auth need admin); member is the role of every user who signs up. *)
