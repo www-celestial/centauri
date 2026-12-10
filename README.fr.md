@@ -19,35 +19,29 @@ Il lui faut Cesia 1.3 ou plus récent.
 
 ## Une première app
 
-Une petite API de notes : chaque utilisateur s'inscrit, écrit des notes et les liste. Trois fichiers.
+Une petite API de notes : chaque utilisateur s'inscrit, écrit des notes et les liste. Deux fichiers.
 
 ```cesia norun
-(* src/notes/endpoints/endpoints.ce: the contract, read by the server and by the pages *)
+(* src/notes/notes.ce: the kind, its routes, the app *)
 use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app {Get, Post}
+use deps/www-celestial/centauri/src/app/data
+use deps/www-celestial/centauri/src/auth
 use std/check
 
-Note = check.Record({Id: check.Id(), Text: check.Text()})
-Add = api.Post("/notes", body = check.Record({Text: check.Text(1, 500)}), out = Note, role = "member")
-List = api.Get("/notes", out = api.Page(Note, 20), role = "member")
-```
-
-```cesia norun
-(* src/notes/notes.ce: the kind, the handlers, the app *)
-use deps/www-celestial/centauri/src/app/data
-use deps/www-celestial/centauri/src/app
-use deps/www-celestial/centauri/src/auth
-use src/notes/endpoints as e
-
 Kind = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
+Note = check.Record({Id: check.Id(), Text: check.Text()})
 
+@Post("/notes", Body = check.Record({Text: check.Text(1, 500)}), Out = Note, Role = "member")
 defn add(r, x)
   made = data.Insert(Kind, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   app.Own(Kind, made, r)
 end
 
+@Get("/notes", Out = api.Page(Note, 20), Role = "member")
 list(r) = data.Find(2, (n, t) -> {Where: [[n, Kind.Tenant, r.User.Tenant], [n, Kind.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
 
-App = app.Of([auth.Module(), app.Module("notes", kinds = [Kind], serve = [app.Serve(e.Add, add), app.Serve(e.List, list)])], defaults = {Tenancy: "single"})
+App = app.Of([auth.Module(), app.Module("notes", kinds = [Kind], from = ["src/notes"])], defaults = {Tenancy: "single"})
 ```
 
 ```cesia norun
@@ -57,6 +51,10 @@ use src/notes
 
 app.Run(notes.App)
 ```
+
+Chaque route est une étiquette au-dessus de la fonction qui lui répond : `@Post` et `@Get` disent la méthode, le
+chemin, la forme de ce qui entre (`Body`) et de ce qui sort (`Out`), et le rôle. `from = ["src/notes"]` donne au
+module les routes étiquetées dans ce package : aucune liste à tenir.
 
 Cette app est [`examples/notes`](https://github.com/www-celestial/centauri/tree/main/examples/notes). Depuis un clone
 de ce dépôt, lancez-la avec sa base en mémoire :

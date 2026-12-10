@@ -68,19 +68,20 @@ allow = ["read", "write"]
 
 ```text
 $ cesia do new-module tickets
-wrote src/tickets/api/api.ce
+> cesia run --allow read,write deps/www-celestial/centauri/tools/new-module.ce tickets
 wrote src/tickets/kinds.ce
 wrote src/tickets/tickets.ce
 wrote tests/tickets.test.ce
 Add it to the app: use src/tickets, then tickets.Module in app.Of([...]). Then cesia test tests/tickets.test.ce.
 ```
 
-- `src/tickets/api/api.ce`, le contrat : `TicketIn`, `TicketOut`, et `AddTicket`, `Tickets` (20 par page, les plus
-  récents d'abord), `Ticket`, `EditTicket`, `DeleteTicket`, du rôle `member`.
 - `src/tickets/kinds.ce` : le kind (une sorte de chose dans la base de données, comme les factures ou les clients)
   `ticket`, chaque ticket rattaché à son tenant (`Tenant`, `Name`, `Note`, `Created`).
-- `src/tickets/tickets.ce` : les handlers (les fonctions qui répondent à une requête), chacun écrit avec
-  `r.User.Tenant` et lit par `app.Own` ; et `Module`.
+- `src/tickets/tickets.ce` : les formes `TicketIn` et `TicketOut` ; les routes, chacune une étiquette au-dessus de son
+  handler (la fonction qui répond à une requête), `@Post("/tickets", ...)`, `@Get("/tickets", ...)` (20 par page, les
+  plus récents d'abord), `@Get("/tickets/:id", ...)`, `@Put("/tickets/:id", ...)` et `@Delete("/tickets/:id", ...)`,
+  du rôle `member`, chaque handler écrit avec `r.User.Tenant` et lit par `app.Own` ; et `Module`, dont le
+  `from = ["src/tickets"]` les prend.
 - `tests/tickets.test.ce` : des tickets créés, modifiés, lus, listés et supprimés par un membre
   (`isMadeListedChangedDeleted`), un autre tenant qui ne les voit pas (`isOtherTenantBlind`), et les tests que Centauri
   fait de chaque app (`isIsolated`, `isFuzzed`). Il fait tourner sa propre app, faite des comptes et du nouveau module :
@@ -89,9 +90,9 @@ Add it to the app: use src/tickets, then tickets.Module in app.Of([...]). Then c
 Les deux lignes qu'il nomme vont dans l'app : `use src/tickets`, et `tickets.Module` dans la liste de `app.Of`. Le nom
 fait de 2 à 40 lettres minuscules et chiffres, une lettre en premier. Le kind est le nom sans son dernier `s`, ou le
 second mot (`cesia do new-module people person`). Le générateur n'écrit jamais par-dessus un fichier : si l'un des
-quatre existe déjà, il n'en écrit aucun (« src/tickets/kinds.ce is there already: nothing was written. »). `member` est
+trois existe déjà, il n'en écrit aucun (« src/tickets/kinds.ce is there already: nothing was written. »). `member` est
 un rôle de la table par défaut de Centauri. Une app qui a ses propres rôles, comme celle des factures (owner, admin,
-accountant), change le rôle dans le contrat ; sinon son démarrage s'arrête dessus (« POST /tickets: the role member is
+accountant), change le rôle dans les étiquettes ; sinon son démarrage s'arrête dessus (« POST /tickets: the role member is
 no role of the app (...). »). Ce qu'il écrit est le module de `examples/notes/src/tickets`, dont le test passe là-bas
 (`isTheTicketsOfTheNotes` dans `tests/gen.test.ce`).
 

@@ -1,32 +1,35 @@
-(** The app of the chapter Basics: a few routes, a kind of the database, accounts and a role, a page, a setting. *)
+(** The app of the chapter Basics: a few routes, each a label above its handler, a kind of the database, accounts and a
+    role, a page, a setting, and a route whose contract the pages share. *)
 use deps/www-celestial/centauri/src/api
-use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app {Delete, Get, Post, Serve}
 use deps/www-celestial/centauri/src/app/data
 use deps/www-celestial/centauri/src/auth
+use src/hello/endpoints as e
 use std/check
 use std/math
+use std/text
 
 (* 2. The smallest app: GET /hello *)
-Hello = api.Get("/hello", out = check.Record({Text: check.Text()}), role = api.Public)
+@Get("/hello", Out = check.Record({Text: check.Text()}), Role = api.Public)
 hello(r) = {Text: "Hello!"}
 
 (* 3. A path parameter *)
-HelloName = api.Get("/hello/:name", out = check.Record({Text: check.Text()}), role = api.Public)
+@Get("/hello/:name", Out = check.Record({Text: check.Text()}), Role = api.Public)
 helloName(r) = {Text: "Hello, $(r.Params.name)!"}
 
 (* 4. Query parameters *)
-Add = api.Get("/add", query = check.Record({A: check.Int(), B: check.Int(optional = true, default = 0)}), out = check.Record({Sum: check.Int()}),
-  role = api.Public)
+@Get("/add", Query = check.Record({A: check.Int(), B: check.Int(optional = true, default = 0)}), Out = check.Record({Sum: check.Int()}),
+  Role = api.Public)
 add(r, q) = {Sum: q.A + q.B}
 
 (* 5. A JSON body, checked by a shape *)
 ContactIn = check.Record({Name: check.Text(1, 80), Email: check.Email()})
-Echo = api.Post("/echo", body = ContactIn, out = ContactIn, role = api.Public)
+
+@Post("/echo", Body = ContactIn, Out = ContactIn, Role = api.Public)
 echo(r, x) = x
 
 (* 6. Status codes and errors *)
-Divide = api.Get("/divide", query = check.Record({A: check.Int(), B: check.Int()}), out = check.Record({Quotient: check.Int()}), role = api.Public)
-
+@Get("/divide", Query = check.Record({A: check.Int(), B: check.Int()}), Out = check.Record({Quotient: check.Int()}), Role = api.Public)
 defn divide(r, q)
   if q.B == 0
     return app.Fail(400, "Check the query.", fields = {B: "Not 0: nothing divides by 0."})
@@ -35,30 +38,28 @@ defn divide(r, q)
 end
 
 (* 7. Accounts *)
-Me = api.Get("/me", out = check.Record({Id: check.Id(), Roles: check.List(check.Text())}), role = "member")
+@Get("/me", Out = check.Record({Id: check.Id(), Roles: check.List(check.Text())}), Role = "member")
 me(r) = {Id: r.User.Id, Roles: r.User.Roles}
 
 (* 8. The database *)
 Contact = app.Kind("contact", {Tenant: data.Link(), Name: data.Text(), Email: data.Text()})
 ContactOut = check.Record({Id: check.Id(), Name: check.Text(), Email: check.Email()})
 
-AddContact = api.Post("/contacts", body = ContactIn, out = ContactOut, role = "member")
-GetContact = api.Get("/contacts/:id", out = ContactOut, role = "member")
-Contacts = api.Get("/contacts", out = api.Page(ContactOut, 20), role = "member")
-
+@Post("/contacts", Body = ContactIn, Out = ContactOut, Role = "member")
 defn addContact(r, x)
   id = data.Insert(Contact, {Tenant: r.User.Tenant, Name: x.Name, Email: x.Email}, r.Db, by = r.User.Id, why = r.Why)?
   app.Own(Contact, id, r)
 end
 
+@Get("/contacts/:id", Out = ContactOut, Role = "member")
 contact(r) = app.Own(Contact, r.Params.id, r)
 
+@Get("/contacts", Out = api.Page(ContactOut, 20), Role = "member")
 contacts(r) = data.Find(3, (c, n, m) -> {Where: [[c, Contact.Tenant, r.User.Tenant], [c, Contact.Name, n], [c, Contact.Email, m]],
   Give: {Id: c, Name: n, Email: m}, Sort: [c], Limit: r.Limit, After: r.After}, r.Db)
 
 (* 9. A route for a role *)
-DeleteContact = api.Delete("/contacts/:id", role = "admin")
-
+@Delete("/contacts/:id", Role = "admin")
 defn deleteContact(r)
   c = app.Own(Contact, r.Params.id, r)?
   data.Delete(Contact, c.Id, r.Db, by = r.User.Id, why = r.Why)?
@@ -66,12 +67,12 @@ defn deleteContact(r)
 end
 
 (* 11. Settings *)
-Welcome = api.Get("/welcome", out = check.Record({Text: check.Text()}), role = api.Public)
+@Get("/welcome", Out = check.Record({Text: check.Text()}), Role = api.Public)
 welcome(r) = {Text: r.Settings.Welcome}
 
-Routes = [app.Serve(Hello, hello), app.Serve(HelloName, helloName), app.Serve(Add, add), app.Serve(Echo, echo), app.Serve(Divide, divide),
-  app.Serve(Me, me), app.Serve(AddContact, addContact), app.Serve(GetContact, contact), app.Serve(Contacts, contacts),
-  app.Serve(DeleteContact, deleteContact), app.Serve(Welcome, welcome)]
+(* 13. A contract shared with a page: the endpoint in src/hello/endpoints, the label here *)
+@Serve(e.Shout)
+shout(r) = {Text: text.Upper(r.Params.word)}
 
-App = app.Of([auth.Module(), app.Module("hello", kinds = [Contact], serve = Routes)], name = "hello", defaults = {Tenancy: "single"},
+App = app.Of([auth.Module(), app.Module("hello", kinds = [Contact], from = ["src/hello"])], name = "hello", defaults = {Tenancy: "single"},
   pages = app.Static("public"), settings = {Welcome: check.Text(1, 200, optional = true, default = "Welcome!")})

@@ -1,47 +1,59 @@
-(** The tickets: the handlers of their endpoints, and the module an app lists in app.Of([auth.Module(), tickets.Module]).
-    Each handler writes with r.User.Tenant and reads a ticket named from outside through app.Own, which answers 404
-    for another tenant's. Made by cesia do new-module tickets. *)
+(** The tickets: the shapes of what comes in and goes out, the routes, each a label above its handler, and the module
+    an app lists in app.Of([auth.Module(), tickets.Module]), which takes the routes labelled in this package. Each
+    handler writes with r.User.Tenant and reads a ticket named from outside through app.Own, which answers 404 for
+    another tenant's. Made by cesia do new-module tickets: change it as the tickets need. *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app {Delete, Get, Post, Put}
 use deps/www-celestial/centauri/src/app/data
-use deps/www-celestial/centauri/src/app
-use src/tickets/api as e
+use std/check
 use std/dict
 use std/result
+
+(** What a page sends to make or change a ticket. *)
+TicketIn = check.Record({Name: check.Text(1, 200), Note: check.Text(0, 2000, optional = true, default = "")})
+
+(** A ticket as the routes give it. *)
+TicketOut = check.Record({Id: check.Id(), Name: check.Text(), Note: check.Text(), Created: check.Time()})
 
 defn shown(id, t)
   (** A ticket as TicketOut gives it. *)
   {Id: id, Name: t.Name, Note: dict.GetOr("Note", "", t), Created: t.Created}
 end
 
+@Post("/tickets", Body = TicketIn, Out = TicketOut, Role = "member", About = "Makes a ticket.")
 defn add(r, x)
-  (** POST /tickets. *)
+  (** A ticket made in the tenant of the session. *)
   id = data.Insert(Ticket, {Tenant: r.User.Tenant, Name: x.Name, Note: x.Note, Created: r.Now}, r.Db, by = r.User.Id, why = r.Why)?
   shown(id, app.Own(Ticket, id, r)?)
 end
 
-(* GET /tickets: a page, the newest first. *)
+(* The tickets of the tenant of the session, 20 a page, the newest first. *)
+@Get("/tickets", Out = api.Page(TicketOut, 20), Role = "member", About = "The tickets, the newest first.")
 listed(r) = data.Find(4, (t, n, o, c) -> {Where: [[t, Ticket.Tenant, r.User.Tenant], [t, Ticket.Name, n], [t, Ticket.Note, o], [t, Ticket.Created, c]],
   Give: {Id: t, Name: n, Note: o, Created: c}, Sort: [data.Desc(c), data.Desc(t)], Limit: r.Limit, After: r.After}, r.Db)
 
+@Get("/tickets/:id", Out = TicketOut, Role = "member", About = "A ticket.")
 defn one(r)
-  (** GET /tickets/:id. *)
+  (** A ticket of the tenant of the session. *)
   t = app.Own(Ticket, r.Params.id, r)?
   shown(t.Id, t)
 end
 
+@Put("/tickets/:id", Body = TicketIn, Out = TicketOut, Role = "member", About = "Changes a ticket.")
 defn edit(r, x)
-  (** PUT /tickets/:id. *)
+  (** A ticket changed. *)
   t = app.Own(Ticket, r.Params.id, r)?
   data.Update(Ticket, t.Id, {Name: x.Name, Note: x.Note}, r.Db, by = r.User.Id, why = r.Why)?
   shown(t.Id, app.Own(Ticket, t.Id, r)?)
 end
 
+@Delete("/tickets/:id", Role = "member", About = "Deletes a ticket.")
 defn remove(r)
-  (** DELETE /tickets/:id. *)
+  (** A ticket deleted: its facts retracted, its history kept by Cepheus. *)
   t = app.Own(Ticket, r.Params.id, r)?
   data.Write(app.Gone(Ticket, t.Id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
   result.Ok(missing)
 end
 
-(** The module of the tickets. *)
-Module = app.Module("tickets", kinds = [Ticket], serve = [app.Serve(e.AddTicket, add), app.Serve(e.Tickets, listed), app.Serve(e.Ticket, one),
-  app.Serve(e.EditTicket, edit), app.Serve(e.DeleteTicket, remove)])
+(** The module of the tickets: its kind, and the routes labelled in this package. *)
+Module = app.Module("tickets", kinds = [Ticket], from = ["src/tickets"])

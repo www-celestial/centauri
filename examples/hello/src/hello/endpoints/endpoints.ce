@@ -1,0 +1,6 @@
+(** The contract of a route that the pages call too: a value, which the server serves by the label @Serve(e.Shout) above
+    its handler, and which a page of Ceres, a program or a test calls. *)
+use deps/www-celestial/centauri/src/api
+use std/check
+
+Shout = api.Get("/shout/:word", out = check.Record({Text: check.Text()}), role = api.Public)

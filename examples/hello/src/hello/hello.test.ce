@@ -1,12 +1,16 @@
 use deps/www-celestial/centauri/src/apptest
+use std/list
 
-isHelloSaid() = apptest.Start(App)?.Anyone().Call(Hello)?.Text == "Hello!"
+(* The contract of a route that a label declared, by its name. *)
+route(name) = list.FindFirst(x -> x.Name == name, App.Endpoints)
+
+isHelloSaid() = apptest.Start(App)?.Anyone().Call(route("GET /hello"))?.Text == "Hello!"
 
 defn isContactKept()
   t = apptest.Start(App)?
   ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
-  made = ana.Call(AddContact, {Name: "Zoé", Email: "zoe@example.com"})?
-  ana.Call(GetContact, {id: made.Id})?.Name == "Zoé" and ana.Call(AddContact, {Name: "", Email: "zoe"}).Error.Status == 422
+  made = ana.Call(route("POST /contacts"), {Name: "Zoé", Email: "zoe@example.com"})?
+  ana.Call(route("GET /contacts/:id"), {id: made.Id})?.Name == "Zoé" and ana.Call(route("POST /contacts"), {Name: "", Email: "zoe"}).Error.Status == 422
 end
 
 isIsolated() = apptest.Isolated(App)?

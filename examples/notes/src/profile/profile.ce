@@ -3,7 +3,7 @@
     [profile.Photos]), profile.Module]) (tests/profile.test.ce). A photo sent is kept as it came, private; its variants (160 to 1280 pixels wide, AVIF, WebP and JPEG, upright,
     without the phone's place) are made by a job a moment later, and served at signed addresses cached for a year. *)
 use deps/www-celestial/centauri/src/app/data
-use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app {Serve}
 use deps/www-celestial/centauri/src/images
 use src/profile/api as e
 use std/dict
@@ -27,6 +27,7 @@ defn shown(p, r)
   images.Picture(images.Own(Photos, p.Photo, r)?, r.Env, sizes = "96px")
 end
 
+@Serve(e.SetPhoto)
 defn set(r, file)
   (** POST /me/photo: the photo kept and linked to the profile in one group, with the job of its variants; the photo
       it replaces deleted in the same group, its variants by a job after. *)
@@ -38,10 +39,13 @@ defn set(r, file)
   images.Picture(images.Own(Photos, id, r)?, r.Env, sizes = "96px")
 end
 
+@Serve(e.MyPhoto)
 mine(r) = shown(profileOf(r.User.Id, r)?, r)   (* GET /me/photo. *)
 
+@Serve(e.PhotoOf)
 theirs(r) = shown(profileOf(r.Params.id, r)?, r)   (* GET /people/:id/photo: a member of another tenant has none. *)
 
+@Serve(e.DropPhoto)
 defn drop(r)
   (** DELETE /me/photo: its addresses answer 404 at once; a job takes its variants and its bytes away. *)
   p = profileOf(r.User.Id, r)?
@@ -51,6 +55,6 @@ defn drop(r)
   images.Delete(Photos, p.Photo, r, ops = [data.Expect(p.Id, Profile.Photo, p.Photo), data.Retract(p.Id, Profile.Photo, p.Photo)])
 end
 
-(** The module of the profiles. *)
-Module = app.Module("profile", kinds = [Photos, Profile], serve = [app.Serve(e.SetPhoto, set), app.Serve(e.MyPhoto, mine), app.Serve(e.DropPhoto, drop),
-  app.Serve(e.PhotoOf, theirs)])
+(** The module of the profiles: the routes labelled in this package, their contracts in src/profile/api, which the
+    pages read too. *)
+Module = app.Module("profile", kinds = [Photos, Profile], from = ["src/profile"])

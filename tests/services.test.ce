@@ -6,6 +6,7 @@ use src/app {Command, Get, Post, Serve}
 use src/apptest
 use src/jobs
 use std/check
+use std/dict
 use std/fiber
 use std/inject {Maker}
 use std/list
@@ -16,6 +17,7 @@ use std/value
 (* The package of this file, as program.Packages names it, for from. *)
 here = "tests/services.test"
 
+Said = check.Record({Text: check.Text()})
 Ping = api.Get("/ping", out = check.Record({Text: check.Text()}), role = api.Public)
 Echo = api.Post("/echo", body = check.Record({Text: check.Text()}), out = check.Record({Text: check.Text()}), role = api.Public)
 
@@ -30,6 +32,10 @@ shout(r, x, loud) = {Text: loud(x.Text)}
 (** GET /ping, through a contract of its own package. *)
 @Serve(Ping)
 ping(r, tell) = {Text: tell("pong")}
+
+(** GET /bare: a label on a handler that asks for nothing. *)
+@Get("/bare", Out = Said, Role = api.Public)
+bare(r) = {Text: "bare"}
 
 (** The stamper: made once, from the settings. *)
 @Maker
@@ -95,4 +101,18 @@ end
 defn isTwoCommandsOfOneNameRefused()
   one = Command("x", Run = (args, env) -> 1)
   result.IsErr(fiber.Wait(fiber.Spawn(() -> app.Of([app.Module("a", commands = [one]), app.Module("b", commands = [one])]))))
+end
+
+defn isALabelServedAsServeIs()
+  (* the labels are read once, when the module is made: the route they give is the one Serve gives, the handler itself
+     and api.Get's endpoint, and after the start each request finds it in the same table, through the same door *)
+  byHand = app.Of([app.Module("bare", serve = [Serve(api.Get("/bare", out = Said, role = api.Public), bare)])])
+  byLabel = app.Of([module()])
+  hand = byHand.Served[1]
+  label = list.FindFirst(b -> b.Endpoint.Name == "GET /bare", byLabel.Served)
+  started = apptest.Start(app.Of([module(provide = {tell: w -> w, loud: loud.loud})]))?
+  served = list.FindFirst(b -> b.Endpoint.Name == "GET /bare", started.Env.Served)
+  same = list.FindFirst(b -> b.Endpoint.Name == "GET /bare", apptest.Start(byHand)?.Env.Served)
+  label.Handler == bare and value.Equal(label.Endpoint, hand.Endpoint) and value.Equal(dict.Keys(label), dict.Keys(hand)) and
+    served.Handler == bare and value.Equal(dict.Keys(served), dict.Keys(same)) and started.Anyone().Raw("GET", "/bare").Body == "{\"Text\":\"bare\"}"
 end

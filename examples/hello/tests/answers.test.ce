@@ -2,6 +2,7 @@
     and its JSON as curl prints it there, without the instance of a problem, which names its request. *)
 use deps/www-celestial/centauri/src/apptest
 use src/hello
+use src/hello/endpoints as e
 use std/bug
 use std/dict
 use std/json
@@ -61,7 +62,12 @@ defn isEachAnswerShown()
   shown(ana.Raw("GET", "/contacts"), 200, "{\"Rows\":[{\"Id\":65548,\"Name\":\"Zoé\",\"Email\":\"zoe@example.com\"}]}")
 end
 
-isWelcomeOfItsSetting() = apptest.Start(hello.App, settings = {Welcome: "Hi there!"})?.Anyone().Call(hello.Welcome)?.Text == "Hi there!"
+isWelcomeOfItsSetting() = shown(apptest.Start(hello.App, settings = {Welcome: "Hi there!"})?.Anyone().Raw("GET", "/welcome"), 200, "{\"Text\":\"Hi there!\"}")
+
+defn isTheSharedContractServed()
+  anyone = apptest.Start(hello.App)?.Anyone()
+  shown(anyone.Raw("GET", "/shout/hey"), 200, "{\"Text\":\"HEY\"}") and anyone.Call(e.Shout, {word: "hey"})?.Text == "HEY"
+end
 
 defn isThePageServed()
   page = apptest.Start(hello.App)?.Anyone().Raw("GET", "/")

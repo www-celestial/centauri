@@ -1,16 +1,21 @@
-(** The notes: the kind, the handlers, the module and the app. *)
+(** The notes: the kind, its routes, each a label above its handler, and the app, whose module takes the routes of this
+    package. *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app {Get, Post}
 use deps/www-celestial/centauri/src/app/data
-use deps/www-celestial/centauri/src/app
 use deps/www-celestial/centauri/src/auth
-use src/notes/endpoints as e
+use std/check
 
 Kind = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
+Note = check.Record({Id: check.Id(), Text: check.Text()})
 
+@Post("/notes", Body = check.Record({Text: check.Text(1, 500)}), Out = Note, Role = "member")
 defn add(r, x)
   made = data.Insert(Kind, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
   app.Own(Kind, made, r)
 end
 
+@Get("/notes", Out = api.Page(Note, 20), Role = "member")
 list(r) = data.Find(2, (n, t) -> {Where: [[n, Kind.Tenant, r.User.Tenant], [n, Kind.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
 
-App = app.Of([auth.Module(), app.Module("notes", kinds = [Kind], serve = [app.Serve(e.Add, add), app.Serve(e.List, list)])], defaults = {Tenancy: "single"})
+App = app.Of([auth.Module(), app.Module("notes", kinds = [Kind], from = ["src/notes"])], defaults = {Tenancy: "single"})

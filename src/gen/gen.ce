@@ -1,11 +1,11 @@
 (** The generators of an app: cesia do new-module NAME writes a module that works and its test that passes, as Rails's,
     Laravel's and Nest's generators do, so that a new part of an app starts from the shape of the others. It writes
-    src/NAME/api/api.ce (the contract, which the pages read too), src/NAME/kinds.ce (the kind of its things, each of
-    its tenant), src/NAME/NAME.ce (the handlers and the module) and tests/NAME.test.ce (made, listed, read, changed,
-    deleted, another tenant blind to them, and the tests Centauri makes of every app), and says the two lines to add
-    to the app. It never writes over a file.
+    src/NAME/kinds.ce (the kind of its things, each of its tenant), src/NAME/NAME.ce (the shapes, the routes, each a
+    label above its handler, and the module, which takes the routes of its package) and tests/NAME.test.ce (made,
+    listed, read, changed, deleted, another tenant blind to them, and the tests Centauri makes of every app), and says
+    the two lines to add to the app. It never writes over a file.
 
-      Files("tickets").Value[1].Path --> "src/tickets/api/api.ce"
+      Files("tickets").Value[1].Path --> "src/tickets/kinds.ce"
       Files("Bad name") then result.IsErr() --> true *)
 use std/dict
 use std/io
@@ -44,33 +44,6 @@ defn put(template, w)
   template then text.Replace("@use ", "use ") then text.Replace("{name}", w.Name) then text.Replace("{kind}", w.Kind) then text.Replace("{Kind}", w.Cap) then text.Replace("{Many}", w.Many) then text.Replace("{package}", w.Package)
 end
 
-contract = "(** The contract of the {name}: the shapes of what comes in and goes out, and the endpoints, read by the server and by
-    the pages. Made by cesia do new-module {name}: change it as the {name} need. *)
-@use deps/www-celestial/centauri/src/api
-@use std/check
-
-(** What a page sends to make or change a {kind}. *)
-{Kind}In = check.Record({Name: check.Text(1, 200), Note: check.Text(0, 2000, optional = true, default = \"\")})
-
-(** A {kind} as the endpoints give it. *)
-{Kind}Out = check.Record({Id: check.Id(), Name: check.Text(), Note: check.Text(), Created: check.Time()})
-
-(** Makes a {kind} in the tenant of the session. *)
-Add{Kind} = api.Post(\"/{name}\", body = {Kind}In, out = {Kind}Out, role = \"member\", about = \"Makes a {kind}.\")
-
-(** The {name} of the tenant of the session, 20 a page, the newest first. *)
-{Many} = api.Get(\"/{name}\", out = api.Page({Kind}Out, 20), role = \"member\", about = \"The {name}, the newest first.\")
-
-(** A {kind} of the tenant of the session. *)
-{Kind} = api.Get(\"/{name}/:id\", out = {Kind}Out, role = \"member\", about = \"A {kind}.\")
-
-(** A {kind} changed. *)
-Edit{Kind} = api.Put(\"/{name}/:id\", body = {Kind}In, out = {Kind}Out, role = \"member\", about = \"Changes a {kind}.\")
-
-(** A {kind} deleted: its facts retracted, its history kept by Cepheus. *)
-Delete{Kind} = api.Delete(\"/{name}/:id\", role = \"member\", about = \"Deletes a {kind}.\")
-"
-
 kinds = "(* What the database keeps of the {name}. Made by cesia do new-module {name}. *)
 @use deps/www-celestial/centauri/src/app/data
 @use deps/www-celestial/centauri/src/app
@@ -79,53 +52,65 @@ kinds = "(* What the database keeps of the {name}. Made by cesia do new-module {
 {Kind} = app.Kind(\"{kind}\", {Tenant: data.Link(), Name: data.Text(), Note: data.Text(), Created: data.Date()})
 "
 
-routes = "(** The {name}: the handlers of their endpoints, and the module an app lists in app.Of([auth.Module(), {package}.Module]).
-    Each handler writes with r.User.Tenant and reads a {kind} named from outside through app.Own, which answers 404
-    for another tenant's. Made by cesia do new-module {name}. *)
+routes = "(** The {name}: the shapes of what comes in and goes out, the routes, each a label above its handler, and the module
+    an app lists in app.Of([auth.Module(), {package}.Module]), which takes the routes labelled in this package. Each
+    handler writes with r.User.Tenant and reads a {kind} named from outside through app.Own, which answers 404 for
+    another tenant's. Made by cesia do new-module {name}: change it as the {name} need. *)
+@use deps/www-celestial/centauri/src/api
+@use deps/www-celestial/centauri/src/app {Delete, Get, Post, Put}
 @use deps/www-celestial/centauri/src/app/data
-@use deps/www-celestial/centauri/src/app
-@use src/{name}/api as e
+@use std/check
 @use std/dict
 @use std/result
+
+(** What a page sends to make or change a {kind}. *)
+{Kind}In = check.Record({Name: check.Text(1, 200), Note: check.Text(0, 2000, optional = true, default = \"\")})
+
+(** A {kind} as the routes give it. *)
+{Kind}Out = check.Record({Id: check.Id(), Name: check.Text(), Note: check.Text(), Created: check.Time()})
 
 defn shown(id, t)
   (** A {kind} as {Kind}Out gives it. *)
   {Id: id, Name: t.Name, Note: dict.GetOr(\"Note\", \"\", t), Created: t.Created}
 end
 
+@Post(\"/{name}\", Body = {Kind}In, Out = {Kind}Out, Role = \"member\", About = \"Makes a {kind}.\")
 defn add(r, x)
-  (** POST /{name}. *)
+  (** A {kind} made in the tenant of the session. *)
   id = data.Insert({Kind}, {Tenant: r.User.Tenant, Name: x.Name, Note: x.Note, Created: r.Now}, r.Db, by = r.User.Id, why = r.Why)?
   shown(id, app.Own({Kind}, id, r)?)
 end
 
-(* GET /{name}: a page, the newest first. *)
+(* The {name} of the tenant of the session, 20 a page, the newest first. *)
+@Get(\"/{name}\", Out = api.Page({Kind}Out, 20), Role = \"member\", About = \"The {name}, the newest first.\")
 listed(r) = data.Find(4, (t, n, o, c) -> {Where: [[t, {Kind}.Tenant, r.User.Tenant], [t, {Kind}.Name, n], [t, {Kind}.Note, o], [t, {Kind}.Created, c]],
   Give: {Id: t, Name: n, Note: o, Created: c}, Sort: [data.Desc(c), data.Desc(t)], Limit: r.Limit, After: r.After}, r.Db)
 
+@Get(\"/{name}/:id\", Out = {Kind}Out, Role = \"member\", About = \"A {kind}.\")
 defn one(r)
-  (** GET /{name}/:id. *)
+  (** A {kind} of the tenant of the session. *)
   t = app.Own({Kind}, r.Params.id, r)?
   shown(t.Id, t)
 end
 
+@Put(\"/{name}/:id\", Body = {Kind}In, Out = {Kind}Out, Role = \"member\", About = \"Changes a {kind}.\")
 defn edit(r, x)
-  (** PUT /{name}/:id. *)
+  (** A {kind} changed. *)
   t = app.Own({Kind}, r.Params.id, r)?
   data.Update({Kind}, t.Id, {Name: x.Name, Note: x.Note}, r.Db, by = r.User.Id, why = r.Why)?
   shown(t.Id, app.Own({Kind}, t.Id, r)?)
 end
 
+@Delete(\"/{name}/:id\", Role = \"member\", About = \"Deletes a {kind}.\")
 defn remove(r)
-  (** DELETE /{name}/:id. *)
+  (** A {kind} deleted: its facts retracted, its history kept by Cepheus. *)
   t = app.Own({Kind}, r.Params.id, r)?
   data.Write(app.Gone({Kind}, t.Id, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
   result.Ok(missing)
 end
 
-(** The module of the {name}. *)
-Module = app.Module(\"{name}\", kinds = [{Kind}], serve = [app.Serve(e.Add{Kind}, add), app.Serve(e.{Many}, listed), app.Serve(e.{Kind}, one),
-  app.Serve(e.Edit{Kind}, edit), app.Serve(e.Delete{Kind}, remove)])
+(** The module of the {name}: its kind, and the routes labelled in this package. *)
+Module = app.Module(\"{name}\", kinds = [{Kind}], from = [\"src/{name}\"])
 "
 
 test = "(** The {name}: made, listed, read, changed and deleted by a member; another tenant sees none of them; and the three
@@ -134,10 +119,13 @@ test = "(** The {name}: made, listed, read, changed and deleted by a member; ano
 @use deps/www-celestial/centauri/src/apptest
 @use deps/www-celestial/centauri/src/auth
 @use src/{name}
-@use src/{name}/api as e
+@use std/list
 @use std/value
 
 App = app.Of([auth.Module(), {package}.Module], name = \"{name}\")
+
+(* The contract of a route that a label declared, by its name. *)
+route(name) = list.FindFirst(x -> x.Name == name, App.Endpoints)
 
 ana = {Email: \"ana@example.com\", Password: \"correct horse 12\", Name: \"Ana\"}
 bo = {Email: \"bo@example.com\", Password: \"correct horse 34\", Name: \"Bo\"}
@@ -145,20 +133,20 @@ bo = {Email: \"bo@example.com\", Password: \"correct horse 34\", Name: \"Bo\"}
 defn isMadeListedChangedDeleted()
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
-  made = a.Call(e.Add{Kind}, {Name: \"First\"})?
-  a.Call(e.Edit{Kind}, {id: made.Id, Name: \"First, changed\"})?
-  seen = a.Call(e.{Kind}, {id: made.Id})?
-  page = a.Call(e.{Many})?
-  a.Call(e.Delete{Kind}, {id: made.Id})?
-  seen.Name == \"First, changed\" and value.Len(page.Rows) == 1 and a.Call(e.{Kind}, {id: made.Id}).Error.Status == 404
+  made = a.Call(route(\"POST /{name}\"), {Name: \"First\"})?
+  a.Call(route(\"PUT /{name}/:id\"), {id: made.Id, Name: \"First, changed\"})?
+  seen = a.Call(route(\"GET /{name}/:id\"), {id: made.Id})?
+  page = a.Call(route(\"GET /{name}\"))?
+  a.Call(route(\"DELETE /{name}/:id\"), {id: made.Id})?
+  seen.Name == \"First, changed\" and value.Len(page.Rows) == 1 and a.Call(route(\"GET /{name}/:id\"), {id: made.Id}).Error.Status == 404
 end
 
 defn isOtherTenantBlind()
   t = apptest.Start(App)?
   a = t.SignUp(ana)?
   b = t.SignUp(bo)?
-  made = a.Call(e.Add{Kind}, {Name: \"Ana's\"})?
-  b.Call(e.{Kind}, {id: made.Id}).Error.Status == 404 and value.Len(b.Call(e.{Many})?.Rows) == 0
+  made = a.Call(route(\"POST /{name}\"), {Name: \"Ana's\"})?
+  b.Call(route(\"GET /{name}/:id\"), {id: made.Id}).Error.Status == 404 and value.Len(b.Call(route(\"GET /{name}\"))?.Rows) == 0
 end
 
 isIsolated() = apptest.Isolated(App)?
@@ -174,8 +162,8 @@ defn Files(name, kind = missing)
     return result.Err({Kind: "gen", Message: "A kind's name is 2 to 40 small letters and digits, a letter first: $kind"})
   end
   w = Words(name, kind = kind)
-  result.Ok([{Path: "src/$name/api/api.ce", Text: put(contract, w)}, {Path: "src/$name/kinds.ce", Text: put(kinds, w)},
-    {Path: "src/$name/$name.ce", Text: put(routes, w)}, {Path: "tests/$name.test.ce", Text: put(test, w)}])
+  result.Ok([{Path: "src/$name/kinds.ce", Text: put(kinds, w)}, {Path: "src/$name/$name.ce", Text: put(routes, w)},
+    {Path: "tests/$name.test.ce", Text: put(test, w)}])
 end
 
 defn Write(name, root = ".", kind = missing)

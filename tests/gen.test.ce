@@ -9,7 +9,7 @@ use std/value
 defn isTheTicketsOfTheNotes()
   files = gen.Files("tickets")?
   same = [f.Path for f in files if sys.Read("examples/notes/$(f.Path)") == result.Ok(f.Text)]
-  value.Len(files) == 4 and value.Len(same) == 4
+  value.Len(files) == 3 and value.Len(same) == 3
 end
 
 defn isWrongNameRefused()

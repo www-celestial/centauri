@@ -1,17 +1,20 @@
 (** The notes, as a page calls them, and the three tests Centauri makes of any app. *)
 use deps/www-celestial/centauri/src/apptest
 use src/notes
-use src/notes/endpoints as e
+use std/list
 use std/result
 use std/value
+
+(* The contract of a route that a label declared, by its name. *)
+route(name) = list.FindFirst(x -> x.Name == name, notes.App.Endpoints)
 
 defn isAddedAndListed()
   t = apptest.Start(notes.App)?
   ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
   bo = t.SignUp({Email: "bo@example.com", Password: "correct horse 34", Name: "Bo"})?
-  ana.Call(e.Add, {Text: "milk"})?
-  bad = ana.Call(e.Add, {Text: ""})
-  bad.Error.Status == 422 and value.Len(bo.Call(e.List)?.Rows) == 1 and t.Anyone().Call(e.List).Error.Status == 401
+  ana.Call(route("POST /notes"), {Text: "milk"})?
+  bad = ana.Call(route("POST /notes"), {Text: ""})
+  bad.Error.Status == 422 and value.Len(bo.Call(route("GET /notes"))?.Rows) == 1 and t.Anyone().Call(route("GET /notes")).Error.Status == 401
 end
 
 isIsolated() = apptest.Isolated(notes.App)?
