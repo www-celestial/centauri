@@ -14,7 +14,7 @@ Centauri est un package de Cesia. Créez un projet, puis ajoutez-y Centauri ; Ce
 
 ```text
 $ cesia new hello
-std/ holds the libraries of Cesia 1.3.2.
+std/ holds the libraries of Cesia 1.3.3.
 Created hello. Run it: cd hello && cesia do run
 $ cd hello
 $ cesia pkg add github.com/www-celestial/centauri@v0.5.1 src/app src/api src/auth src/apptest
