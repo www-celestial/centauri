@@ -296,7 +296,7 @@ And when it falls back, by itself:
 | what | what happens |
 |---|---|
 | UDP blocked on the way (some company networks) | the browser hears `Alt-Svc`, its QUIC gets no answer, and it stays on TCP; the live channel's race gives WebSocket, and the page doesn't try WebTransport again for 10 minutes |
-| no QUIC on the system (no ngtcp2 on OpenSSL 3.5 or later; a release of Cesia carries both) | the start says `http3: off, TCP alone` and serves TCP |
+| no QUIC on the system (no ngtcp2 on OpenSSL 3.5 or later; a release of Cesia carries both; beside Cepheus, on a system whose own OpenSSL is older, as Ubuntu 22.04 and 24.04, from Cesia 1.3.1) | the start says `http3: off, TCP alone` and serves TCP |
 | a browser without WebTransport (Safari before 26.4, Firefox before 114) | WebSocket, as before |
 | `APP_WEBTRANSPORT=off` | the pages never try it (no `<meta name="webtransport">` in them) |
 

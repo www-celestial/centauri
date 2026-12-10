@@ -327,7 +327,7 @@ Et quand on revient à TCP, cela se fait tout seul :
 | quoi | ce qui se passe |
 |---|---|
 | UDP bloqué en chemin (certains réseaux d'entreprise) | le navigateur entend `Alt-Svc` (le header qui annonce HTTP/3), son QUIC ne reçoit aucune réponse, et il reste sur TCP ; la course du canal en direct (WebTransport et WebSocket ouverts ensemble, le premier prêt gardé) donne WebSocket, et la page n'essaie plus WebTransport pendant 10 minutes |
-| pas de QUIC sur le système (pas de ngtcp2 sur un OpenSSL 3.5 ou plus récent ; une release de Cesia, sa version publiée, apporte les deux) | le démarrage dit `http3: off, TCP alone` et sert TCP |
+| pas de QUIC sur le système (pas de ngtcp2 sur un OpenSSL 3.5 ou plus récent ; une release de Cesia, sa version publiée, apporte les deux ; à côté de Cepheus, sur un système dont l'OpenSSL est plus ancien, comme Ubuntu 22.04 et 24.04, à partir de Cesia 1.3.1) | le démarrage dit `http3: off, TCP alone` et sert TCP |
 | un navigateur sans WebTransport (Safari avant 26.4, Firefox avant 114) | WebSocket, comme avant |
 | `APP_WEBTRANSPORT=off` | les pages ne l'essaient jamais (aucun `<meta name="webtransport">` en elles) |
 
