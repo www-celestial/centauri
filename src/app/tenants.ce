@@ -364,6 +364,56 @@ defn DropTenantDb(tenant, env)
   result.Ok(missing)
 end
 
+defn FinishTenant(tenant, ops, key, env)
+  (** The tenant's step of a sign-up (a saga's second step, Garcia-Molina and Salem 1987): the tenant's database made
+      (MakeTenantDb), ops written into it once, then its State "ready" when it was "making". key, kept in the same
+      group as a centauri_idempotency, makes a run again after a failure write nothing twice. The pool is not used: a
+      tenant being prepared is refused there. With one database for all, nothing. An Ok of missing, or the Err of the
+      step that failed, for its job to try again. *)
+  if not ownsDatabases(env)
+    return result.Ok(missing)
+  end
+  t = tenantRead(idOf(tenant), env)?
+  url = MakeTenantDb(t.Id, env)?
+  if value.Len(ops) > 0
+    db = tenantDirect(t.Id, url, env)?
+    wrote = onceWritten(ops, key, db, env)
+    if value.IsSome(platformUrl(env.Settings))
+      data.Close(db)
+    end
+    wrote?
+  end
+  if dict.Get("State", t) == "making"
+    data.Write([data.Expect(t.Id, tenantKind(env.App).State, "making"), data.Add(t.Id, tenantKind(env.App).State, "ready")], env.Db,
+      why = "tenant $(t.Id): ready")?
+  end
+  result.Ok(missing)
+end
+
+defn tenantDirect(id, url, env)
+  (** A tenant's database opened outside the pool: its fork without a server, else a connection of its own, which
+      the caller closes. *)
+  s = env.Settings
+  if value.IsMissing(platformUrl(s))
+    return forkOf(id, env)
+  end
+  data.Open(url, KindsOf(env.App, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
+    migrations = ChangesOf(env.App, "tenant"), outside = true)
+end
+
+defn onceWritten(ops, key, db, env)
+  (** ops written in db with the centauri_idempotency of key, unless it is there: written once. *)
+  if value.Len(data.Find(1, o -> {Where: [[o, Once.Key, key]], Give: {Id: o}}, db)?) > 0
+    return result.Ok(missing)
+  end
+  done = data.Write(list.Concat(ops, Facts(Once, data.New(1000001), {Key: key, State: "done", At: env.Now()})), db, why = key)
+  if result.IsErr(done) and dict.GetOr("Code", "", done.Error) == "unique" and value.Len(data.Find(1, o -> {Where: [[o, Once.Key, key]], Give: {Id: o}}, db)?) > 0
+    return result.Ok(missing)   (* another run wrote them meanwhile *)
+  end
+  done?
+  result.Ok(missing)
+end
+
 defn EachTenant(env, fn, atOnce = missing)
   (** fn(tenant, db) for every tenant, its thing with Id and its database held while fn runs, in the order of their
       ids, atOnce at a time (TenantsAtOnce unless given); fn gives a result. An Ok of how many, or the first Err, with

@@ -546,17 +546,62 @@ defn written(user, mine, person, send, r)
   (** The JSON of an export, piece after piece: Format, Made and App, then the user (centauri_user), the app's person
       on him, a list of things for each kind of what is his (sections: his memberships, sessions, second factors,
       passkeys, providers, flags, events, the telemetry of his pages, the app's own), and his files, their bytes in
-      base64. *)
+      base64. When each tenant has its own database: those of the platform's kinds from it, then "tenants", a section
+      for each tenant of his memberships, {Tenant, Name, the same lists, files}, from that tenant's database. *)
   send("{\"Format\":\"centauri-export/1\",\"Made\":$(json.Text(r.Env.Now())),\"App\":$(json.Text(r.Env.App.Name)),\"centauri_user\":[")
   send(json.Text(shown(User, user, r.Db)?))
   send("]")
-  if not value.IsMissing(person)
+  if not value.IsMissing(person) and homed(person, "platform", r.Env)
     p = shown(person, user, r.Db)?
     send(",$(json.Text(fieldOr("name", "person", person))):[$(if value.IsMissing(p) "" else json.Text(p) end)]")
   end
+  owned(user, mine, "platform", send, r)?
+  if ownsDb(r.Env)
+    send(",\"tenants\":[")
+    first = true
+    for tenant in tenantsOf(user, r.Db)?
+      db = app.HoldTenant(tenant, r.Env)?
+      send("$(if first "" else "," end){\"Tenant\":$(json.Text(tenant)),\"Name\":$(json.Text(tenantName(tenant, r.Db)))")
+      got = owned(user, mine, "tenant", send, dict.Put("Db", db, r))
+      app.ReleaseTenant(tenant, r.Env)
+      got?
+      send("}")
+      first = false
+    end
+    send("]")
+  end
+  send("}")
+  result.Ok(missing)
+end
+
+ownsDb(env) = dict.GetOr("TenantDatabases", "shared", env.Settings) == "own"   (* Has each tenant its own database? *)
+
+defn homed(k, home, env)
+  (** Whether the databases of home ("platform" or "tenant") hold kind k: every kind, with one database for all. *)
+  if not ownsDb(env)
+    return true
+  end
+  dict.GetOr(fieldOr("name", "", k), "tenant", env.App.Homes) in [home, "both"]
+end
+
+defn tenantsOf(user, db)
+  (** The tenants of a user's memberships, in order. *)
+  out = []
+  for id in linked(Member, "User", user, db)?
+    m = data.Get(Member, id, db)?
+    if value.IsDict(m) and not (m.Tenant in out)
+      out = list.Append(m.Tenant, out)
+    end
+  end
+  result.Ok(list.Sort(out))
+end
+
+defn owned(user, mine, home, send, r)
+  (** What is a user's among the kinds of home in r.Db, as an export gives it: a list of things for each kind of his
+      (,"kind":[...]), then his files (,"files":[...]), their bytes in base64. *)
   for s in sections(mine, r.Env)
     name = fieldOr("name", "", s.Kind)
-    if not (name in unexported)
+    if not (name in unexported) and homed(s.Kind, home, r.Env)
       send(",$(json.Text(name)):[")
       first = true
       for id in linked(s.Kind, s.Field, user, r.Db)?
@@ -572,7 +617,7 @@ defn written(user, mine, person, send, r)
   send(",\"files\":[")
   first = true
   for k in r.Env.App.Kinds
-    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file"
+    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env)
       for id in linked(k, "Owner", user, r.Db)?
         f = data.Get(k, id, r.Db)?
         if value.IsDict(f)
@@ -586,7 +631,7 @@ defn written(user, mine, person, send, r)
       end
     end
   end
-  send("]}")
+  send("]")
   result.Ok(missing)
 end
 
@@ -716,30 +761,17 @@ defn eraseJob(job, env, mine, person, goodbye)
     return result.Ok(missing)
   end
   r = jobRequest(env, "the account was deleted")
-  rounds = 0
-  left = 1
-  while left > 0 and rounds < 10
-    rounds += 1
-    left = 0
-    for s in sections(mine, env)
-      for id in linked(s.Kind, s.Field, user, env.Db)?
-        if result.IsErr(erased(s.Kind, id, r))
-          left += 1
-        end
-      end
+  if ownsDb(env)
+    (* each tenant's database first: his memberships, which name them, are erased with the platform's things *)
+    for tenant in tenantsOf(user, env.Db)?
+      db = app.HoldTenant(tenant, env)?
+      got = erasedIn(user, mine, "tenant", dict.Put("Db", db, r))
+      app.ReleaseTenant(tenant, env)
+      got?
     end
   end
-  if left > 0
-    return result.Err({Kind: "job", Message: "$left things of the user could not be erased: a link to them refuses it."})
-  end
-  for k in env.App.Kinds
-    if isFiles(k)
-      for id in linked(k, "Owner", user, env.Db)?
-        app.EraseFile(k, id, r)?
-      end
-    end
-  end
-  if not value.IsMissing(person)
+  erasedIn(user, mine, "platform", r)?
+  if not value.IsMissing(person) and homed(person, "platform", env)
     erased(person, user, r)?
   end
   for i in data.Find(1, i -> {Where: [[i, Invite.Email, u.Email]], Give: {Id: i}}, env.Db)?
@@ -757,6 +789,37 @@ defn eraseJob(job, env, mine, person, goodbye)
   erased(User, user, r)?
   app.ForgetSessions(env.State)
   app.Note(env, "account-deleted", "An account was deleted, and its data erased.", user = user)
+end
+
+defn erasedIn(user, mine, home, r)
+  (** Every thing of the kinds of home in r.Db that is a user's erased: the sections in rounds while a round erases
+      more (a link that refuses waits for what links to it), then his files. *)
+  rounds = 0
+  left = 1
+  while left > 0 and rounds < 10
+    rounds += 1
+    left = 0
+    for s in sections(mine, r.Env)
+      if homed(s.Kind, home, r.Env)
+        for id in linked(s.Kind, s.Field, user, r.Db)?
+          if result.IsErr(erased(s.Kind, id, r))
+            left += 1
+          end
+        end
+      end
+    end
+  end
+  if left > 0
+    return result.Err({Kind: "job", Message: "$left things of the user could not be erased: a link to them refuses it."})
+  end
+  for k in r.Env.App.Kinds
+    if isFiles(k) and homed(k, home, r.Env)
+      for id in linked(k, "Owner", user, r.Db)?
+        app.EraseFile(k, id, r)?
+      end
+    end
+  end
+  result.Ok(missing)
 end
 
 defn jobsNaming(user, email, env)
@@ -810,13 +873,16 @@ defn eraseTenantJob(job, env)
     return result.Ok(missing)
   end
   r = jobRequest(env, "the tenant was deleted")
+  if ownsDb(env)
+    app.DropTenantDb(tenant, env)?   (* its database whole, then its rows of the platform's *)
+  end
   rounds = 0
   left = 1
   while left > 0 and rounds < 10
     rounds += 1
     left = 0
     for k in env.App.Kinds
-      if fieldOr("name", "", k) != "centauri_tenant" and isLink(k, "Tenant")
+      if fieldOr("name", "", k) != "centauri_tenant" and isLink(k, "Tenant") and homed(k, "platform", env)
         for id in linked(k, "Tenant", tenant, env.Db)?
           got = if isFiles(k) app.EraseFile(k, id, r) else erased(k, id, r) end
           if result.IsErr(got)
@@ -829,8 +895,10 @@ defn eraseTenantJob(job, env)
   if left > 0
     return result.Err({Kind: "job", Message: "$left things of the tenant could not be erased: a link to them refuses it."})
   end
-  for c in data.Find(2, (c, k) -> {Where: [[c, app.Counter.Key, k], data.Prefix(k, "$tenant/")], Give: {Id: c}}, env.Db)?
-    erased(app.Counter, c.Id, r)?
+  if homed(app.Counter, "platform", env)
+    for c in data.Find(2, (c, k) -> {Where: [[c, app.Counter.Key, k], data.Prefix(k, "$tenant/")], Give: {Id: c}}, env.Db)?
+      erased(app.Counter, c.Id, r)?
+    end
   end
   erased(Tenant, tenant, r)?
   app.Note(env, "tenant-deleted", "A tenant was deleted, and its data erased.", tenant = tenant)

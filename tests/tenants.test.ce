@@ -12,6 +12,7 @@ use std/bug
 use std/check
 use std/dict
 use std/fiber
+use std/json
 use std/list
 use std/result
 use std/sys
@@ -306,4 +307,118 @@ defn isOwnWithoutTenantField()
   bug.Assert(result.IsErr(none) and none.Error.Status == 404, "none: $none")
   other = bo.Call(GetMemo, {id: made.Id})
   result.IsErr(other) and other.Error.Status == 404
+end
+
+Post = app.Kind("post", {Tenant: data.Link(), Author: data.Link(), Text: data.Text()})   (* A tenant's thing that its author owns. *)
+AddPost = api.Post("/posts", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id()}), role = "member")
+
+addPost(r, x) = {Id: data.Insert(Post, {Tenant: r.User.Tenant, Author: r.User.Id, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?}
+
+posts(db) = list.Sort([row.Text for row in data.Find(2, (p, x) -> {Where: [[p, Post.Text, x]], Give: {Text: x}}, db)!])   (* The posts of a database. *)
+
+welcome(user, tenant, x) = app.Facts(Post, data.New(100), {Tenant: tenant, Author: user, Text: "welcome $(x.Name)"})   (* The app's facts of a sign-up. *)
+
+defn failedOnce(table)
+  (** false at the first ask, true after: the first is remembered in table. *)
+  if value.IsSome(fiber.Recall("failed", 0, table))
+    return true
+  end
+  fiber.Remember("failed", true, 1e300, table)
+  false
+end
+
+flaky(table) = (user, tenant, x) -> if failedOnce(table) welcome(user, tenant, x) else [data.Add(tenant, Post.Text, 42)] end   (* Facts whose first write fails. *)
+
+defn ownPosts(facts = welcome)
+  (** The app of posts served, a database for each tenant, the sign-up's facts given. *)
+  a = app.Of([auth.Module(facts = facts, mine = [Post.Author]), app.Module("posts", kinds = [Post], serve = [app.Serve(AddPost, addPost)])], name = "posts")
+  apptest.Start(a, settings = {TenantDatabases: "own"})
+end
+
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "correct horse 12", Name: "Bo"}
+
+defn isSignUpMakesTenantDb()
+  (** A sign-up makes its tenant's database: the tenant ready, its URL t-<id>, the app's facts in it, none in the platform's. *)
+  t = ownPosts()?
+  a = t.SignUp(ana)?
+  made = data.Get(auth.Tenant, a.Tenant, t.Db)?
+  bug.Assert(made.State == "ready" and text.EndsWith("/t-$(a.Tenant)", made.Database), "made: $made")
+  bug.Assert(value.Equal(posts(app.TenantDb(a.Tenant, t.Env)?), ["welcome Ana"]), "the app's facts in its database")
+  found = data.Find(2, (p, x) -> {Where: [[p, Post.Text, x]], Give: {Text: x}}, t.Db)   (* an Err where the platform's declares no post *)
+  result.IsErr(found) or value.Len(found.Value) == 0
+end
+
+defn isSignUpFinishedByJob()
+  (** The tenant's step of a sign-up fails: the account is made all the same, its tenant answers « being prepared »,
+      and the job finishes it; the job holds no password. *)
+  t = ownPosts(facts = flaky(fiber.Table(1)))?
+  a = t.SignUp(ana)?
+  bug.Assert(data.Get(auth.Tenant, a.Tenant, t.Db)?.State == "making", "still being prepared")
+  soon = a.Call(AddPost, {Text: "too soon"})
+  bug.Assert(result.IsErr(soon) and soon.Error.Status == 503 and soon.Error.Message == "This space is being prepared: try again in a moment.", "$soon")
+  t.Advance(60)
+  t.RunJobs()?
+  bug.Assert(data.Get(auth.Tenant, a.Tenant, t.Db)?.State == "ready", "made ready by the job")
+  a.Call(AddPost, {Text: "now"})?
+  bug.Assert(value.Equal(posts(app.TenantDb(a.Tenant, t.Env)?), ["now", "welcome Ana"]), "the facts, once")
+  ran = [j for j in t.Jobs("done")? if j.Kind == "centauri.tenant-make"]
+  value.Len(ran) == 1 and not text.Contains("correct horse", ran[1].Args) and not text.Contains("Password", ran[1].Args)
+end
+
+defn isExportPerTenant()
+  (** The export of a user of two tenants: the platform's part as before, then a section of each tenant, from its
+      database, with what is hers there and nobody else's. *)
+  t = ownPosts()?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  auth.Join(a.User, b.Tenant, ["member"], 0, "test", t.Db, t.Env.Now())?
+  a.Call(AddPost, {Text: "ana in a"})?
+  data.Insert(Post, {Tenant: b.Tenant, Author: a.User, Text: "ana in b"}, app.TenantDb(b.Tenant, t.Env)?)?
+  b.Call(AddPost, {Text: "bo in b"})?
+  a.Call(api.AskExport)?
+  t.RunJobs()?
+  body = apptest.Drained(a.Send(api.Export))
+  x = json.Parse(body)?
+  bug.Assert(value.Len(x["centauri_member"]) == 2, "her two memberships: $(x["centauri_member"])")
+  inA = list.FindFirst(s -> s.Tenant == a.Tenant, x.tenants)
+  inB = list.FindFirst(s -> s.Tenant == b.Tenant, x.tenants)
+  bug.Assert(value.Len(x.tenants) == 2 and inA.Name == "Ana" and inB.Name == "Bo", "a section a tenant: $(x.tenants)")
+  bug.Assert(value.Equal(list.Sort([p.Text for p in inA.post]), ["ana in a", "welcome Ana"]) and value.Equal([p.Text for p in inB.post], ["ana in b"]), "hers in each")
+  not text.Contains("bo in b", body) and not text.Contains("welcome Bo", body)
+end
+
+defn isEraseAccountInEachTenant()
+  (** The end of an account erases what is his in each tenant's database, then the platform's: others' untouched. *)
+  t = ownPosts()?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  auth.Join(a.User, b.Tenant, ["member"], 0, "test", t.Db, t.Env.Now())?
+  auth.Join(b.User, a.Tenant, ["owner"], 0, "test", t.Db, t.Env.Now())?
+  a.Call(AddPost, {Text: "ana in a"})?
+  data.Insert(Post, {Tenant: b.Tenant, Author: a.User, Text: "ana in b"}, app.TenantDb(b.Tenant, t.Env)?)?
+  b.Call(AddPost, {Text: "bo in b"})?
+  a.Call(api.DeleteAccount)?
+  t.RunJobs()?
+  bug.Assert(value.IsMissing(data.Get(auth.User, a.User, t.Db)?), "her account gone")
+  bug.Assert(value.Equal(posts(app.TenantDb(a.Tenant, t.Env)?), []), "hers gone in her tenant")
+  value.Equal(posts(app.TenantDb(b.Tenant, t.Env)?), ["bo in b", "welcome Bo"])
+end
+
+defn isEraseTenantDropsDb()
+  (** The end of a tenant drops its database, then erases its rows of the platform's; another tenant untouched. *)
+  t = ownPosts()?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  a.Call(AddPost, {Text: "in a"})?
+  b.Call(AddPost, {Text: "in b"})?
+  bug.Assert(a.Tenant in app.OpenTenants(t.Env), "open before")
+  a.Call(api.DeleteTenant)?
+  t.RunJobs()?
+  bug.Assert(not (a.Tenant in app.OpenTenants(t.Env)), "out of the pool")
+  bug.Assert(value.IsMissing(data.Get(auth.Tenant, a.Tenant, t.Db)?), "the tenant gone")
+  bug.Assert(value.Len(data.Find(1, m -> {Where: [[m, auth.Member.Tenant, a.Tenant]], Give: {Id: m}}, t.Db)?) == 0, "its members gone")
+  gone = app.TenantDb(a.Tenant, t.Env)
+  bug.Assert(result.IsErr(gone) and gone.Error.Status == 404, "no database to open: $gone")
+  value.Equal(posts(app.TenantDb(b.Tenant, t.Env)?), ["in b", "welcome Bo"])
 end

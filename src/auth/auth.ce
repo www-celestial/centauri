@@ -18,6 +18,7 @@ use std/check
 use std/crypto
 use std/dict
 use std/encode
+use std/fiber
 use std/http
 use std/io
 use std/json
@@ -128,13 +129,16 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
     (job, env) -> inviteJob(job, env, m.Invite), tries = 10, lease = 120)
   goodbye = jobs.Kind("centauri.goodbye", check.Record({Email: check.Email(), Name: check.Text(0, 120), Lang: check.Text(0, 35, optional = true)}),
     (job, env) -> goodbyeJob(job, env, m.Goodbye), tries = 10, lease = 120)
+  makingTenant = jobs.Kind("centauri.tenant-make", check.Record({Tenant: check.Id(), User: check.Id(), Body: check.Text(0, 60000)}),
+    (job, env) -> tenantMakeJob(job, env, facts), tries = 10, lease = 120)
   own = [jobs.Kind("centauri.email", check.Record({User: check.Id(), Email: check.Email()}), (job, env) -> emailJob(job, env, m.ChangeEmail), tries = 10, lease = 120),
     jobs.Kind("centauri.email-notice", check.Record({User: check.Id(), Email: check.Email(), New: check.Email()}), (job, env) -> noticeJob(job, env, m.EmailChanged), tries = 10, lease = 120),
     jobs.Kind("centauri.export", check.Record({User: check.Id()}), (job, env) -> exportJob(job, env, m.ExportReady, mine, person), tries = 5, lease = 600, most = 3600),
     jobs.Kind("centauri.erase", check.Record({User: check.Id()}), (job, env) -> eraseJob(job, env, mine, person, goodbye), tries = 10, lease = 600, most = 3600),
     jobs.Kind("centauri.erase-tenant", check.Record({Tenant: check.Id()}), (job, env) -> eraseTenantJob(job, env), tries = 10, lease = 600, most = 3600), goodbye,
     jobs.Kind(changedKind.Name, changedArgs, (job, env) -> changedJob(job, env, m.Changed), tries = 10, lease = 120)]
-  kinds = {Check: checking, Reset: resetting, Taken: taken, Invite: inviting, Email: own[1], Notice: own[2], Export: own[3], Erase: own[4], TenantErase: own[5]}
+  kinds = {Check: checking, Reset: resetting, Taken: taken, Invite: inviting, Email: own[1], Notice: own[2], Export: own[3], Erase: own[4], TenantErase: own[5],
+    TenantMake: makingTenant, Kept: keptFields(signUp)}
   sense = if value.IsMissing(person) [] else sensitive end
   mineServe = [app.Serve(api.Reauthenticate, reauthenticate), app.Serve(profile, r -> profileOf(r.User.Id, person, r.Db)),
     app.Serve(editProfile, (r, x) -> editingProfile(r, x, person, sense)), app.Serve(api.ChangeEmail, (r, x) -> changeEmail(r, x, kinds)),
@@ -158,7 +162,7 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
   made = app.Module("auth", kinds = Kinds, serve = list.Concat(list.Concat(serve, mineServe), adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
     first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
     settings = dict.Merge(dict.Merge(dict.Merge(dict.Merge(Settings, AccountSettings), mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
-    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job], own), verify = verified,
+    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job, makingTenant], own), verify = verified,
     sealed = [app.SealedField(Totp.Secret, "centauri totp"), app.HashedField(Recovery.Hash, "centauri recovery", Recovery.Created)], home = "platform")
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
 end
@@ -332,9 +336,13 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
       for an account without one (the password of x is then not read); handle, the handle of the user's passkey;
       checked, an address that the provider checked; extra(user, thing), the operations of more facts (a passkey, an
       identity) with the user new and thing their first number in the group; pow, whether a proof of work may be
-      asked; gated, whether this sign-up counts against SignUpPerIp (a passkey's counted at its options). *)
+      asked; gated, whether this sign-up counts against SignUpPerIp (a passkey's counted at its options). When each
+      tenant has its own database, two steps (a saga): the account, its tenant being prepared and the job that finishes
+      it, in the platform's database; then the tenant's database made, the app's facts written there, the tenant
+      ready. A failed second step leaves the account made: its job finishes the step. *)
   env = r.Env
   s = r.Settings
+  own = dict.GetOr("TenantDatabases", "shared", s) == "own"
   if s.SignUp == "closed"
     return app.Fail(403, "Signing up is closed: ask an administrator.")
   end
@@ -399,7 +407,11 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     next += 1
     made = true
     roles = roleList(s.OwnerRoles)
-    ops = list.Concat(ops, app.Facts(Tenant, tenant, {Name: name, Search: text.Lower(name), Created: now, Owner: data.New(1)}))
+    newTenant = {Name: name, Search: text.Lower(name), Created: now, Owner: data.New(1)}
+    if own
+      newTenant.State = "making"   (* its database comes at the second step: refused till then *)
+    end
+    ops = list.Concat(ops, app.Facts(Tenant, tenant, newTenant))
   end
   member = next
   ops = list.Concat(ops, app.Facts(Member, data.New(member), {User: data.New(1), Tenant: tenant, Roles: roles, Created: now}))
@@ -415,7 +427,15 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   if not value.IsMissing(extra)
     ops = list.Concat(ops, extra(data.New(1), member + 3))
   end
-  if not value.IsMissing(facts)
+  kept = missing
+  jobKey = missing
+  if own
+    (* the app's facts go to the tenant's database at the second step; its job, written in this group, finishes it
+       if that step fails or the process stops before it (a transactional outbox) *)
+    kept = keptOf(x, kinds.Kept)
+    jobKey = "tenant-make:$(encode.Hex(crypto.Random(16, env.Keys)))"
+    ops = list.Concat(ops, jobs.Later(kinds.TenantMake, {Tenant: tenant, User: data.New(1), Body: json.Text(kept)}, at = now + 10, key = jobKey))
+  else if not value.IsMissing(facts)
     ops = list.Concat(ops, facts(data.New(1), tenant, x))
   end
   done = data.Write(ops, env.Db, why = r.Why)
@@ -431,6 +451,15 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   things = done?.Things
   user = things[1]
   tenantId = if made things[2] else tenant end
+  if own
+    step = fiber.Wait(fiber.Spawn(() -> tenantStep(user, tenantId, kept, facts, env)))
+    ran = if result.IsOk(step) step.Value else step end
+    if result.IsOk(ran)
+      jobEnded(jobKey, env)
+    else
+      log.Warn("sign-up: the tenant's step failed, its job finishes it", {User: user, Tenant: tenantId, Error: dict.GetOr("Message", "", ran.Error)})
+    end
+  end
   note(r, "signup", "Signed up.", user = user, tenant = tenantId, every = 0)
   if required
     return waiting
@@ -440,6 +469,46 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   end
   out = account(user, tenantId, roles, env.Db, env.Roles)?
   app.Reply(out, headers = [Cookie(session.Value(things[member + 1]), env, s.SessionMax)])
+end
+
+defn tenantStep(user, tenant, x, facts, env)
+  (** The tenant's step of a sign-up when each tenant has its own database: its database made, the app's facts of the
+      sign-up written there once (x, the fields its job keeps), the tenant ready: an Ok, or an Err to try again. *)
+  ops = if value.IsMissing(facts) [] else facts(user, tenant, x) end
+  app.FinishTenant(tenant, ops, "sign-up:$user:$tenant", env)
+end
+
+defn tenantMakeJob(job, env, facts)
+  (** The job of a sign-up's tenant step, when the step failed at the sign-up or its process stopped before: the same
+      step, made once. A tenant or a user gone since: nothing to do. *)
+  t = data.Get(Tenant, job.Tenant, env.Db)?
+  u = data.Get(User, job.User, env.Db)?
+  if value.IsMissing(t) or value.IsMissing(u)
+    return result.Ok(missing)
+  end
+  x = json.Parse(job.Body)?
+  tenantStep(job.User, job.Tenant, if value.IsDict(x) x else {} end, facts, env)
+end
+
+defn keptFields(endpoint)
+  (** The names of the fields of a sign-up that its job may keep: those of its endpoint's body but the password, the
+      code of an invitation, the proof of work, and every field its check marks secret. *)
+  body = dict.Get("In", endpoint)
+  fields = if value.IsDict(body) and value.IsDict(dict.Get("Fields", body)) body.Fields else {} end
+  [p.Key for p in dict.Pairs(fields) if not (p.Key in ["Password", "Invite", "Proof"]) and dict.Get("Kind", p.Value) != "secret"]
+end
+
+keptOf(x, names) = dict.Dict([{Key: n, Value: x[n]} for n in names if value.IsSome(dict.Get(n, x))])   (* The fields of x a job keeps. *)
+
+defn jobEnded(key, env)
+  (** The job of a key made done while it waits: its work was done at once. One that runs already finds it done. *)
+  rows = data.Find(1, j -> {Where: [[j, jobs.Job.Key, key]], Give: {Id: j}}, env.Db)
+  if result.IsOk(rows) and value.Len(rows.Value) == 1
+    id = rows.Value[1].Id
+    _ = data.Write([data.Expect(id, jobs.Job.State, "ready"), data.Add(id, jobs.Job.State, "done"), data.Add(id, jobs.Job.Done, env.Now())], env.Db,
+      why = "job done at once")
+  end
+  missing
 end
 
 defn newUser(email, name, hash, now, r)
