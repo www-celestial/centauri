@@ -793,9 +793,9 @@ defn MoveTenantDb(tenant, to, env)
   (** A tenant's database moved to the server of to, as MovingTenant asked: in this process its entry takes no new
       hold (503, as an open while it is moving) and closes once its requests and jobs let it go (30 seconds at most);
       every thing is copied with its number (data.Copy: its links to the platform's things stay true, and the
-      platform's to it), its Database becomes the new URL, its State ready, and the old database is dropped. A copy
-      that fails throws the new database away and leaves the tenant where it was, ready again. An Ok of {From, To,
-      Things, Files, Links}. *)
+      platform's to it), the fields that rules give left to the rules (writtenOnly), its Database becomes the new
+      URL, its State ready, and the old database is dropped. A copy that fails throws the new database away and
+      leaves the tenant where it was, ready again. An Ok of {From, To, Things, Files, Links}. *)
   id = idOf(tenant)
   t = tenantRead(id, env)?
   kind = tenantKind(env.App)
@@ -807,7 +807,8 @@ defn MoveTenantDb(tenant, to, env)
   emptied(id, env)
   source = openedAt(from, env)?
   target = madeAt(url, to, env)
-  copied = if result.IsOk(target) data.Copy(source, target.Value, KindsOf(env.App, "tenant"), why = "tenant $id moved") else target end
+  kinds = writtenOnly(KindsOf(env.App, "tenant"), RulesOf(env.App, "tenant"))
+  copied = if result.IsOk(target) data.Copy(source, target.Value, kinds, why = "tenant $id moved") else target end
   closedAt(from, source)
   if result.IsOk(target)
     closedAt(url, target.Value)
@@ -828,6 +829,24 @@ defn MoveTenantDb(tenant, to, env)
   c = copied.Value
   log.Info("tenants: moved", {Tenant: id, From: from, To: url, Things: c.Things, Seconds: c.Seconds})
   result.Ok({From: from, To: url, Things: c.Things, Files: c.Files, Links: c.Links})
+end
+
+defn writtenOnly(kinds, rules)
+  (** kinds without the fields that rules give (the property of a Then): what a move copies, the rules giving them
+      again in the new database at its first open (tenantRules), as given, not written. *)
+  given = [r.Body.Then[2] for r in rules if value.IsArray(dict.Get("Then", r.Body))]
+  out = []
+  for k in kinds
+    fields = dict.GetOr("fields", {}, k)
+    kept = {}
+    for name in dict.Keys(fields)
+      if not list.Any([value.Equal(g, k[name]) for g in given])
+        kept = dict.Put(name, fields[name], kept)
+      end
+    end
+    out = list.Append(if value.Len(kept) == value.Len(fields) k else dict.Put("fields", kept, k) end, out)
+  end
+  out
 end
 
 defn MovingHere(tenant, env)

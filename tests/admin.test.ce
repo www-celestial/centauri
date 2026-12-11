@@ -458,6 +458,29 @@ defn isMoveTenant()
   result.IsErr(data.Get(Thing, first, old))
 end
 
+(* A field that a rule gives: a crate holding more than 4 is full. *)
+Crate = app.Kind("crate", {Tenant: data.Link(), Holds: data.Int(), Full: data.Bool()})
+FullCrate = data.Rule("full-crate", 2, (c, n) -> {Where: [[c, Crate.Holds, n], data.Above(n, 4)], Then: [c, Crate.Full, true]})
+Crated = app.Of([auth.Module(), admin.Module(folder = folder), jobs.Module(), app.Module("crates", kinds = [Crate], rules = [FullCrate])], name = "crates")
+
+defn isMovedWithItsRules()
+  (** A tenant moved keeps what its rules give as given, not written: a crate full before the move is full no more
+      once it holds less. *)
+  built()
+  t = apptest.Start(Crated, settings = own)?
+  boss = super(t)?
+  a = t.SignUp(ana)?
+  old = app.TenantDb(a.Tenant, t.Env)?
+  crate = data.Insert(Crate, {Tenant: a.Tenant, Holds: 6}, old)?
+  bug.Assert(data.Get(Crate, crate, old)?.Full == true, "full before the move")
+  boss.Call(api.AdminDatabaseMove, {tenant: a.Tenant, To: "fork://second"})?
+  t.RunJobs()?
+  now = app.TenantDb(a.Tenant, t.Env)?
+  bug.Assert(data.Get(Crate, crate, now)?.Full == true, "full after it")
+  data.Update(Crate, crate, {Holds: 2}, now)?
+  data.Get(Crate, crate, now)?.Full != true
+end
+
 defn isAdminJobsOfTenant()
   (** The jobs page reads the platform's jobs, or a tenant's when it is chosen, and runs a dead one of it again. *)
   built()
