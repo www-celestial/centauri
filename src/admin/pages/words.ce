@@ -285,7 +285,7 @@ Words = i18n.Of([i18n.Catalog("fr", [
   ["Ready", "Prête"],
   ["Opened", "Ouverte"],
   ["Last use", "Dernier usage"],
-  ["Last backup", "Dernière sauvegarde"],
+  ["Last backup", "Sauvegarde"],
   ["Schema", "Schéma"],
   ["Choose a tenant in the table for the actions of its database.", "Choisissez un tenant dans le tableau pour les actions de sa base."],
   ["Read its data", "Lire ses données"],
