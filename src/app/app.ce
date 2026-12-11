@@ -102,8 +102,8 @@ end
 
       Module("notes", serve = []).Name --> "notes"
 
-    home, the database its kinds and migrations live in when each tenant has its own (Kind): "tenant" for an app's
-    module, "platform" for the accounts' and the admin's; a kind or a migration that names its own keeps it.
+    home, the database its kinds, rules and migrations live in when each tenant has its own (Kind): "tenant" for an
+    app's module, "platform" for the accounts' and the admin's; a kind or a migration that names its own keeps it.
 
       Module("accounts", home = "platform").Home --> "platform" *)
 defn Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
@@ -175,6 +175,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
     homes = dict.Put(dict.Get("name", k), dict.GetOr("home", "tenant", k), homes)
   end
   rules = []
+  ruling = []
   served = []
   jobs = []
   names = []
@@ -189,6 +190,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
     kinds = list.Concat(kinds, [k for k in m.Kinds if not (dict.Get("name", k) in names)])
     names = list.Concat(names, [dict.Get("name", k) for k in m.Kinds if not value.IsMissing(dict.Get("name", k))])
     rules = list.Concat(rules, m.Rules)
+    ruling = list.Concat(ruling, [{Rule: rl, Home: dict.GetOr("Home", "tenant", m)} for rl in m.Rules])
     for j in dict.GetOr("Jobs", [], m)
       if not (j.Name in [k.Name for k in jobs])
         jobs = list.Append(j, jobs)
@@ -228,7 +230,7 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   end
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
-    Commands: commands, Provide: provide, From: from, Changes: changes, Changing: changing, Homes: homes, Sitemap: sitemap,
+    Commands: commands, Provide: provide, From: from, Changes: changes, Changing: changing, Ruling: ruling, Homes: homes, Sitemap: sitemap,
     Sealed: list.Concat(list.Flatten([dict.GetOr("Sealed", [], m) for m in modules]), sealed), Rights: checkedRights(rights, roles, kinds)}
 end
 
@@ -242,6 +244,14 @@ defn ChangesOf(a, home)
   (** The changes of fields of app a (its migrations' Change) made in the databases of home: those of the kinds of
       that home or of both. *)
   [c.Change for c in a.Changing if c.Home in [home, "both"]]
+end
+
+defn RulesOf(a, home)
+  (** The rules of app a defined in the databases of home, "platform" or "tenant": those of the modules of that home
+      and of both, in the app's order.
+
+        RulesOf(Of([Module("notes", rules = ["n"]), Module("accounts", rules = ["a"], home = "platform")], name = "x"), "platform") --> ["a"] *)
+  [x.Rule for x in dict.GetOr("Ruling", [], a) if x.Home in [home, "both"]]
 end
 
 defn CheckHomes(a)
@@ -581,8 +591,10 @@ defn Run(a)
   db = ready("connect", dbs).Db
   readDb = dbs.Value.ReadDb
   roleDbs = ready("the tokens of the roles", RoleDbs(a, s, dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)))
-  if value.Len(a.Rules) > 0
-    ready("rules", data.Define(a.Rules, db))
+  (* each tenant's database gets the tenants' rules at each open (tenants.ce) *)
+  rules = if s.TenantDatabases == "own" RulesOf(a, "platform") else a.Rules end
+  if value.Len(rules) > 0
+    ready("rules", data.Define(rules, db))
   end
   begun = Start(a, s, db, readDb = readDb, roleDbs = roleDbs)
   if result.IsErr(begun) and value.IsDict(begun.Error) and dict.Has("Lines", begun.Error)

@@ -243,10 +243,11 @@ end
 migrationWait = 30
 
 defn migratedEntry(entry, t, env)
-  (** A tenant's entry once its database ran the tenants' migrations not done (MigrateTenant), before it serves. One
-      that fails, or that runs elsewhere for more than migrationWait seconds, closes it and answers 503, the error
-      logged at most once a minute for the tenant. *)
-  ran = MigrateTenant(env.App, entry.Db, t, env, most = migrationWait)
+  (** A tenant's entry once its database has the tenants' rules (tenantRules) and ran the tenants' migrations not
+      done (MigrateTenant), before it serves. One that fails, or that runs elsewhere for more than migrationWait
+      seconds, closes it and answers 503, the error logged at most once a minute for the tenant. *)
+  defined = tenantRules(entry.Db, env)
+  ran = if result.IsErr(defined) defined else MigrateTenant(env.App, entry.Db, t, env, most = migrationWait) end
   if result.IsOk(ran)
     if value.Len(ran.Value) > 0
       log.Info("tenant migrations", {Tenant: t.Id, Ran: ran.Value})
@@ -558,6 +559,17 @@ defn tenantDirect(id, url, env)
   end
   data.Open(url, KindsOf(env.App, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
     migrations = ChangesOf(env.App, "tenant"), outside = true)
+end
+
+defn tenantRules(db, env)
+  (** The rules of the tenants' modules (RulesOf "tenant") defined in a tenant's database db at each open, as the app
+      defines its own at each start: the new ones and those changed only, which derive over the whole database. An
+      Ok of missing. *)
+  rules = RulesOf(env.App, "tenant")
+  if value.Len(rules) == 0
+    return result.Ok(missing)
+  end
+  data.Define(rules, db)
 end
 
 defn onceWritten(ops, key, db, env)

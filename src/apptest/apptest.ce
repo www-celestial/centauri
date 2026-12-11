@@ -66,8 +66,9 @@ defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
     db = fresh.Db
     base = dict.Merge(base, {DatabaseUrl: fresh.Url, FilesUrl: fresh.Files})
   end
-  if value.Len(a.Rules) > 0 and value.IsMissing(on)
-    data.Define(a.Rules, db)?
+  rules = if own app.RulesOf(a, "platform") else a.Rules end
+  if value.Len(rules) > 0 and value.IsMissing(on)
+    data.Define(rules, db)?
   end
   s = app.Read(a.Fields, dict.Merge(base, dict.Drop("DatabaseUrl", settings)), defaults = a.Defaults)
   if result.IsErr(s)

@@ -134,6 +134,19 @@ defn isLeakCaughtInOwn()
   result.IsErr(changed) and text.Contains("was changed by tenant B", changed.Error.Message)
 end
 
+(* A rule of the notes, a module of the tenants: a rank of 7 is refused. *)
+NoSeven = data.Rule("no-seven", 1, n -> {Where: [[n, Note.Rank, 7]], Then: data.Never})
+Ruled = app.Of([auth.Module(), app.Module("notes", kinds = [Note], rules = [NoSeven], serve = [app.Serve(AddNote, add)])], name = "notes")
+
+defn isRuleKeptInEachTenantsDatabaseInOwn()
+  (** In own, the rules of a module of the tenants are defined in each tenant's database, not in the platform's, where
+      their kinds are not: the app starts, and a write of a tenant that a rule refuses is refused. *)
+  t = apptest.Start(Ruled, settings = {TenantDatabases: "own"})?
+  u = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  bug.Assert(result.IsOk(t.Make(u, "note", {Text: "six", Rank: 6})), "a rank of 6 kept")
+  result.IsErr(data.Insert(Note, {Tenant: u.Tenant, Text: "seven", Rank: 7}, t.TenantDb(u)?))
+end
+
 defn isStartedWithADatabaseEachInOwn()
   (** In own, t.Db is the platform's database, with the platform's kinds only; t.TenantDb(u) is the database of u's
       tenant, where t.Make writes a thing of the tenants' kinds. *)
