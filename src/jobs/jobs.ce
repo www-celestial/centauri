@@ -173,28 +173,39 @@ defn schedulesOf(env)
 end
 
 defn Work(env, every, until = missing)
-  (** The jobs of this process, until it stops: JobWorkers fibers that run them as they come due, one that gives them
-      out (it wakes at each change of the ready jobs, a data.Watch, and at the next one due: nothing polls in a
-      loop), takes back every 10 seconds the jobs whose process died, and forgets the jobs done JobKeep ago, and one
-      fiber for each schedule. until, a channel that a test closes, stops the fiber that gives them out. *)
+  (** The jobs of this process, until it stops: JobWorkers of them at most at once, each in a fiber of its own, given
+      out by a dispatcher (it wakes at each change of the ready jobs, a data.Watch, and at the next one due: nothing
+      polls in a loop, but while every place is taken), which takes back every 10 seconds the jobs whose process died
+      and forgets the jobs done JobKeep ago, and one fiber for each schedule. When each tenant has its own database,
+      each open tenant has a dispatcher of its own (WorkOn), under the same JobWorkers. until, a channel that a test
+      closes, stops the dispatcher. *)
   n = env.Settings.JobWorkers
   if n == 0
     return missing
   end
-  queue = fiber.Channel(size = n)
-  done = fiber.Channel()
-  kinds = kindsOf(env)
-  for k in 1..n
-    fiber.Spawn(() -> working(queue, done, kinds, env))
-  end
-  if not value.IsMissing(until)
-    fiber.Spawn(() -> closing(until, queue))
-  end
+  (* each tenant's dispatcher, started by the pool at the tenant's open, runs under the same JobWorkers *)
+  fiber.Remember("tenants.opened", (db, tenant, stop) -> WorkOn(db, tenant, env, stop), 1e300, env.Own)
   for s in every
     fiber.Spawn(() -> scheduling(s, env))
   end
-  dispatching(queue, done, n, kinds, env, until)
+  dispatching(n, kindsOf(env), env, until)
 end
+
+defn WorkOn(db, tenant, env, until)
+  (** The dispatcher of a tenant's database (Oban's prefix: one queue runner a tenant's tables): its jobs run as they
+      come due, under the process's JobWorkers, one semaphore with the platform's and every other tenant's; its runs
+      whose process died taken back, its jobs done forgotten; until until closes, at the tenant's close. A job of the
+      tenant runs with env.Db its database, env.Tenant its id and env.Platform the platform's. *)
+  n = env.Settings.JobWorkers
+  if n == 0
+    return missing
+  end
+  dispatching(n, kindsOf(env), tenantEnv(db, tenant, env), until)
+end
+
+tenantEnv(db, tenant, env) = dict.Put("Platform", env.Db, dict.Put("Tenant", tenant, dict.Put("Db", db, env)))   (* A tenant's jobs' env. *)
+
+platformOf(env) = if dict.Has("Platform", env) dict.Put("Db", env.Platform, env) else env end   (* The env of the platform's database. *)
 
 defn ended(until)
   (** Has the channel until, when given, closed? *)
@@ -205,23 +216,30 @@ defn ended(until)
   result.IsErr(got) and got.Error.Kind == "closed"
 end
 
-defn closing(until, queue)
-  (** Closes the queue of the workers once until closes: they end then. *)
-  while result.IsOk(fiber.Receive(until))
-  end
-  fiber.Close(queue)
+defn running(id, kinds, env, done)
+  (** A job run in a fiber of its own, then its place among the process's JobWorkers given back and its dispatcher
+      told (done holds JobWorkers: never full, so this never waits). A panic stops the job's fiber only. *)
+  _ = fiber.Wait(fiber.Spawn(() -> runHeld(id, kinds, env)))
+  app.Give("jobs", env.State)
+  fiber.Send(id, done)
 end
 
-defn working(queue, done, kinds, env)
-  (** A fiber that runs the jobs given out to it, one after the other. A panic stops the job's fiber only. *)
-  while true
-    got = fiber.Receive(queue)
-    if result.IsErr(got)
-      return missing
-    end
-    _ = fiber.Wait(fiber.Spawn(() -> RunOne(got.Value, kinds, env)))
-    fiber.Send(got.Value, done)
+defn runHeld(id, kinds, env)
+  (** RunOne; a tenant's job with its tenant held while it runs (the closer never closes it under the job), on the
+      database the hold gives, the pool's own were it opened again meanwhile. A tenant that can't be opened now (being
+      moved): its job waits. *)
+  tenant = dict.Get("Tenant", env)
+  if value.IsMissing(tenant)
+    return RunOne(id, kinds, env)
   end
+  base = platformOf(env)
+  db = app.HoldTenant(tenant, base)
+  if result.IsErr(db)
+    return result.Ok(missing)
+  end
+  got = fiber.Wait(fiber.Spawn(() -> RunOne(id, kinds, tenantEnv(db.Value, tenant, base))))
+  app.ReleaseTenant(tenant, base)
+  if result.IsOk(got) got.Value else got end
 end
 
 defn due(now, limit, db)
@@ -236,13 +254,15 @@ defn nextDue(now, db)
   if result.IsOk(rows) and value.Len(rows.Value) > 0 rows.Value[1].At else missing end
 end
 
-defn dispatching(queue, done, n, kinds, env, until)
-  (** Gives out the jobs as they come due, never one twice while it runs here, until the process stops or until
-      closes. *)
+defn dispatching(n, kinds, env, until)
+  (** Runs the jobs of env.Db as they come due, each in a fiber of its own while a place among the process's n
+      JobWorkers is free (one semaphore for every dispatcher of the process), never one twice while it runs here,
+      until the process stops or until closes. *)
   w = data.Watch(1, j -> {Where: [[j, Job.State, "ready"]], Give: {J: j}}, env.Db)
   if result.IsErr(w)
     log.Error("jobs: the ready jobs can't be watched; they are looked for every second", {Error: dict.GetOr("Message", "", w.Error)})
   end
+  done = fiber.Channel(size = n)   (* at most n of its jobs run at once: their ends never wait *)
   waits = if result.IsOk(w) [w.Value.Changes, done] else [done] end
   if not value.IsMissing(until)
     waits = list.Append(until, waits)
@@ -256,16 +276,21 @@ defn dispatching(queue, done, n, kinds, env, until)
       back = fiber.Receive(done, timeout = 0)
     end
     now = env.Now()
-    limit = 2 * n + value.Len(flying)
+    limit = n + value.Len(flying)
     rows = due(now, limit, env.Db)
     if result.IsErr(rows)
       log.Warn("jobs: the due jobs can't be read", {Error: dict.GetOr("Message", "", rows.Error)})
       sys.Sleep(1)
     else
+      full = false
       for row in rows.Value
-        if not dict.Has(row.Id, flying)
-          flying[row.Id] = true
-          fiber.Send(row.Id, queue)
+        if not full and not dict.Has(row.Id, flying)
+          if app.Take("jobs", n, env.State)
+            flying[row.Id] = true
+            fiber.Spawn(() -> running(row.Id, kinds, env, done))
+          else
+            full = true
+          end
         end
       end
       if now - swept >= 10
@@ -273,11 +298,14 @@ defn dispatching(queue, done, n, kinds, env, until)
         _ = Forget(env)
         swept = now
       end
-      if value.Len(rows.Value) < limit or value.Len(flying) >= limit
+      if full or value.Len(rows.Value) < limit
         next = nextDue(now, env.Db)
         wait = if value.IsMissing(next) 10 else list.Max([0.001, list.Min([10, next - now])]) end
         if result.IsErr(w)
           wait = list.Min([wait, 1])
+        end
+        if full
+          wait = 0.05   (* every place is taken, by this or another dispatcher: look again soon *)
         end
         _ = fiber.Select(waits, timeout = wait)
         if result.IsOk(w)
@@ -364,7 +392,7 @@ defn RunOne(id, kinds, env, beat = true)
   if result.IsErr(outcome)
     (* each failed try is an event of its issue: a bug by its file, as in a request; an Err by the job's kind *)
     e = if value.IsDict(bugged) bugged else outcome.Error end
-    _ = app.Report(env, {Kind: if value.IsDict(bugged) "cesia" else "err:$(if value.IsDict(e) dict.GetOr("Kind", "job", e) else "job" end)" end,
+    _ = app.Report(platformOf(env), {Kind: if value.IsDict(bugged) "cesia" else "err:$(if value.IsDict(e) dict.GetOr("Kind", "job", e) else "job" end)" end,
       Message: messageOf(e), File: if value.IsDict(bugged) dict.Get("File", bugged) else missing end, Line: if value.IsDict(bugged) dict.Get("Line", bugged) else missing end,
       Place: if value.IsDict(bugged) missing else "job $(kind.Name)" end, Route: "job $(kind.Name)", Side: "job"})
   end
@@ -488,15 +516,30 @@ defn RunDue(env, rounds = 1000)
   kinds = kindsOf(env)
   ran = 0
   for round in 1..rounds
-    rows = due(env.Now(), 100, env.Db)?
-    if value.Len(rows) == 0
+    n = dueRun(kinds, env)?
+    (* when each tenant has its own database: the tenants whose WakeAt came opened, then each open one's jobs *)
+    app.WakeTenants(env)
+    for tenant in app.OpenTenants(env)
+      db = app.HoldTenant(tenant, env)?
+      got = dueRun(kinds, tenantEnv(db, tenant, env))
+      app.ReleaseTenant(tenant, env)
+      n += got?
+    end
+    if n == 0
       return result.Ok(ran)
     end
-    for row in rows
-      got = RunOne(row.Id, kinds, env, beat = false)?
-      if not value.IsMissing(got)
-        ran += 1
-      end
+    ran += n
+  end
+  result.Ok(ran)
+end
+
+defn dueRun(kinds, env)
+  (** The jobs of env.Db due now, a hundred at most, run one after the other: an Ok of how many ran. *)
+  ran = 0
+  for row in due(env.Now(), 100, env.Db)?
+    got = RunOne(row.Id, kinds, env, beat = false)?
+    if not value.IsMissing(got)
+      ran += 1
     end
   end
   result.Ok(ran)

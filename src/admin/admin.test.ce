@@ -297,3 +297,21 @@ defn isHistoryInColumns()
   empty = columns(600, [])
   value.Len(empty.Ats) == 0 and value.Len(empty.Cols.Requests) == 0 and not dict.Has("Memory", empty.Cols)
 end
+
+defn readyJob(t, db)
+  (** A job ready in db, written as jobs.Later writes one. *)
+  k = list.FindFirst(x -> dict.Get("name", x) == "centauri_job", t.Env.App.Kinds)
+  data.Insert(k, {Kind: "tick", Args: "{}", State: "ready", RunAt: 0, Tries: 0}, db)
+end
+
+defn isJobCountsOfOpenTenants()
+  (** When each tenant has its own database, the jobs counted are the platform's and those of the open tenants. *)
+  t = apptest.Start(app.Of([auth.Module()], name = "counts"), settings = {TenantDatabases: "own"})?
+  one = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  before = jobCounts(t.Env).Ready
+  readyJob(t, t.Db)?
+  db = app.TenantDb(one.Tenant, t.Env)?
+  readyJob(t, db)?
+  readyJob(t, db)?
+  jobCounts(t.Env).Ready == before + 3
+end

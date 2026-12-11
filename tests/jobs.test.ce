@@ -15,6 +15,7 @@ use std/check
 use std/dict
 use std/fiber
 use std/list
+use std/math
 use std/result
 use std/sys
 use std/text
@@ -42,7 +43,36 @@ Broken = jobs.Kind("broken", check.Record({Note: check.Id()}), (job, env) -> res
 Boom = jobs.Kind("boom", check.Record({Note: check.Id()}), (job, env) -> bug.Panic("boom"), tries = 2)
 Stopped = jobs.Kind("stopped", check.Record({Note: check.Id()}), (job, env) -> jobs.Stop("This can't be done."))
 Slow = jobs.Kind("slow", check.Record({Note: check.Id()}), (job, env) -> sys.Sleep(30), lease = 1, most = 1, tries = 1)
-Kinds = {count: Count, flaky: Flaky, broken: Broken, boom: Boom, stopped: Stopped, slow: Slow}
+
+Gauge = fiber.Table(4)   (* The runs of gauged: how many run now, the most at once, how many ended. *)
+Gates = fiber.Table(1)   (* The channel a held job waits on until a test closes it. *)
+
+defn recalled(key, table)
+  (** A count kept in a table, 0 when none. *)
+  v = fiber.Recall(key, 0, table)
+  if value.IsMissing(v) 0 else v end
+end
+
+defn gauged(job, env)
+  (** Counts a run, the runs at once and the most of them, for a twentieth of a second. *)
+  now = recalled("now", Gauge) + 1
+  fiber.Remember("now", now, 1e300, Gauge)
+  fiber.Remember("most", list.Max([now, recalled("most", Gauge)]), 1e300, Gauge)
+  sys.Sleep(0.05)
+  fiber.Remember("now", recalled("now", Gauge) - 1, 1e300, Gauge)
+  fiber.Remember("ended", recalled("ended", Gauge) + 1, 1e300, Gauge)
+  counted(job, env)
+end
+
+defn held(job, env)
+  (** Runs until the gate of Gates closes. *)
+  _ = fiber.Receive(fiber.Recall("gate", 0, Gates))
+  counted(job, env)
+end
+
+Gauged = jobs.Kind("gauged", check.Record({Note: check.Id()}), gauged)
+Held = jobs.Kind("held", check.Record({Note: check.Id()}), held, lease = 30)
+Kinds = {count: Count, flaky: Flaky, broken: Broken, boom: Boom, stopped: Stopped, slow: Slow, gauged: Gauged, held: Held}
 
 defn add(r, x)
   (** POST /notes: the note and its job, in one group. *)
@@ -54,7 +84,7 @@ defn add(r, x)
   app.Own(Note, made?.Things[1], r)
 end
 
-Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add)], jobs = [Count, Flaky, Broken, Boom, Stopped, Slow])
+Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add)], jobs = [Count, Flaky, Broken, Boom, Stopped, Slow, Gauged, Held])
 App = app.Of([auth.Module(), jobs.Module(), Notes], name = "notes")
 ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
 
@@ -261,4 +291,85 @@ defn isJobsWithoutTheirModuleRefused()
   got = fiber.Wait(fiber.Spawn(() -> app.Of([Notes], name = "notes")))
   brought = app.Of([auth.Module(), Notes], name = "notes")
   result.IsErr(got) and text.Contains("jobs.Module()", got.Error.Message) and "jobs" in [m.Name for m in brought.Modules]
+end
+
+(* A database for each tenant *)
+
+ownApp(idle = 600.0) = apptest.Start(App, settings = {TenantDatabases: "own", TenantIdle: idle})   (* The app, a database for each tenant. *)
+
+readyIn(db) = data.Find(1, j -> {Where: [[j, jobs.Job.State, "ready"]], Give: {J: j}}, db)!   (* The ready jobs of a database. *)
+
+defn isTenantJobRunsInItsDb()
+  (** A job written with a tenant's write is in that tenant's database, and runs there: its env.Db is that one. *)
+  t = ownApp()?
+  a = t.SignUp(ana)?
+  n = a.Call(AddNote, {Text: "milk"})?
+  db = app.TenantDb(a.Tenant, t.Env)?
+  bug.Assert(value.Len(readyIn(db)) == 1, "its job in the tenant's database")
+  bug.Assert(t.RunJobs()! == 1, "it ran")
+  data.Get(Note, n.Id, db)!.Runs == 1 and value.Len(readyIn(db)) == 0
+end
+
+defn isWorkersShared()
+  (** JobWorkers is the process's: two workers for the platform's and every tenant's jobs, never more running. *)
+  a = app.Of([auth.Module(), jobs.Module(), Notes], name = "notes")
+  s = app.Read(a.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off", TenantDatabases: "own", JobWorkers: 2}, defaults = a.Defaults)?
+  env = app.Start(a, s, data.Fork(data.Empty, app.KindsOf(a, "platform"))?)?
+  until = fiber.Channel()
+  fiber.Spawn(() -> jobs.Work(env, [], until = until))
+  sys.Sleep(0.01)
+  for k in 1..5
+    tenant = data.Insert(auth.Tenant, {Name: "t$k", Search: "t$k", Created: 0, State: "ready"}, env.Db)?
+    db = app.TenantDb(tenant, env)?
+    data.Write(list.Concat(app.Facts(Note, data.New(1), {Tenant: tenant, Text: "n$k", Runs: 0}), jobs.Later(Gauged, {Note: data.New(1)})), db)?
+  end
+  waited = 0
+  while recalled("ended", Gauge) < 5 and waited < 500
+    sys.Sleep(0.01)
+    waited += 1
+  end
+  fiber.Close(until)
+  bug.Assert(recalled("ended", Gauge) == 5, "every tenant's job ran: $(recalled("ended", Gauge))")
+  recalled("most", Gauge) == 2
+end
+
+defn isDueJobWakesClosedTenant()
+  (** A job due in an hour in a tenant closed by idle: the tenant's WakeAt says when; at that time the tenant is
+      opened, the job runs, and WakeAt is cleared. *)
+  t = ownApp(idle = 0.0)?
+  a = t.SignUp(ana)?
+  at = t.Env.Now() + 3600
+  db = app.TenantDb(a.Tenant, t.Env)?
+  note = data.Write(list.Concat(app.Facts(Note, data.New(1), {Tenant: a.Tenant, Text: "later", Runs: 0}), jobs.Later(Count, {Note: data.New(1)}, at = at)), db)?.Things[1]
+  app.CloseIdleTenants(t.Env)
+  bug.Assert(not (a.Tenant in app.OpenTenants(t.Env)), "closed by idle")
+  wake = data.Get(auth.Tenant, a.Tenant, t.Db)?.WakeAt
+  bug.Assert(value.IsSome(wake) and math.Abs(wake - at) < 0.001, "its WakeAt: $wake")
+  bug.Assert(t.RunJobs()! == 0, "not before its time")
+  t.Advance(3600)
+  bug.Assert(t.RunJobs()! == 1, "run at its time")
+  data.Get(Note, note, app.TenantDb(a.Tenant, t.Env)?)!.Runs == 1 and value.IsMissing(data.Get(auth.Tenant, a.Tenant, t.Db)?.WakeAt)
+end
+
+defn isRunningJobKeepsTenantOpen()
+  (** A tenant whose job runs is never closed by idle; once the job ends, it is. *)
+  t = ownApp(idle = 0.0)?
+  a = t.SignUp(ana)?
+  gate = fiber.Channel()
+  fiber.Remember("gate", gate, 1e300, Gates)
+  n = a.Call(AddNote, {Text: "slowly", Job: "held"})?
+  running = fiber.Spawn(() -> t.RunJobs())
+  db = app.TenantDb(a.Tenant, t.Env)?
+  waited = 0
+  while value.Len(data.Find(1, j -> {Where: [[j, jobs.Job.State, "running"]], Give: {J: j}}, db)!) == 0 and waited < 200
+    sys.Sleep(0.01)
+    waited += 1
+  end
+  bug.Assert(waited < 200, "its job runs")
+  app.CloseIdleTenants(t.Env)
+  bug.Assert(a.Tenant in app.OpenTenants(t.Env), "kept open while its job runs")
+  fiber.Close(gate)
+  _ = fiber.Wait(running)
+  app.CloseIdleTenants(t.Env)
+  not (a.Tenant in app.OpenTenants(t.Env)) and data.Get(Note, n.Id, app.TenantDb(a.Tenant, t.Env)?)!.Runs == 1
 end

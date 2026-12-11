@@ -620,6 +620,7 @@ defn Run(a)
   fiber.Spawn(() -> keeping(env))
   if s.TenantDatabases == "own"
     fiber.Spawn(() -> tenantsClosing(env))   (* the tenants' connections unused for TenantIdle closed (tenants.ce) *)
+    fiber.Spawn(() -> tenantsWaking(env))   (* a closed tenant opened when its next job comes due *)
   end
   if not value.IsMissing(env.State.Shared) and env.State.Shared.Sync > 0
     fiber.Spawn(() -> syncing(env))

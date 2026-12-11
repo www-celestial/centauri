@@ -176,6 +176,9 @@ defn entered(tenant, env, hold, screens = 0)
       if result.IsErr(ran)
         log.Error("tenants: an open stopped on a bug", {Tenant: key, Error: dict.GetOr("Message", "", ran.Error)})
       end
+      if result.IsOk(outcome)
+        outcome = result.Ok(dispatched(outcome.Value, env))
+      end
       pool = poolOf(env)
       poolKept(if result.IsOk(outcome) dict.Put(key, outcome.Value, pool) else dict.Drop(key, pool) end, env)
       fiber.Remember("outcome", outcome, 1e300, opening.Outcome)
@@ -212,7 +215,7 @@ defn tenantOpened(tenant, env)
   end
   a = env.App
   s = env.Settings
-  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing}
+  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing, Until: missing}
   platform = platformUrl(s)
   if value.IsMissing(platform)
     entry.Db = forkOf(t.Id, env)?
@@ -250,8 +253,26 @@ defn forkOf(id, env)
   result.Ok(db)
 end
 
+defn dispatched(e, env)
+  (** An entry just opened, its jobs' dispatcher started when the process runs jobs (jobs.Work gives the pool how):
+      it stops at the entry's close, when its Until closes. *)
+  start = fiber.Recall("tenants.opened", 0, env.Own)
+  if value.IsMissing(start)
+    return e
+  end
+  stop = fiber.Channel()
+  db = e.Db
+  id = e.Id
+  fiber.Spawn(() -> start(db, id, stop))
+  dict.Put("Until", stop, e)
+end
+
 defn closed(e, env)
-  (** An entry out of the pool, its connections closed; a fork stays, kept for the process. *)
+  (** An entry out of the pool, its jobs' dispatcher stopped, its connections closed; a fork stays, kept for the
+      process. *)
+  if value.IsSome(dict.Get("Until", e))
+    fiber.Close(e.Until)
+  end
   if value.IsSome(platformUrl(env.Settings))
     data.Close(e.Db)
     if value.IsSome(e.ReadDb)
@@ -286,9 +307,94 @@ defn CloseIdleTenants(env)
   end
   poolKept(pool, env)
   for e in idle
+    wakeKept(e, env)
     closed(e, env)
   end
   value.Len(idle)
+end
+
+defn jobKind(a)
+  (** The kind of the jobs among an app's kinds (the module of jobs'), or missing. *)
+  for k in a.Kinds
+    if dict.Get("name", k) == "centauri_job"
+      return k
+    end
+  end
+  missing
+end
+
+defn wakeKept(e, env)
+  (** Before a tenant's close: its WakeAt in the platform's database, the earliest RunAt of its ready jobs, or none,
+      for the waker to open it then. A failure is logged: its jobs then wait for its next open. *)
+  jobs = jobKind(env.App)
+  kind = tenantKind(env.App)
+  if value.IsMissing(jobs) or value.IsMissing(kind)
+    return missing
+  end
+  rows = data.Find(2, (j, t) -> {Where: [[j, jobs.State, "ready"], [j, jobs.RunAt, t]], Give: {At: t}, Sort: [t], Limit: 1}, e.Db)
+  t = data.Get(kind, e.Id, env.Db)
+  if result.IsErr(rows) or result.IsErr(t) or value.IsMissing(t.Value)
+    log.Warn("tenants: the wake of a closed tenant was not kept", {Tenant: e.Id})
+    return missing
+  end
+  at = if value.Len(rows.Value) > 0 rows.Value[1].At else missing end
+  was = dict.Get("WakeAt", t.Value)
+  ops = if value.IsSome(at) [data.Add(e.Id, kind.WakeAt, at)] else if value.IsSome(was) [data.Retract(e.Id, kind.WakeAt, was)] else [] end
+  if value.Len(ops) > 0
+    wrote = data.Write(ops, env.Db, why = "tenant $(e.Id): its next job")
+    if result.IsErr(wrote)
+      log.Warn("tenants: the wake of a closed tenant was not kept", {Tenant: e.Id, Error: dict.GetOr("Message", "", wrote.Error)})
+    end
+  end
+  missing
+end
+
+defn WakeTenants(env)
+  (** A pass of the waker: every tenant whose WakeAt came opened (its jobs' dispatcher then runs what is due) and its
+      WakeAt cleared: how many. One that can't be opened now keeps its WakeAt, for the next pass. *)
+  kind = tenantKind(env.App)
+  if not ownsDatabases(env) or value.IsMissing(kind)
+    return 0
+  end
+  rows = data.Find(2, (t, w) -> {Where: [[t, kind.WakeAt, w], data.Below(w, env.Now() + 0.001)], Give: {Id: t, At: w}, Limit: 500}, env.Db)
+  if result.IsErr(rows)
+    log.Warn("tenants: the tenants to wake can't be read", {Error: dict.GetOr("Message", "", rows.Error)})
+    return 0
+  end
+  woken = 0
+  for row in rows.Value
+    if result.IsOk(TenantDb(row.Id, env))
+      _ = data.Write([data.Expect(row.Id, kind.WakeAt, row.At), data.Retract(row.Id, kind.WakeAt, row.At)], env.Db, why = "tenant $(row.Id): woken")
+      woken += 1
+    end
+  end
+  woken
+end
+
+defn tenantsWaking(env)
+  (** The waker of the process: a pass at each change of the tenants' WakeAt (a data.Watch) and at the earliest one
+      to come, so that a closed tenant's job runs at its time, not at the tenant's next request. *)
+  kind = tenantKind(env.App)
+  if value.IsMissing(kind)
+    return missing
+  end
+  w = data.Watch(2, (t, x) -> {Where: [[t, kind.WakeAt, x]], Give: {T: t}}, env.Db)
+  while not sys.StopAsked()
+    done = fiber.Wait(fiber.Spawn(() -> WakeTenants(env)))
+    if result.IsErr(done)
+      log.Error("tenants: the waker stopped on a bug", {Error: dict.GetOr("Message", "", done.Error)})
+    end
+    now = env.Now()
+    next = data.Find(2, (t, x) -> {Where: [[t, kind.WakeAt, x], data.Above(x, now)], Give: {At: x}, Sort: [x], Limit: 1}, env.Db)
+    wait = if result.IsOk(next) and value.Len(next.Value) > 0 list.Max([0.01, list.Min([60, next.Value[1].At - now])]) else 60 end
+    if result.IsOk(w)
+      _ = fiber.Select([w.Value.Changes], timeout = wait)
+      while result.IsOk(fiber.Receive(w.Value.Changes, timeout = 0))
+      end
+    else
+      sys.Sleep(list.Min([wait, 1]))
+    end
+  end
 end
 
 defn tenantsClosing(env)
