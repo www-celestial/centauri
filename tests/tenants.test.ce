@@ -487,3 +487,41 @@ defn isLeftTenantInExportAndErasure()
   t.RunJobs()?
   value.Equal(posts(app.TenantDb(b.Tenant, t.Env)?), ["welcome Bo"])
 end
+
+defn isMoveFollowedByEachProcess()
+  (** A move that another process asked, or ended, is followed in this one at its closer's pass (FollowMoves): the
+      tenant's entry takes no new hold, then leaves the pool once nothing holds it, to open again where its database is. *)
+  t = apptest.Start(Notes, settings = {TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  _ = app.HoldTenant(a.Tenant, t.Env)?
+  data.Write(app.MovingTenant(a.Tenant, "fork://second", t.Env)?.Ops, t.Db)?
+  bug.Assert(app.FollowMoves(t.Env)? == 0, "held: it stays")
+  held = app.TenantDb(a.Tenant, t.Env)
+  bug.Assert(result.IsErr(held) and held.Error.Status == 503, "no new hold: $held")
+  app.ReleaseTenant(a.Tenant, t.Env)
+  bug.Assert(app.FollowMoves(t.Env)? == 1 and not (a.Tenant in app.OpenTenants(t.Env)), "let go: it leaves")
+  (* the move ends in the other process: its database is elsewhere now *)
+  data.Write([data.Add(a.Tenant, auth.Tenant.Database, "fork://second/t-$(a.Tenant)"), data.Add(a.Tenant, auth.Tenant.State, "ready")], t.Db)?
+  bug.Assert(app.FollowMoves(t.Env)? == 0, "closed already")
+  data.Write([data.Add(a.Tenant, auth.Tenant.Database, "fork://third/t-$(a.Tenant)")], t.Db)?
+  _ = app.TenantDb(a.Tenant, t.Env)?
+  data.Write([data.Add(a.Tenant, auth.Tenant.Database, "fork://second/t-$(a.Tenant)")], t.Db)?
+  app.FollowMoves(t.Env)? == 1 and not (a.Tenant in app.OpenTenants(t.Env))
+end
+
+defn isMoveRefusedWhileHeld()
+  (** A move whose tenant a request or a job still holds after a pass of the closer fails, the tenant ready where it
+      was, rather than closing its database under them. *)
+  t = apptest.Start(Notes, settings = {TenantDatabases: "own", TenantIdle: 0.1})?
+  a = t.SignUp(ana)?
+  db = app.HoldTenant(a.Tenant, t.Env)?
+  before = app.DatabaseUrlOf(dict.Put("Id", a.Tenant, data.Get(auth.Tenant, a.Tenant, t.Db)?), t.Env)
+  data.Write(app.MovingTenant(a.Tenant, "fork://second", t.Env)?.Ops, t.Db)?
+  moved = app.MoveTenantDb(a.Tenant, "fork://second", t.Env)
+  bug.Assert(result.IsErr(moved) and moved.Error.Status == 409, "refused: $moved")
+  tenant = dict.Put("Id", a.Tenant, data.Get(auth.Tenant, a.Tenant, t.Db)?)
+  bug.Assert(tenant.State == "ready" and app.DatabaseUrlOf(tenant, t.Env) == before, "where it was: $tenant")
+  data.Insert(Note, {Tenant: a.Tenant, Text: "still here"}, db)?
+  app.ReleaseTenant(a.Tenant, t.Env)
+  value.Equal(texts(app.TenantDb(a.Tenant, t.Env)?), ["still here"])
+end

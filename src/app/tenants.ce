@@ -235,7 +235,8 @@ defn tenantOpened(tenant, env)
   end
   a = env.App
   s = env.Settings
-  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing, Until: missing}
+  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing, Until: missing,
+    At: databaseUrlOf(t, env)}
   platform = platformUrl(s)
   if value.IsMissing(platform)
     entry.Db = forkAt(databaseUrlOf(t, env), env)?
@@ -396,6 +397,37 @@ defn CloseIdleTenants(env)
   value.Len(idle)
 end
 
+defn FollowMoves(env)
+  (** A pass of the closer that follows the moves of the tenants' databases, those asked or ended in another process
+      too: the entry of a tenant whose State is moving, or whose database is no more where this process opened it
+      (At), takes no new hold (Moving: 503); an entry Moving that nothing holds leaves the pool, its connections
+      closed, to open again where its database is, or to wait for the move's end. An Ok of how many left. *)
+  if not ownsDatabases(env)
+    return result.Ok(0)
+  end
+  gone = []
+  (* the tenants open here only, each read again: a pass costs a read of each *)
+  for e in [e for e in dict.Values(poolOf(env)) if not dict.Has("Opening", e)]
+    key = "$(e.Id)"
+    t = tenantRead(e.Id, env)
+    (* a tenant the platform can't read now stays, till a pass that can *)
+    stale = result.IsOk(t) and (dict.Get("State", t.Value) == "moving" or databaseUrlOf(t.Value, env) != e.At)
+    now = dict.GetOr(key, missing, poolOf(env))
+    if value.IsDict(now) and (stale or dict.Get("Moving", now) == true)
+      if now.Running == 0
+        poolKept(dict.Drop(key, poolOf(env)), env)
+        gone = list.Append(now, gone)
+      else
+        poolKept(dict.Put(key, dict.Put("Moving", true, now), poolOf(env)), env)
+      end
+    end
+  end
+  for e in gone
+    closed(e, env)
+  end
+  result.Ok(value.Len(gone))
+end
+
 defn jobKind(a)
   (** The kind of the jobs among an app's kinds (the module of jobs'), or missing. *)
   for k in a.Kinds
@@ -492,13 +524,18 @@ defn closerPeriod(s)
 end
 
 defn tenantsClosing(env)
-  (** The closer of the process: a pass every 30 seconds, or every TenantIdle when it is shorter (closerPeriod); a bug
-      of one is logged, and the next comes. *)
+  (** The closer of the process: a pass every 30 seconds, or every TenantIdle when it is shorter (closerPeriod), then
+      the moves followed (FollowMoves); a bug of one is logged, and the next comes. *)
   while true
     sys.Sleep(closerPeriod(env.Settings))
     done = fiber.Wait(fiber.Spawn(() -> CloseIdleTenants(env)))
     if result.IsErr(done)
       log.Error("tenants: the closer stopped on a bug", {Error: dict.GetOr("Message", "", done.Error)})
+    end
+    (* the moves asked or ended in another process: their tenants leave this one's pool *)
+    followed = fiber.Wait(fiber.Spawn(() -> FollowMoves(env)))
+    if result.IsErr(followed) or result.IsErr(followed.Value)
+      log.Error("tenants: the follower of the moves stopped", {Error: if result.IsErr(followed) followed.Error else followed.Value.Error end})
     end
   end
 end
@@ -834,8 +871,10 @@ defn MovingTenant(tenant, to, env)
 end
 
 defn MoveTenantDb(tenant, to, env)
-  (** A tenant's database moved to the server of to, as MovingTenant asked: in this process its entry takes no new
-      hold (503, as an open while it is moving) and closes once its requests and jobs let it go (30 seconds at most);
+  (** A tenant's database moved to the server of to, as MovingTenant asked: on a server, after two passes of the
+      closer of every process (FollowMoves: there, it takes no new hold and closes once nothing holds it); in this
+      process its entry takes no new hold (503, as an open while it is moving) and closes once its requests and jobs
+      let it go, the move failing, the tenant ready where it was, when they still hold it after a pass of the closer;
       every thing is copied with its number (data.Copy: its links to the platform's things stay true, and the
       platform's to it), the fields that rules give left to the rules (writtenOnly), its Database becomes the new
       URL, its State ready, and the old database is dropped. A copy that fails throws the new database away and
@@ -848,7 +887,16 @@ defn MoveTenantDb(tenant, to, env)
   end
   from = databaseUrlOf(t, env)
   url = TenantUrl(to, id)
-  emptied(id, env)
+  if value.IsSome(platformUrl(env.Settings))
+    (* two passes of every process's closer: each has seen it moving and closed it, once nothing held it there *)
+    sys.Sleep(2 * closerPeriod(env.Settings) + 1)
+  end
+  free = emptied(id, env)
+  if result.IsErr(free)
+    data.Write([data.Expect(id, kind.State, "moving"), data.Add(id, kind.State, "ready")], env.Db, why = "tenant $id: its move failed")?
+    log.Error("tenants: a move failed, the tenant is in use", {Tenant: id, To: url})
+    return free
+  end
   source = openedAt(from, env)?
   target = madeAt(url, to, env)
   kinds = writtenOnly(KindsOf(env.App, "tenant"), RulesOf(env.App, "tenant"))
@@ -904,29 +952,35 @@ defn MovingHere(tenant, env)
   missing
 end
 
-defn emptied(id, env, most = 30)
+defn emptied(id, env)
   (** A tenant's entry in this process marked Moving, so that it takes no new hold, then, once its requests and jobs
-      let it go (most seconds at most), out of the pool and its connections closed: its live screens end with it. *)
+      let it go, out of the pool and its connections closed: its live screens end with it. An Ok, or a 409 when
+      something still holds it after a pass of the closer (closerPeriod), its entry taking holds again: a move never
+      closes a database under a request. *)
   key = "$id"
   while true
     e = dict.GetOr(key, missing, poolOf(env))
     if value.IsMissing(e)
-      return missing
+      return result.Ok(missing)
     end
     if dict.Has("Opening", e)
       _ = fiber.Receive(e.Opening.Done)
     else
       MovingHere(id, env)
       started = sys.Now()
-      while dict.GetOr(key, {Running: 0}, poolOf(env)).Running > 0 and sys.Now() - started < most
+      while dict.GetOr(key, {Running: 0}, poolOf(env)).Running > 0 and sys.Now() - started < closerPeriod(env.Settings)
         sys.Sleep(0.05)
       end
       now = dict.GetOr(key, missing, poolOf(env))
+      if value.IsDict(now) and now.Running > 0
+        poolKept(dict.Put(key, dict.Drop("Moving", now), poolOf(env)), env)
+        return Fail(409, "This space is in use: it moves once nothing holds it.")
+      end
       if value.IsDict(now)
         poolKept(dict.Drop(key, poolOf(env)), env)
         closed(now, env)
       end
-      return missing
+      return result.Ok(missing)
     end
   end
 end
