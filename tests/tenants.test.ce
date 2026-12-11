@@ -525,3 +525,17 @@ defn isMoveRefusedWhileHeld()
   app.ReleaseTenant(a.Tenant, t.Env)
   value.Equal(texts(app.TenantDb(a.Tenant, t.Env)?), ["still here"])
 end
+
+(* An app's person kind: its facts on the user's own thing, the accounts'. *)
+Card = app.Kind("card", {Phone: data.Text()})
+
+defn isPersonOfTheTenantsRefusedInOwn()
+  (** When each tenant has its own database, the person kind of auth.Module lives in the platform's, with the accounts
+      (home platform or both), where his profile, his export and the end of his account read and write it: a person
+      kind of the tenants' home is refused at the start. One database for all takes it. *)
+  wrong = app.Of([auth.Module(person = Card), app.Module("cards", kinds = [Card])], name = "cards")
+  right = app.Of([auth.Module(person = Card), app.Module("cards", kinds = [Card], home = "platform")], name = "cards")
+  refused = apptest.Start(wrong, settings = {TenantDatabases: "own"})
+  bug.Assert(result.IsErr(refused) and text.Contains("APP_TENANT_DATABASES=own needs the person kind of auth.Module (card) of home platform or both", refused.Error.Message), "$refused")
+  result.IsOk(apptest.Start(right, settings = {TenantDatabases: "own"})) and result.IsOk(apptest.Start(wrong))
+end

@@ -162,16 +162,24 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
   made = app.Module("auth", kinds = Kinds, serve = list.Concat(list.Concat(serve, mineServe), adminOfAccounts()), who = Who, key = SessionKey, ends = Ends,
     first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
     settings = dict.Merge(dict.Merge(dict.Merge(dict.Merge(Settings, AccountSettings), mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
-    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job, makingTenant], own), verify = verified,
+    jobs = list.Concat([checking, resetting, taken, inviting, mail.Job, makingTenant], own), verify = env -> verified(env, person),
     sealed = [app.SealedField(Totp.Secret, "centauri totp"), app.HashedField(Recovery.Hash, "centauri recovery", Recovery.Created)], home = "platform")
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
 end
 
-defn verified(env)
+defn verified(env, person)
   (** The settings of the accounts at the start: a neutral sign-up needs addresses checked before a session (it can't
       give one to an address it doesn't tell is new), each provider of SignInWith its settings, the source of the
-      leaked passwords (a list read), and mails their transport. *)
+      leaked passwords (a list read), and mails their transport; when each tenant has its own database, the person
+      kind lives in the platform's, with the accounts (home platform or both), where his profile, his export and the
+      end of his account read and write it. *)
   s = env.Settings
+  if dict.GetOr("TenantDatabases", "shared", s) == "own" and value.IsSome(person)
+    name = dict.GetOr("name", "", person)
+    if dict.GetOr(name, "tenant", env.App.Homes) == "tenant"
+      return result.Err(["APP_TENANT_DATABASES=own needs the person kind of auth.Module ($name) of home platform or both: it is on the user's own thing, in the platform's database."])
+    end
+  end
   if s.SignUpAnswer == "neutral" and s.EmailCheck != "required"
     return result.Err(["APP_SIGN_UP_ANSWER: neutral needs APP_EMAIL_CHECK=required: a sign-up that answers the same for a new address and a taken one gives a session to neither."])
   end
