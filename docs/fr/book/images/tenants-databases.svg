@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="362" viewBox="0 0 760 362">
+<title>L&#39;app lit la base de la plateforme (r.Platform) et celle du tenant de l&#39;appelant (r.Db), celle de chaque tenant sur le même serveur de Cepheus, fermée quand personne ne s&#39;en sert et rouverte à sa requête suivante</title>
+<style>text{font-family:system-ui, sans-serif;font-size:12px;fill:#1f2328}.h{font-weight:600;font-size:13px}.s{fill:#57606a}.l{font-family:ui-monospace, monospace;font-size:9px;fill:#3366cc}.a{stroke:#57606a;stroke-width:1.4}.h2{fill:#57606a}.p{fill:#eef3fb;stroke:#3366cc}.d{fill:#f3f0ff;stroke:#7048e8}.j{fill:#fff4e6;stroke:#e8590c}.b{fill:#ebfbee;stroke:#2f9e44}.f{fill:none;stroke:#57606a;stroke-dasharray:5 4}</style>
+<rect width="760" height="362" fill="#fff"/>
+<text class="h" x="16" y="24">Une base par tenant</text>
+<rect class="p" x="16" y="60" width="196" height="230" rx="8"/>
+<text class="h" x="28" y="82">l&#39;app, chaque processus</text>
+<text x="28" y="106">une requête d&#39;un membre :</text>
+<text x="28" y="124">r.User, puis le pool</text>
+<text x="28" y="142">ouvre la base de son tenant</text>
+<text class="s" x="28" y="160">une fois, quelles que soient</text>
+<text class="s" x="28" y="176">les requêtes du même moment</text>
+<text x="28" y="214">une connexion par tenant ouvert,</text>
+<text class="s" x="28" y="232">fermée quand inutilisée</text>
+<text class="s" x="28" y="248">APP_TENANT_IDLE secondes</text>
+<rect class="f" x="272" y="44" width="484" height="306" rx="10"/>
+<text class="s" x="284" y="62">un serveur de Cepheus</text>
+<rect class="d" x="284" y="76" width="460" height="76" rx="8"/>
+<text class="h" x="296" y="98">platform</text>
+<text x="296" y="118">les comptes, les tenants (de chacun Database, State, Schema, WakeAt),</text>
+<text x="296" y="136">membres, sessions, clés, événements, issues : les kinds de home platform</text>
+<rect class="b" x="284" y="190" width="148" height="100" rx="8"/>
+<text class="h" x="296" y="212">t-65537</text>
+<text x="296" y="234">ses clients, factures,</text>
+<text x="296" y="252">ses jobs, ses fichiers,</text>
+<text class="s" x="296" y="272">leur historique</text>
+<rect class="b" x="440" y="190" width="148" height="100" rx="8"/>
+<text class="h" x="452" y="212">t-65543</text>
+<text x="452" y="234">ses clients, factures,</text>
+<text x="452" y="252">ses jobs, ses fichiers,</text>
+<text class="s" x="452" y="272">leur historique</text>
+<rect class="j" x="596" y="190" width="148" height="100" rx="8"/>
+<text class="h" x="608" y="212">t-65549, fermée</text>
+<text x="608" y="234">inutilisée idle_close s :</text>
+<text x="608" y="252">rouverte à sa requête</text>
+<text x="608" y="270">ou à son job suivant</text>
+<text class="s" x="284" y="318">cepheus backup copie toutes les bases, fermées comprises ;</text>
+<text class="s" x="284" y="336">cepheus db list --details : état, dernier usage, taille, sauvegarde</text>
+<text class="l" x="215" y="106">r.Platform</text>
+<line class="a" x1="212" y1="114" x2="273" y2="114"/><polygon class="h2" points="280,114 272,110 272,118"/>
+<text class="l" x="215" y="234">r.Db</text>
+<line class="a" x1="212" y1="242" x2="273" y2="242"/><polygon class="h2" points="280,242 272,238 272,246"/>
+</svg>

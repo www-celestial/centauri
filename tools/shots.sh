@@ -3,7 +3,9 @@
 # admin pages built, then played by Chrome without a window at each step the book shows (examples/invoices/tools/
 # admin-shot.ce with DOCS), in English into docs/book/images and in French into docs/fr/book/images, each picture the
 # part of the page that the step shows; then the pictures of When the connection drops, the network cut for real
-# (examples/invoices/tools/drop-shot.ce: Chrome's offline mode, a proxy that drops the connections, a restart). ImageMagick, when here, makes each a PNG of 64 colors without its metadata.
+# (examples/invoices/tools/drop-shot.ce: Chrome's offline mode, a proxy that drops the connections, a restart); then the
+# page « Databases » of the app with a database for each tenant (admin-shot.ce with TENANTS=own). ImageMagick, when
+# here, makes each a PNG of 64 colors without its metadata.
 # CHROME names the browser, a Chrome or a chrome-headless-shell (chrome by default). Run it after a change of the admin
 # pages: tools/example.sh examples/invoices first, as for the example's tests.
 set -e
@@ -18,6 +20,8 @@ for lang in en fr; do
   mkdir -p "$dir"
   (cd examples/invoices && CHROME="$chrome" LANG=$lang DOCS="$dir" PROFILE="$tmp/centauri-shots-$lang" cesia do admin-shot)
   (cd examples/invoices && CHROME="$chrome" LANG=$lang OUT="$dir" PROFILE="$tmp/centauri-drop-$lang" cesia do drop-shot)
+  # the page « Databases », the app with a database for each tenant (A database for each tenant)
+  (cd examples/invoices && CHROME="$chrome" LANG=$lang DOCS="$dir" TENANTS=own PROFILE="$tmp/centauri-tenants-$lang" cesia do admin-shot)
   if command -v magick > /dev/null; then
     for f in "$dir"/admin-*.png "$dir"/drop-*.png; do magick "$f" -strip -colors 64 "PNG8:$f"; done
   fi

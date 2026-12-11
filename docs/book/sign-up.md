@@ -150,6 +150,7 @@ every role they include, `Until` the time its session ends unless it is seen aga
 | `APP_SIGN_UP` | `open` (default), `invite`, `closed` | anyone signs up; only with an invitation; nobody (accounts made by an admin) |
 | `APP_OWNER_ROLES`, `APP_MEMBER_ROLES` | roles, with commas | the roles of who makes a tenant (`owner`), and of who joins the one tenant (`member`) |
 | `APP_INVITE_TIME` | seconds | how long an invitation lasts (a week) |
+| `APP_TENANT_DATABASES` | `shared` (default), `own` | the tenants in one database; or each in its own on the server of Cepheus, with `APP_CEPHEUS_ADMIN_TOKEN`, `APP_TENANT_IDLE` and `APP_TENANTS_AT_ONCE` ([A database for each tenant](tenants.md)) |
 
 An admin of a tenant invites: `POST /auth/invites {Email, Roles}` gives a code once (only its hash is kept), for that
 e-mail only; signing up with it, or `POST /auth/join` with an account, makes a member with those roles, once

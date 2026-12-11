@@ -81,6 +81,7 @@ statuses (409 for a conflict).
 | full-text search, `Match` ([Search](search.md)) | BM25F, its plugin `cepheus_search` | `tsvector`, GIN index | `FULLTEXT` | FTS5, BM25 |
 | OWL (`Same`), SPARQL | yes | no | no | no |
 | `data.Transaction`, `data.Sql` | no | yes | yes | yes |
+| a database for each tenant, `APP_TENANT_DATABASES=own` ([A database for each tenant](tenants.md)) | yes | no | no | no |
 
 What a backend can't do is an `Err` of `Code` `"unavailable"` that says why, never a silent difference. The audit table
 of a kind, `invoice__history`, keeps each change of a thing: the fields after it, the group, when, by whom and why.

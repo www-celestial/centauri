@@ -82,6 +82,7 @@ donnent les mêmes statuts (409 pour un conflit).
 | recherche plein texte, `Match` ([Recherche](search.md)) | BM25F, son plugin `cepheus_search` | `tsvector`, index GIN | `FULLTEXT` | FTS5, BM25 |
 | OWL (`Same`), SPARQL | oui | non | non | non |
 | `data.Transaction`, `data.Sql` | non | oui | oui | oui |
+| une base par tenant, `APP_TENANT_DATABASES=own` ([Une base par tenant](tenants.md)) | oui | non | non | non |
 
 Ce qu'un moteur ne sait pas faire est un `Err` de `Code` `"unavailable"` qui dit pourquoi, jamais une différence
 silencieuse. La table d'audit d'un kind, `invoice__history`, garde chaque changement d'une chose : les champs après le

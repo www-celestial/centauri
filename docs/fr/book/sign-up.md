@@ -182,6 +182,7 @@ tous les rôles qu'ils incluent, et `Until`, l'heure où sa session finit si ell
 | `APP_SIGN_UP` | `open` (défaut), `invite`, `closed` | tout le monde s'inscrit ; seulement avec une invitation ; personne (les comptes sont faits par un admin) |
 | `APP_OWNER_ROLES`, `APP_MEMBER_ROLES` | des rôles, séparés par des virgules | les rôles de qui crée un tenant (`owner`), et de qui rejoint le tenant unique (`member`) |
 | `APP_INVITE_TIME` | secondes | la durée d'une invitation (une semaine) |
+| `APP_TENANT_DATABASES` | `shared` (défaut), `own` | les tenants dans une base ; ou chacun dans la sienne sur le serveur de Cepheus, avec `APP_CEPHEUS_ADMIN_TOKEN`, `APP_TENANT_IDLE` et `APP_TENANTS_AT_ONCE` ([Une base par tenant](tenants.md)) |
 
 Un admin d'un tenant invite : `POST /auth/invites {Email, Roles}` donne un code une seule fois (seul son hash est
 gardé), pour cet e-mail seulement. S'inscrire avec ce code, ou faire `POST /auth/join` avec un compte, crée un membre

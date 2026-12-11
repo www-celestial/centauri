@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.6.0 (not released)
+
+### A database for each tenant
+
+- `APP_TENANT_DATABASES=own`, on Cepheus: each tenant in a database of its own, `t-<id>` on the platform's server,
+  beside the platform's, which keeps the accounts ([A database for each tenant](docs/book/tenants.md)). A pool opens a
+  tenant's database at its first ask, once whatever the fibers that ask at the same moment, and closes it once nobody
+  used it for `APP_TENANT_IDLE` seconds (600); `APP_CEPHEUS_ADMIN_TOKEN` adds and drops the databases;
+  `APP_TENANTS_AT_ONCE` (8) bounds `app.EachTenant` and the admin's searches. One database for all (`shared`) stays
+  the default, and the same code runs on both.
+- The `home` of a module, a kind, a migration: `"tenant"` (an app's, by default), `"platform"` (the accounts, the
+  admin, the flags, the webhooks) or `"both"` (the jobs, the files, the keys of idempotency); `app.KindsOf`,
+  `app.ChangesOf` and `app.RulesOf` give each home's, a module's rules live where its kinds do, and the start stops on
+  a typed link from one home to the other.
+- A request has `r.Db`, its tenant's database, and `r.Platform`, the platform's; a live screen holds its tenant's;
+  `app.TenantDb`, `app.HoldTenant`, `app.ForTenant` (a public route that knows its tenant by its URL).
+- The sign-up in two steps when each tenant has its own: the account and the tenant written with a job that finishes
+  it, then the tenant's database made and the app's facts written there once; its requests get 503 meanwhile. The
+  export and the erasure of a person read and write every tenant's database.
+- Each tenant runs its jobs while open, under the same `APP_JOB_WORKERS`; a closed one keeps the time of its next job
+  (`WakeAt`), and the waker opens it then. The tenants' migrations run in each database at its open (its `Schema`
+  says the last); a new key reseals the secrets of every database.
+- The admin: the page « Databases » (each tenant's database, its state, open or closed, its last use, size and last
+  backup as Cepheus gives them; open, close and move it now), the tenant in the address of the pages of the jobs, the
+  files and the data (`?tenant=`), the database and the state on a tenant's page. A move copies every thing with its
+  number (`data.Copy`), the fields that rules give left to the rules. `api.Post` and `api.Delete` take a `query`, and
+  an admin route of an app reads a tenant's database through `app.AdminIn`.
+- `apptest.Start(App, settings = {TenantDatabases: "own"})`, `t.TenantDb(u)`, `t.Make` and `t.Snapshot` in each
+  kind's home, and `apptest.Isolated(App, modes = ["shared", "own"])`; `examples/tenants`, five tenants on a server of
+  Cepheus, each written, closed and read again.
+
 ## 0.5.1 (2026-12-10)
 
 ### Book

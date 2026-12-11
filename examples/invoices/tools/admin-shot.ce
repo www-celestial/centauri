@@ -6,8 +6,10 @@
     default). LANG, en by default, is the language of the browser: with fr the pages speak French, and the player reads
     them in French. With DOCS, a folder, it plays instead the steps that the book shows, and puts in DOCS the picture of
     the part of the page that each shows (admin-NAME.png), as Centauri's tools/shots.sh asks for the book in English
-    and in French. CHROME names the browser, a Chrome or a chrome-headless-shell; its profile is in PROFILE
-    (/tmp/centauri-admin-shot). Build the pages first: cesia build --target wasm admin/page.ce. *)
+    and in French. With TENANTS=own, the app has a database for each tenant (two of the five closed), and DOCS gets the
+    picture of the page « Databases » only (admin-databases.png). CHROME names the browser, a Chrome or a
+    chrome-headless-shell; its profile is in PROFILE (/tmp/centauri-admin-shot). Build the pages first: cesia build
+    --target wasm admin/page.ce. *)
 use deps/www-celestial/centauri/src/app
 use src/filled
 use std/dict
@@ -78,6 +80,10 @@ docSteps = [["lang", "en", missing, missing],
   ["signOut", missing, missing, missing], ["signedOut", missing, missing, missing],
   ["secondStep", missing, "second-step", {top: ["heading", "Invoices — admin"], bottom: ["button", "Send"], wide: true}]]
 
+(* The steps of the picture of the page « Databases », with a database for each tenant (TENANTS=own). *)
+databaseSteps = [["lang", "en", missing, missing], ["signInForm", missing, missing, missing], ["submit", missing, missing, missing], ["signedIn", missing, missing, missing],
+  ["visit", "Databases", "databases", {top: ["heading", "Databases"], height: 300}]]
+
 defn waitReady(conn, n, start)
   (** Waits for the page to have loaded its canvas: the next number of a command. *)
   ready = false
@@ -99,7 +105,14 @@ defn main()
   profile = env("PROFILE", "/tmp/centauri-admin-shot")
   l = net.Listen(0)?
   port = net.Port(l)
-  t = filled.App(port)?
+  own = env("TENANTS", "") == "own"
+  t = filled.App(port, more = if own {TenantDatabases: "own"} else {} end)?
+  if own
+    (* two offices unused: their databases closed, as the closer closes them *)
+    for id in list.Skip(3, app.OpenTenants(t.Env))
+      app.CloseTenant(id, t.Env)?
+    end
+  end
   fiber.Spawn(() -> http.Serve(app.App(t.Env), listener = l))
   _ = sys.Mkdir(out)
   _ = sys.Remove("$profile/DevToolsActivePort")
@@ -123,7 +136,7 @@ defn main()
     ["visit", "Unpaid", "unpaid"], ["pay", missing, "unpaid-paid"], ["visit", "Audit", "audit"], ["audit", missing, "audit-after"],
     ["visit", "Keys", "keys"], ["revoke", missing, "keys-revoked"], ["visit", "Flags", "flags"], ["flag", missing, "flags-on"], ["user", missing, "user-factors"], ["signOut", missing, "signout"], ["signedOut", missing, "signout"]]
   if docs != ""
-    steps = [if s[1] == "lang" ["lang", lang, missing, missing] else s end for s in docSteps]
+    steps = [if s[1] == "lang" ["lang", lang, missing, missing] else s end for s in (if own databaseSteps else docSteps end)]
   end
   for s in steps
     n += 2

@@ -23,7 +23,7 @@ window.adminPlay = (() => {
     "The changes of this page aren't saved.": 'Les changements de cette page ne sont pas enregistrés.',
     'Changes not saved. Leave without saving?': 'Changements non enregistrés. Partir sans enregistrer ?', 'All kinds': 'Toutes les sortes',
     'Issues': 'Incidents', 'Issue': 'Incident', 'Regressed': 'Revenus', 'Resolve': 'Résoudre', 'Events an hour': 'Événements par heure',
-    'since 1.4 started': 'depuis le démarrage de 1.4', 'All': 'Tout', 'Regressed in 1.4': 'Revenu dans 1.4',
+    'since 1.4 started': 'depuis le démarrage de 1.4', 'All': 'Tout', 'Regressed in 1.4': 'Revenu dans 1.4', 'Databases': 'Bases de données',
   }
   const say = s => (document.documentElement.lang.startsWith('fr') && FR[s]) || s
   const wait = ms => new Promise(r => setTimeout(r, ms))

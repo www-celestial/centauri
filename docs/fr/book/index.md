@@ -118,6 +118,10 @@ factures d'un cabinet, pas à pas, et finit sur des tests qui passent. L'app des
     tape, les meilleurs d'abord, les mots en gras, dans le cabinet de l'utilisateur seulement et jamais au-delà des
     droits de son rôle, une page à la fois par un curseur scellé, et la recherche de l'admin à travers les cabinets
     (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`).
+29. [Une base par tenant](tenants.md) : chaque cabinet dans une base à lui sur le serveur de Cepheus, ouverte à sa
+    première requête et fermée quand personne ne s'en sert, ses jobs lancés à leur heure, déplacée sur un autre
+    serveur, sauvegardée et restaurée seule (`APP_TENANT_DATABASES=own`, `r.Db`, `r.Platform`, la page « Bases de
+    données »).
 
 La référence des packages (un package : un dossier de fichiers Cesia groupés sous un nom), chaque nom public avec ses
 paramètres, est sous [Référence](ref/index.html).

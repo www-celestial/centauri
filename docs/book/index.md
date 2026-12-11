@@ -84,5 +84,8 @@ an office, step by step, and ends on tests that pass. The app of the tutorials i
 28. [Search](search.md): a search box that finds the invoices and the clients by their words as one types, the best
     first, the words in bold, in the user's office only and never past his role's rights, a page at a time by a sealed
     cursor, and the admin's search across the offices (`data.Match`, `app.Search`, `api.Search`, `web.SearchBox`).
+29. [A database for each tenant](tenants.md): each office in a database of its own on the server of Cepheus, opened at
+    its first request and closed when unused, its jobs run when due, moved to another server, backed up and restored
+    alone (`APP_TENANT_DATABASES=own`, `r.Db`, `r.Platform`, the page « Databases »).
 
 The reference of the packages, every public name with its parameters, is under [Reference](ref/index.html).
