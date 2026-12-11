@@ -1,0 +1,68 @@
+(** A database for each tenant (APP_TENANT_DATABASES=own): the home of each kind, module and migration, the platform's
+    database or each tenant's, or both; a link that names a kind of the other database refused; and with no setting,
+    the app's kinds as they were, all in its one database. *)
+use src/app/data
+use src/app
+use src/auth
+use std/bug
+use std/dict
+use std/list
+use std/result
+use std/value
+
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
+Notes = app.Of([auth.Module(), app.Module("notes", kinds = [Note])], name = "notes")
+
+names(kinds) = [dict.Get("name", k) for k in kinds]   (* The names of kinds, in order. *)
+
+defn isHomesSplitKinds()
+  (** The app's own kinds in each tenant's database, the accounts in the platform's, the jobs in both. *)
+  tenant = names(app.KindsOf(Notes, "tenant"))
+  platform = names(app.KindsOf(Notes, "platform"))
+  bug.Assert("note" in tenant and "centauri_job" in tenant and not ("centauri_user" in tenant), "tenant: $tenant")
+  bug.Assert("centauri_user" in platform and "centauri_job" in platform and not ("note" in platform), "platform: $platform")
+  bug.Assert("centauri_migration" in tenant and "centauri_migration" in platform, "the migrations' runs in both")
+  bug.Assert(not ("centauri_tenant" in tenant) and not ("centauri_hits" in tenant), "the tenants and the limits' counters in the platform's: $tenant")
+  every = list.Unique(list.Concat(platform, tenant))
+  value.Len(every) == value.Len(Notes.Kinds) and list.All([n in every for n in names(Notes.Kinds)])
+end
+
+Later = app.Migration("2026-12-10 notes get a title", env -> result.Ok(missing))
+Everywhere = app.Migration("2026-12-10 jobs get a queue", env -> result.Ok(missing), on = "both")
+
+defn isMigrationTakesModuleHome()
+  (** A migration runs in its module's databases, unless it names its own. *)
+  tenant = app.Module("notes", migrations = [Later, Everywhere])
+  platform = app.Module("accounts", migrations = [Later], home = "platform")
+  bug.Assert(tenant.Home == "tenant" and platform.Home == "platform", "the modules' homes")
+  value.Equal([m.On for m in tenant.Migrations], ["tenant", "both"]) and value.Equal([m.On for m in platform.Migrations], ["platform"])
+end
+
+Titled = app.Kind("note", {Tenant: data.Link(), Title: data.Text()})
+
+defn isChangesSplitByHome()
+  (** A field's change goes to the databases of its kind's home. *)
+  a = app.Of([auth.Module(), app.Module("notes", kinds = [Titled], migrations = [app.Rename(Titled, "Text", "Title")])], name = "notes")
+  value.Len(app.ChangesOf(a, "tenant")) == 1 and value.Len(app.ChangesOf(a, "platform")) == 0 and value.Len(a.Changes) == 1
+end
+
+defn isCrossLinkRefused()
+  (** A typed link from a tenant's kind to a platform's kind, or back, could never hold: the start says so. *)
+  owned = app.Kind("note", {Owner: data.Link(to = "centauri_user"), Text: data.Text()})
+  a = app.Of([auth.Module(), app.Module("notes", kinds = [owned])], name = "notes")
+  bug.Assert(value.Equal(app.CheckHomes(a), ["The kind note links to centauri_user, which lives in the platform's database: use data.Link() without to, or data.Int()."]), "$(app.CheckHomes(a))")
+  badge = app.Kind("badge", {Note: data.Link(to = "note")}, home = "platform")
+  b = app.Of([auth.Module(), app.Module("notes", kinds = [Note, badge])], name = "notes")
+  bug.Assert(value.Equal(app.CheckHomes(b), ["The kind badge links to note, which lives in each tenant's database: use data.Link() without to, or data.Int()."]), "$(app.CheckHomes(b))")
+  value.Equal(app.CheckHomes(Notes), [])
+end
+
+defn isSharedUnchanged()
+  (** With no setting, the app's kinds are the list they were before the homes, in its one database. *)
+  value.Equal(names(Notes.Kinds), ["centauri_event", "centauri_counter", "centauri_part", "centauri_bytes", "centauri_migration",
+    "centauri_idempotency", "centauri_upload", "centauri_client_view", "centauri_client_action", "centauri_client_error", "centauri_issue",
+    "centauri_issue_event", "centauri_route_hour", "centauri_keyring", "centauri_hits", "centauri_user", "centauri_tenant", "centauri_member",
+    "centauri_session", "centauri_invite", "centauri_failure", "centauri_proof", "centauri_code", "centauri_key", "centauri_totp",
+    "centauri_recovery", "centauri_step", "centauri_passkey", "centauri_ceremony", "centauri_identity", "centauri_oidc", "centauri_export",
+    "centauri_export_file", "note", "centauri_job"]) and value.Len(Notes.Changes) == 0
+end

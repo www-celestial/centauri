@@ -14,33 +14,33 @@ use std/value
     or the app's own), who and in which tenant, from which address, by which route, and what happened, in words that
     hold no secret. Every write of the app is in Cepheus's history too, with who wrote it and why. *)
 Event = Kind("centauri_event", {At: data.Date(), Kind: data.Text(), User: data.Link(), Tenant: data.Link(),
-  Ip: data.Text(), Route: data.Text(), Detail: data.Text()})
+  Ip: data.Text(), Route: data.Text(), Detail: data.Text()}, home = "platform")
 
 (** A counter: Key, unique, names it (a tenant's invoices: "70001/invoice"); Last is the last number it gave. *)
 Counter = Kind("centauri_counter", {Key: data.Text(unique = true), Last: data.Int()})
 
 (** The parts of the files of every app (files.ce), in the vault of Cepheus. *)
 Parts = data.Files("centauri_part") then dict.Put("name", "centauri_part") then dict.Put("fields", {Name: data.Text(), Size: data.Int(),
-  Type: data.Text(), Owner: data.Link(), Content: data.Text()})
+  Type: data.Text(), Owner: data.Link(), Content: data.Text()}) then dict.Put("home", "both")
 
 (** The parts of the files in a fork, which holds no file: their bytes as facts. *)
-Bytes = Kind("centauri_bytes", {Bytes: data.Text()})
+Bytes = Kind("centauri_bytes", {Bytes: data.Text()}, home = "both")
 
 (** A migration run (migrate.ce): its name (unique), its state (running, done, failed), when it started and ended, the
     lease of the process that runs it, and its error. *)
 MigrationRun = Kind("centauri_migration", {Name: data.Text(unique = true), State: data.Text(), Started: data.Date(),
-  Ended: data.Date(), Lease: data.Date(), Error: data.Text()})
+  Ended: data.Date(), Lease: data.Date(), Error: data.Text()}, home = "both")
 
 (** A request made with an Idempotency-Key (idem.ce): Key, unique, the hash of its caller, endpoint and key; Hash, that
     of its method, path and body; its state (running, done), and its answer kept to be given again. *)
 Once = Kind("centauri_idempotency", {Key: data.Text(unique = true), Hash: data.Text(), State: data.Text(), Status: data.Int(),
-  Body: data.Text(), Type: data.Text(), At: data.Date()})
+  Body: data.Text(), Type: data.Text(), At: data.Date()}, home = "both")
 
 (** An upload cut short that its client may go on with (files.ce): Key, unique, as Once's; the parts stored so far,
     their ids in order, and the bytes they hold; the file's whole length, its type and name (its first bytes checked
     when they came), its parts' size, and when it began. *)
 Uploading = Kind("centauri_upload", {Key: data.Text(unique = true), Parts: data.Text(), Held: data.Int(), Length: data.Int(),
-  Type: data.Text(), Name: data.Text(), PartSize: data.Int(), At: data.Date()})
+  Type: data.Text(), Name: data.Text(), PartSize: data.Int(), At: data.Date()}, home = "both")
 
 (** The kinds of package app. *)
 (* The telemetry of the pages (telemetry.ce). Each kind holds as fields what the data pages sort and count by, and the
@@ -52,17 +52,17 @@ Uploading = Kind("centauri_upload", {Key: data.Text(unique = true), Parts: data.
 ClientView = Kind("centauri_client_view", {View: data.Text(unique = true), Session: data.Text(), Route: data.Text(), At: data.Date(),
   Lcp: data.Float(), Inp: data.Float(), Cls: data.Float(), Fcp: data.Float(), Ttfb: data.Float(), FirstPaint: data.Float(),
   Browser: data.Text(), Os: data.Text(), Mobile: data.Bool(), Country: data.Text(), City: data.Text(), Ip: data.Text(),
-  User: data.Link(), UserTenant: data.Link(), Errors: data.Int(), Untrusted: data.Bool(), Detail: data.Text()})
+  User: data.Link(), UserTenant: data.Link(), Errors: data.Int(), Untrusted: data.Bool(), Detail: data.Text()}, home = "platform")
 
 (** An action of a page, from its click to its answer: its name, its time, whether it went; in Detail its trace and the
     server's, and whether it waited in the outbox. *)
 ClientAction = Kind("centauri_client_action", {View: data.Text(), Session: data.Text(), Route: data.Text(), At: data.Date(), Name: data.Text(),
-  Ms: data.Float(), Ok: data.Bool(), Untrusted: data.Bool(), Detail: data.Text()})
+  Ms: data.Float(), Ok: data.Bool(), Untrusted: data.Bool(), Detail: data.Text()}, home = "platform")
 
 (** An error a page saw: its kind, its message masked, how many times in the batch, the browser and system; in Detail
     its stack masked, its place and the browser's version. *)
 ClientError = Kind("centauri_client_error", {View: data.Text(), Session: data.Text(), Route: data.Text(), At: data.Date(), Type: data.Text(),
-  Message: data.Text(), Count: data.Int(), Browser: data.Text(), Os: data.Text(), Untrusted: data.Bool(), Detail: data.Text()})
+  Message: data.Text(), Count: data.Int(), Browser: data.Text(), Os: data.Text(), Untrusted: data.Bool(), Detail: data.Text()}, home = "platform")
 
 (* The issues (issues.ce): as the pages' telemetry, what is sorted and counted by is a field, the rest in Detail. *)
 (** An issue: the errors of one fingerprint, unique; its state (open, resolved, ignored, regressed), its title (the first
@@ -75,23 +75,23 @@ ClientError = Kind("centauri_client_error", {View: data.Text(), Session: data.Te
 Issue = Kind("centauri_issue", {Fingerprint: data.Text(unique = true), State: data.Text(), Title: data.Text(), Kind: data.Text(),
   Place: data.Text(), Side: data.Text(), First: data.Date(), Last: data.Date(), Events: data.Int(), Users: data.Int(),
   Tenants: data.Int(), Version: data.Text(), Assignee: data.Link(), Alert: data.Text(), Hours: data.Text(), Detail: data.Text()},
-  title = "Title")
+  title = "Title", home = "platform")
 
 (** An event of an issue kept as its sample: the first of each version, and the newest few; in Detail its message,
     stack, route, trace, side, browser, system, user, tenant and request, masked. *)
-IssueEvent = Kind("centauri_issue_event", {Issue: data.Link(), At: data.Date(), Version: data.Text(), Detail: data.Text()})
+IssueEvent = Kind("centauri_issue_event", {Issue: data.Link(), At: data.Date(), Version: data.Text(), Detail: data.Text()}, home = "platform")
 
 (** The requests of a route in an hour, in one process: Key "route|hour|process", unique; in Detail its route, its
     requests, its 5xx, the sketch of their times (DDSketch) and the version: what the proof of an issue reads. *)
-RouteHour = Kind("centauri_route_hour", {Key: data.Text(unique = true), Hour: data.Int(), Detail: data.Text()})
+RouteHour = Kind("centauri_route_hour", {Key: data.Text(unique = true), Hour: data.Int(), Detail: data.Text()}, home = "platform")
 
 (** The keyring of the app (secrets.ce): the old keys of APP_SECRET that keyed hashes still need, sealed under the
     app's key, as one thing named "retired". *)
-Keyring = Kind("centauri_keyring", {Name: data.Text(unique = true), Sealed: data.Text(), At: data.Date()}, secret = ["Sealed"])
+Keyring = Kind("centauri_keyring", {Name: data.Text(unique = true), Sealed: data.Text(), At: data.Date()}, secret = ["Sealed"], home = "platform")
 
 (** The counters of the limits shared by the servers (hits.ce): the key of a limit and a window, its count, and when it
     goes (at the end of the window after it, which still weighs it). Not audited: a request is no change of anyone. *)
-Hits = Kind("centauri_hits", {Key: data.Text(unique = true), Count: data.Int(), Ends: data.Date()}, audit = false)
+Hits = Kind("centauri_hits", {Key: data.Text(unique = true), Count: data.Int(), Ends: data.Date()}, audit = false, home = "platform")
 
 Kinds = [Event, Counter, Parts, Bytes, MigrationRun, Once, Uploading, ClientView, ClientAction, ClientError, Issue, IssueEvent, RouteHour, Keyring, Hits]
 

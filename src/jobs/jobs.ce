@@ -38,7 +38,7 @@ use std/value
     written), when it ended. *)
 Job = app.Kind("centauri_job", {Kind: data.Text(), Args: data.Text(), State: data.Text(), RunAt: data.Date(),
   Tries: data.Int(), Lease: data.Date(), Error: data.Text(), Key: data.Text(unique = true), Done: data.Date(),
-  Refs: data.Text(), Ref1: data.Link(), Ref2: data.Link(), Ref3: data.Link(), Ref4: data.Link(), Trace: data.Text()})
+  Refs: data.Text(), Ref1: data.Link(), Ref2: data.Link(), Ref3: data.Link(), Ref4: data.Link(), Trace: data.Text()}, home = "both")
 
 (* The links of a job to things new in its group: a field of its arguments whose value is data.New(k) is kept as a
    link, which Cepheus writes with the thing's id; Refs names those fields, in the order of Ref1 to Ref4. *)

@@ -62,7 +62,7 @@ defn Module(folder = "admin", entry = "page", title = missing)
       names the browser's tab, the app's name by default. *)
   app.Module("admin", settings = dict.Merge(Settings, AlertSettings), serve = [app.Live(api.AdminSeries, series), app.Live(api.AdminTail, tail),
     app.Live(api.AdminLogTail, logTail), app.Serve(api.AdminSeriesData, seriesData)], pages = env -> pagesOf(env, folder, entry, title), verify = env -> built(env, folder, entry),
-    start = started, jobs = [AlertHook])
+    start = started, jobs = [AlertHook], home = "platform")
 end
 
 defn built(env, folder, entry)

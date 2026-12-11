@@ -46,7 +46,7 @@ defn Module(flags)
   names = [f.Name for f in flags]
   bug.Assert(value.Len(list.Unique(names)) == value.Len(names), "Two flags have one name: $names")
   app.Module("flags", kinds = [Set], settings = Settings, serve = [app.Serve(api.FlagsOn, mine), app.Serve(api.AdminFlags, adminFlags),
-    app.Serve(api.AdminFlag, adminFlag)]) then dict.Put("Flags", flags)
+    app.Serve(api.AdminFlag, adminFlag)], home = "platform") then dict.Put("Flags", flags)
 end
 
 defn declared(env)

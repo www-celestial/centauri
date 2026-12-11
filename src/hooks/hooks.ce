@@ -31,7 +31,7 @@ Endpoint = app.Kind("centauri_hook", {Tenant: data.Link(), Url: data.Text(), Sec
 
 (** A message received: the id its sender gave it, unique, and when it came; forgotten once its time can no longer be
     accepted. *)
-Seen = app.Kind("centauri_hook_seen", {Key: data.Text(unique = true), At: data.Date()})
+Seen = app.Kind("centauri_hook_seen", {Key: data.Text(unique = true), At: data.Date()}, home = "platform")
 
 (** The settings of the webhooks: the seconds a message received may be away from now (5 minutes, as the reference
     library takes), and the seconds a try of a message sent has. *)

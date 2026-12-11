@@ -59,13 +59,28 @@ end
     data.Kind, and keys more, in small letters so that they meet no field. secret names the fields that hold a
     secret, as the hash of a password or a token: the administration never sends them to a page (it shows "(secret)")
     and never changes them. title names the field that names a thing where a link shows it (an invoice's Number);
-    missing, its first field of text, not secret.
+    missing, its first field of text, not secret. home names the database it lives in when each tenant has its own
+    (APP_TENANT_DATABASES=own, tenants.ce): "tenant", each tenant's; "platform", the platform's (the accounts);
+    "both", each of them (the jobs); missing, its module's. With one database for all, it changes nothing.
 
       Kind("note", {Text: data.Text()})["name"] --> "note"
       Kind("key", {Hash: data.Text()}, secret = ["Hash"])["secret"] --> ["Hash"]
-      Kind("invoice", {Number: data.Int()}, title = "Number")["title"] --> "Number" *)
-Kind(name, fields, secret = [], title = missing, audit = true) = data.Kind(name, fields, audit = audit) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
-  then dict.Put("title", title)
+      Kind("invoice", {Number: data.Int()}, title = "Number")["title"] --> "Number"
+      Kind("user", {Email: data.Text()}, home = "platform")["home"] --> "platform" *)
+defn Kind(name, fields, secret = [], title = missing, audit = true, home = missing)
+  k = data.Kind(name, fields, audit = audit) then dict.Put("name", name) then dict.Put("fields", fields) then dict.Put("secret", secret)
+    then dict.Put("title", title)
+  if value.IsMissing(home) k else dict.Put("home", homeChecked(home, "app.Kind(\"$name\")"), k) end
+end
+
+(** The homes of kinds, modules and migrations: the databases they live in when each tenant has its own. *)
+Homes = ["platform", "tenant", "both"]
+
+defn homeChecked(home, what)
+  (** A home, as Homes names them; any other stops the start, saying which. *)
+  bug.Assert(home in Homes, "$what: home $home is none of platform, tenant and both.")
+  home
+end
 
 (** A module: its name, its kinds and rules of Cepheus, its routes (Serve), and for a module of the framework, who
     (the function that reads the session of a request, as auth gives it), key (a function of the request and env that
@@ -85,15 +100,23 @@ Kind(name, fields, secret = [], title = missing, audit = true) = data.Kind(name,
     (std/inject); and from, the packages whose labels it takes, as program.Packages names them ("src/notes"): their
     routes (@Serve, @Get, @Post, @Put, @Patch, @Delete) after serve, and their commands (@Command) after commands.
 
-      Module("notes", serve = []).Name --> "notes" *)
+      Module("notes", serve = []).Name --> "notes"
+
+    home, the database its kinds and migrations live in when each tenant has its own (Kind): "tenant" for an app's
+    module, "platform" for the accounts' and the admin's; a kind or a migration that names its own keeps it.
+
+      Module("accounts", home = "platform").Home --> "platform" *)
 defn Module(name, kinds = [], rules = [], serve = [], who = missing, settings = {}, start = missing, key = missing, jobs = [], verify = missing,
-  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing, sealed = [])
+  migrations = [], ends = missing, pages = missing, messages = missing, commands = [], provide = {}, from = [], first = missing, sealed = [],
+  home = "tenant")
   routes = routesOf(from)
   labelled = commandsOf(from)
   fromChecked(name, from, routes, labelled)
+  homeChecked(home, "app.Module(\"$name\")")
+  homed = [if value.IsMissing(dict.GetOr("On", missing, m)) dict.Put("On", home, m) else m end for m in migrations]
   {Name: name, Kinds: kinds, Rules: rules,
-  Serve: list.Concat(serve, routes), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: migrations, Ends: ends,
-  Pages: pages, Messages: messages, Commands: list.Concat(commands, labelled), Provide: provide, First: first, Sealed: sealed}
+  Serve: list.Concat(serve, routes), Who: who, Settings: settings, Start: start, Key: key, Jobs: jobs, Verify: verify, Migrations: homed, Ends: ends,
+  Pages: pages, Messages: messages, Commands: list.Concat(commands, labelled), Provide: provide, First: first, Sealed: sealed, Home: home}
 end
 
 (** The roles of an app unless it names its own: each role with the roles it includes. owner and admin manage the
@@ -147,6 +170,10 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   modules = withRunner(modules)
   fields = dict.Merge(Core, FrontSettings)
   kinds = Kinds
+  homes = {}
+  for k in Kinds
+    homes = dict.Put(dict.Get("name", k), dict.GetOr("home", "tenant", k), homes)
+  end
   rules = []
   served = []
   jobs = []
@@ -154,6 +181,11 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   lives = []
   for m in modules
     fields = dict.Merge(fields, m.Settings)
+    for k in m.Kinds
+      if not (dict.Get("name", k) in names) and not dict.Has(dict.Get("name", k), homes)
+        homes = dict.Put(dict.Get("name", k), dict.GetOr("home", dict.GetOr("Home", "tenant", m), k), homes)
+      end
+    end
     kinds = list.Concat(kinds, [k for k in m.Kinds if not (dict.Get("name", k) in names)])
     names = list.Concat(names, [dict.Get("name", k) for k in m.Kinds if not value.IsMissing(dict.Get("name", k))])
     rules = list.Concat(rules, m.Rules)
@@ -184,10 +216,53 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
   end
   (* the changes of fields among the migrations, in order: made when the database opens, before the kinds *)
   changes = list.Flatten([[mi.Change for mi in dict.GetOr("Migrations", [], m) if not value.IsMissing(dict.Get("Change", mi))] for m in modules])
+  (* and with the home of each: its kind's, else its migration's, else its module's *)
+  changing = []
+  for m in modules
+    for mi in dict.GetOr("Migrations", [], m)
+      if not value.IsMissing(dict.Get("Change", mi))
+        where = dict.GetOr(dict.GetOr("Kind", "", mi), dict.GetOr("On", dict.GetOr("Home", "tenant", m), mi), homes)
+        changing = list.Append({Change: mi.Change, Home: where}, changing)
+      end
+    end
+  end
   {Name: name, Version: version, Modules: modules, Fields: fields, Defaults: defaults, Roles: roles, Kinds: kinds, Rules: rules,
     Pages: pages, Served: served, Endpoints: [b.Endpoint for b in served], Jobs: jobs, Lives: lives, Messages: messages,
-    Commands: commands, Provide: provide, From: from, Changes: changes, Sitemap: sitemap,
+    Commands: commands, Provide: provide, From: from, Changes: changes, Changing: changing, Homes: homes, Sitemap: sitemap,
     Sealed: list.Concat(list.Flatten([dict.GetOr("Sealed", [], m) for m in modules]), sealed), Rights: checkedRights(rights, roles, kinds)}
+end
+
+defn KindsOf(a, home)
+  (** The kinds of app a that live in the databases of home, "platform" or "tenant": those of that home and those of
+      both, in the app's order. What Cepheus declares in each database when each tenant has its own. *)
+  [k for k in a.Kinds if dict.GetOr(dict.Get("name", k), "tenant", a.Homes) in [home, "both"]]
+end
+
+defn ChangesOf(a, home)
+  (** The changes of fields of app a (its migrations' Change) made in the databases of home: those of the kinds of
+      that home or of both. *)
+  [c.Change for c in a.Changing if c.Home in [home, "both"]]
+end
+
+defn CheckHomes(a)
+  (** The links of app a that could never hold when each tenant has its own database: a typed link (data.Link(to =
+      K)) from a kind of each tenant's database to one of the platform's, or back. One line each; none when every
+      link holds. The start stops on them (tenants.ce), as Django refuses a relation across databases. *)
+  lines = []
+  for k in a.Kinds
+    name = dict.Get("name", k)
+    home = dict.GetOr(name, "tenant", a.Homes)
+    for info in dict.Values(dict.GetOr("fields", {}, k))
+      to = if value.IsDict(info) and dict.Get("Type", info) == "link" dict.Get("To", info) else missing end
+      there = if value.IsText(to) dict.GetOr(to, missing, a.Homes) else missing end
+      if there == "platform" and home != "platform"
+        lines = list.Append("The kind $name links to $to, which lives in the platform's database: use data.Link() without to, or data.Int().", lines)
+      else if there == "tenant" and home != "tenant"
+        lines = list.Append("The kind $name links to $to, which lives in each tenant's database: use data.Link() without to, or data.Int().", lines)
+      end
+    end
+  end
+  lines
 end
 
 defn withRunner(modules)
