@@ -793,8 +793,9 @@ defn CloseTenant(tenant, env)
   if e.Running > 0 or e.Screens > 0
     return Fail(409, "This space is in use: it closes once nothing holds it.")
   end
+  (* out of the pool before anything waits, as the closer takes it: a request that comes meanwhile opens it again *)
+  poolKept(dict.Drop(key, pool), env)
   wakeKept(e, env)
-  poolKept(dict.Drop(key, poolOf(env)), env)
   closed(e, env)
   result.Ok(true)
 end
