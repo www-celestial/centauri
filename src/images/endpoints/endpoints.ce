@@ -34,8 +34,10 @@ Picture = check.Record({Id: check.Id(), Width: check.Int(1), Height: check.Int(1
     and the version of its bytes), so that nobody asks a size the app never gave; spec is WxH-fit.format, with -e and
     an instant (in seconds) before the format for an address that expires: 640x0-inside.webp,
     200x200-attention-e1798000000.avif. Its answer is cached for a year by every cache (immutable): a new version of
-    the image has new addresses. *)
-ImageFile = api.Get("/_images/:sig/:id/:spec", out = api.File(), role = api.Public, about = "A variant of an image, at a signed address.")
+    the image has new addresses. When each tenant has its own database, the address names the image's tenant too
+    (?Tenant=), whose database holds it. *)
+ImageFile = api.Get("/_images/:sig/:id/:spec", query = check.Record({Tenant: check.Id(optional = true)}), out = api.File(), role = api.Public,
+  about = "A variant of an image, at a signed address.")
 
 (** The script that draws the placeholder of each image of a page while it loads: the BlurHash of an img's
     data-blurhash on a canvas under it, or the small WebP of its data-lqip as its background (the page's CSP then

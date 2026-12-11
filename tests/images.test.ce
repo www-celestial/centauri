@@ -512,3 +512,23 @@ defn isAdminShownOfTenant()
   t.RunJobs()?
   value.Len(s.Call(ai.AdminImages, {Tenant: a.Tenant})?) == 0
 end
+
+defn isPublicImageServedInOwn()
+  (** When each tenant has its own database, a public image's signed address names its tenant: it is served to its
+      tenant's members, to another tenant's and to anyone (a mail, a CDN); another tenant put in it serves nothing. *)
+  t = apptest.Start(App, settings = {TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  t.RunJobs()?
+  u = urls(a.Call(MyPhoto)?)[1]
+  b = t.SignUp(bo)?
+  anyone = fiber.Wait(fiber.Spawn(() -> got(t, u)))
+  bug.Assert(result.IsOk(anyone) and anyone.Value.Status == 200, "to anyone: $anyone")
+  bug.Assert(a.Raw("GET", u).Status == 200 and b.Raw("GET", u).Status == 200, "to its members and another tenant's")
+  img = dict.Put("Id", p.Id, data.Get(Photos, p.Id, t.TenantDb(a)?)?)
+  square = images.Url(img, t.Env, width = 200, height = 200, fit = "cover", format = "avif")
+  bug.Assert(got(t, square).Status == 200, "a variant made at its first ask, in its tenant's database")
+  forged = text.Replace("Tenant=$(a.Tenant)", "Tenant=$(b.Tenant)", u)
+  bug.Assert(forged != u, "the address names its tenant: $u")
+  got(t, forged).Status == 404
+end

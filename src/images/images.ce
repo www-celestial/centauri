@@ -264,7 +264,9 @@ defn Url(img, env, width = 0, height = 0, fit = "inside", format = "webp", expir
   v = {Width: width, Height: height, Fit: fit, Format: format, Expires: if value.IsMissing(expires) missing else math.Floor(expires) end}
   t = SpecText(v)
   bug.Assert(not value.IsMissing(Spec(t)), "images.Url: $t is no variant: width and height from 0 (not both), a fit of $(text.Join(", ", dict.Keys(fits))) (all but inside need both sides), a format of $(text.Join(", ", writable)).")
-  path = "$prefix$(Sign(tenantOf(img), img.Id, img.Hash, t, env))/$(img.Id)/$t"
+  (* each tenant its own database: the address names the tenant whose database holds the image, which it signs *)
+  own = dict.GetOr("TenantDatabases", "shared", env.Settings) == "own"
+  path = "$prefix$(Sign(tenantOf(img), img.Id, img.Hash, t, env))/$(img.Id)/$t$(if own "?Tenant=$(tenantOf(img))" else "" end)"
   if origin "$(env.Settings.Origin)$path" else path end
 end
 
@@ -695,13 +697,27 @@ defn headersOf(type, s)
     {Name: "cross-origin-resource-policy", Value: if public "cross-origin" else "same-origin" end}, {Name: "accept-ranges", Value: "bytes"}]
 end
 
-defn served(r)
+defn served(r, q)
   (** GET /_images/:sig/:id/:spec: a variant, at an address the server signed. 404 for an address of no variant, a
       signature that isn't the one of this image, tenant, version and variant (compared in a constant time), an
       address expired, an image deleted, another tenant's when ImageAccess is "tenant", or a size not allowed; 503
-      when ImagesAtOnce are being made. A variant not made yet is made, kept, then sent. *)
+      when ImagesAtOnce are being made. A variant not made yet is made, kept, then sent. When each tenant has its own
+      database, the address names its tenant (Url's ?Tenant=, which the signature covers), whose database it reads
+      and writes, held while it serves, whoever asks. *)
+  if dict.GetOr("TenantDatabases", "shared", r.Settings) != "own"
+    return servedIn(r, r.Env)
+  end
+  tenant = dict.Get("Tenant", q)
+  if value.IsMissing(tenant)
+    return app.Missing()
+  end
+  out = app.InTenant(tenant, r.Env, db -> servedIn(dict.Put("Db", db, r), dict.Put("Db", db, r.Env)))?
+  out
+end
+
+defn servedIn(r, env)
+  (** served, r.Db the database it reads and env.Db the one it writes the variants made in. *)
   s = r.Settings
-  env = r.Env
   spec = Spec(r.Params.spec)
   id = app.IdOf(r.Params.id)
   sig = r.Params.sig

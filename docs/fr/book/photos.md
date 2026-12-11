@@ -153,7 +153,9 @@ Une variante est servie à une adresse que le serveur signe :
 octets et de la variante ; il est comparé en temps constant (un temps qui ne dépend pas de l'endroit où deux signatures
 diffèrent). Une largeur changée, un id, un format, un fit, une signature portée sur une autre image ou un autre tenant,
 une adresse coupée, absente ou écrite autrement (`0640x0`) : tous `404`, la même réponse que pour une image qui n'existe
-pas (`isSignedAddressTamperProof`). Une variante est servie avec :
+pas (`isSignedAddressTamperProof`). Quand chaque tenant a sa propre base
+([Une base par tenant](tenants.md)), l'adresse finit par son tenant, `?Tenant=65537`, dont la base tient l'image : un
+autre tenant mis là ne sert rien (`isPublicImageServedInOwn`). Une variante est servie avec :
 
 | en-tête | valeur | pourquoi |
 |---|---|---|

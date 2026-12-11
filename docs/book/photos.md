@@ -146,7 +146,9 @@ A variant is served at an address that the server signs:
 `SIG` is HMAC-SHA-256, under the app's key (from `APP_SECRET`), of the tenant, the image, the version of its bytes and
 the variant; it is compared in constant time. A width changed, an id, a format, a fit, a signature taken to another
 image or tenant, an address cut, missing or written another way (`0640x0`): all `404`, the same answer as an image
-that doesn't exist (`isSignedAddressTamperProof`). A variant is answered with:
+that doesn't exist (`isSignedAddressTamperProof`). When each tenant has its own database
+([A database for each tenant](tenants.md)), the address ends with its tenant, `?Tenant=65537`, whose database holds
+the image: another tenant put there serves nothing (`isPublicImageServedInOwn`). A variant is answered with:
 
 | header | value | why |
 |---|---|---|
