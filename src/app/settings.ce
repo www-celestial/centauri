@@ -31,6 +31,10 @@ Core = {
   Secret: check.Secret(32, 512, optional = true),
   SecretOld: check.Secret(32, 8000, optional = true),
   RoleTokens: check.Secret(3, 8000, optional = true),   (* role=token,...: the tokens of Cepheus of the roles of rights (rights.ce) *)   (* the secrets before Secret, separated by commas: what they sealed still opens (secrets.ce) *)
+  TenantDatabases: check.OneOf(["shared", "own"], optional = true, default = "shared"),   (* own: a database of Cepheus for each tenant (tenants.ce) *)
+  CepheusAdminToken: check.Secret(optional = true),   (* own: the token of Cepheus that adds and drops the tenants' databases *)
+  TenantIdle: check.Float(0, 31536000, optional = true, default = 600.0),   (* own: the seconds an unused tenant's connection stays open *)
+  TenantsAtOnce: check.Int(1, 1000, optional = true, default = 8),   (* own: the tenants that EachTenant and the admin's searches open at once *)
   Cert: check.Text(1, 1000, optional = true),
   Key: check.Text(1, 1000, optional = true),
   Http3: check.OneOf(["off", "on"], optional = true, default = "off"),
@@ -232,6 +236,14 @@ defn Read(fields, given, defaults = {})
     wrong = list.Append("APP_GET_DB: read takes a token of Cepheus that reads only; on SQL, fork or same.", wrong)
   else if s.GetDb == "read" and value.IsMissing(dict.Get("CepheusReadToken", s))
     wrong = list.Append("APP_GET_DB: read needs APP_CEPHEUS_READ_TOKEN, a token of Cepheus that reads only.", wrong)
+  end
+  if s.TenantDatabases == "own"
+    server = dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)
+    if value.IsText(server) and not text.StartsWith("cepheus://", server)
+      wrong = list.Append("APP_TENANT_DATABASES=own needs Cepheus: APP_DATABASE_URL is $(text.Split(":", server)[1]).", wrong)
+    else if value.IsText(server) and value.IsMissing(dict.Get("CepheusAdminToken", s))
+      wrong = list.Append("APP_TENANT_DATABASES=own needs APP_CEPHEUS_ADMIN_TOKEN to make the tenants' databases.", wrong)
+    end
   end
   if value.Len(wrong) > 0 result.Err(wrong) else result.Ok(s) end
 end

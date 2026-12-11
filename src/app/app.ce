@@ -571,6 +571,9 @@ defn Run(a)
   if value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s))
     log.Warn("no APP_DATABASE_URL: the database is in memory, and nothing is kept")
   end
+  if s.TenantDatabases == "own" and value.Len(CheckHomes(a)) > 0
+    stop(CheckHomes(a))
+  end
   dbs = OpenDb(a, s)
   if result.IsErr(dbs) and not value.IsMissing(Retyped(dict.GetOr("Message", "", dbs.Error)))
     stop([Retyped(dbs.Error.Message)])
@@ -615,6 +618,9 @@ defn Run(a)
     end
   end
   fiber.Spawn(() -> keeping(env))
+  if s.TenantDatabases == "own"
+    fiber.Spawn(() -> tenantsClosing(env))   (* the tenants' connections unused for TenantIdle closed (tenants.ce) *)
+  end
   if not value.IsMissing(env.State.Shared) and env.State.Shared.Sync > 0
     fiber.Spawn(() -> syncing(env))
   end
@@ -638,14 +644,17 @@ defn OpenDb(a, s)
       CepheusUrl) names it: cepheus:// with CepheusToken and CepheusCa, postgres://, mysql:// or mariadb://, sqlite:PATH,
       the bytes of files of SQL kept where FilesUrl says; without either, a fork of Cepheus's Empty in memory. ReadDb is
       the connection of CepheusReadToken when GetDb is read. The changes of fields among the migrations of its modules
-      (Rename, Retype, Drop, Alter) are made first, before the kinds are declared. *)
+      (Rename, Retype, Drop, Alter) are made first, before the kinds are declared. When each tenant has its own
+      database (TenantDatabases own), it is the platform's, with the kinds and changes of that home (tenants.ce). *)
   url = dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)
+  own = dict.GetOr("TenantDatabases", "shared", s) == "own"
+  kinds = if own KindsOf(a, "platform") else a.Kinds end
   if value.IsMissing(url)
-    return result.Ok({Db: data.Fork(data.Empty, a.Kinds)?, ReadDb: missing})
+    return result.Ok({Db: data.Fork(data.Empty, kinds, migrations = if own ChangesOf(a, "platform") else [] end)?, ReadDb: missing})
   end
-  db = data.Open(url, a.Kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s), files = dict.Get("FilesUrl", s),
-    migrations = dict.GetOr("Changes", [], a))?
-  readDb = if dict.Get("GetDb", s) == "read" data.Open(url, a.Kinds, token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s))? else missing end
+  db = data.Open(url, kinds, token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s), files = dict.Get("FilesUrl", s),
+    migrations = if own ChangesOf(a, "platform") else dict.GetOr("Changes", [], a) end)?
+  readDb = if dict.Get("GetDb", s) == "read" data.Open(url, kinds, token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s))? else missing end
   result.Ok({Db: db, ReadDb: readDb})
 end
 

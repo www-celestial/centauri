@@ -1,13 +1,19 @@
 (** A database for each tenant (APP_TENANT_DATABASES=own): the home of each kind, module and migration, the platform's
     database or each tenant's, or both; a link that names a kind of the other database refused; and with no setting,
-    the app's kinds as they were, all in its one database. *)
+    the app's kinds as they were, all in its one database. The pool of the tenants' databases: one open a tenant
+    whatever the fibers that ask, closed when idle and opened again, never under a request that holds it; a tenant
+    being prepared or moved refused with a 503; every tenant visited a few at a time; and own refused on SQL. *)
 use src/app/data
 use src/app
+use src/apptest
 use src/auth
 use std/bug
 use std/dict
+use std/fiber
 use std/list
 use std/result
+use std/sys
+use std/text
 use std/value
 
 Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
@@ -65,4 +71,157 @@ defn isSharedUnchanged()
     "centauri_session", "centauri_invite", "centauri_failure", "centauri_proof", "centauri_code", "centauri_key", "centauri_totp",
     "centauri_recovery", "centauri_step", "centauri_passkey", "centauri_ceremony", "centauri_identity", "centauri_oidc", "centauri_export",
     "centauri_export_file", "note", "centauri_job"]) and value.Len(Notes.Changes) == 0
+end
+
+defn ownEnv(given = {})
+  (** An app of notes whose tenants each have their own database, forks in memory, on a test's clock. *)
+  s = app.Read(Notes.Fields, dict.Merge({Profile: "test", Origin: "http://app.test", Pow: "off", TenantDatabases: "own"}, given), defaults = Notes.Defaults)!
+  app.Start(Notes, s, data.Fork(data.Empty, app.KindsOf(Notes, "platform"))!, clock = apptest.Epoch)!
+end
+
+defn sharedEnv()
+  (** The same app with one database for all, as before the homes. *)
+  s = app.Read(Notes.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off"}, defaults = Notes.Defaults)!
+  app.Start(Notes, s, data.Fork(data.Empty, Notes.Kinds)!, clock = apptest.Epoch)!
+end
+
+tenantOf(env, name, state = "ready") = data.Insert(auth.Tenant, {Name: name, Search: name, Created: 0, State: state}, env.Db)!   (* A tenant, its id. *)
+
+texts(db) = [row.Text for row in data.Find(2, (n, t) -> {Where: [[n, Note.Text, t]], Give: {Text: t}}, db)!]   (* The texts of the notes of a database. *)
+
+defn isOwnOpensOnePerTenant()
+  (** Two tenants, two databases: a note written in one is not in the other, and the platform's has no kind note. *)
+  env = ownEnv()
+  a = tenantOf(env, "a")
+  b = tenantOf(env, "b")
+  data.Insert(Note, {Tenant: a, Text: "for a"}, app.TenantDb(a, env)?)?
+  bug.Assert(value.Equal(texts(app.TenantDb(a, env)?), ["for a"]), "a's note in a's database")
+  bug.Assert(value.Equal(texts(app.TenantDb(b, env)?), []), "none in b's")
+  r = app.ForTenant(b, {Db: env.Db, Env: env})?
+  data.Insert(Note, {Tenant: b, Text: "for b"}, r.Db)?
+  bug.Assert(value.Equal(texts(app.TenantDb(b, env)?), ["for b"]), "ForTenant gives b's database")
+  result.IsErr(data.Insert(Note, {Tenant: a, Text: "lost"}, env.Db))
+end
+
+defn isSharedGivesEnvDb()
+  (** With one database for all, a tenant's database is that one, and no pool opens. *)
+  env = sharedEnv()
+  a = tenantOf(env, "a")
+  data.Insert(Note, {Tenant: a, Text: "one for all"}, app.TenantDb(a, env)?)?
+  bug.Assert(value.IsMissing(app.MakeTenantDb(a, env)?), "no database to make")
+  value.Equal(texts(env.Db), ["one for all"]) and value.Len(app.OpenTenants(env)) == 0
+end
+
+defn isOneOpenUnderConcurrency()
+  (** Twenty fibers ask a tenant's database at once: one is opened, and all of them write in it. *)
+  env = ownEnv()
+  a = tenantOf(env, "a")
+  tasks = [fiber.Spawn(() -> data.Insert(Note, {Tenant: a, Text: "n$k"}, app.TenantDb(a, env)!)!) for k in 1..20]
+  for t in tasks
+    fiber.Wait(t)!
+  end
+  value.Len(texts(app.TenantDb(a, env)?)) == 20 and value.Equal(app.OpenTenants(env), [a])
+end
+
+defn isIdleClosedAndReopened()
+  (** A tenant unused past TenantIdle is closed, and opened again at its next ask, with what it held. *)
+  env = ownEnv(given = {TenantIdle: 0.1})
+  a = tenantOf(env, "a")
+  data.Insert(Note, {Tenant: a, Text: "kept"}, app.TenantDb(a, env)?)?
+  bug.Assert(app.CloseIdleTenants(env) == 0, "not idle yet")
+  app.Advance(1, env.State)
+  bug.Assert(app.CloseIdleTenants(env) == 1 and value.Len(app.OpenTenants(env)) == 0, "closed once idle")
+  value.Equal(texts(app.TenantDb(a, env)?), ["kept"]) and value.Equal(app.OpenTenants(env), [a])
+end
+
+defn holding(env, a, held, go)
+  (** A request that holds a tenant's database, waits, then writes in it and lets it go. *)
+  db = app.HoldTenant(a, env)!
+  fiber.Send(true, held)
+  fiber.Receive(go)!
+  data.Insert(Note, {Tenant: a, Text: "served"}, db)!
+  app.ReleaseTenant(a, env)
+end
+
+defn isCloseRacesRequest()
+  (** The closer passes while a request holds the tenant past its idle time: it stays open, the request is served on
+      it, and its release counts as a use. *)
+  env = ownEnv(given = {TenantIdle: 0.1})
+  a = tenantOf(env, "a")
+  held = fiber.Channel(size = 1)
+  go = fiber.Channel(size = 1)
+  task = fiber.Spawn(() -> holding(env, a, held, go))
+  fiber.Receive(held)!
+  app.Advance(1, env.State)
+  bug.Assert(app.CloseIdleTenants(env) == 0, "not closed while a request holds it")
+  fiber.Send(true, go)
+  fiber.Wait(task)!
+  bug.Assert(value.Equal(texts(app.TenantDb(a, env)?), ["served"]), "the request served")
+  bug.Assert(app.CloseIdleTenants(env) == 0, "its release a use")
+  app.Advance(1, env.State)
+  app.CloseIdleTenants(env) == 1
+end
+
+defn isMakingRefused()
+  (** A tenant being prepared or moved gets a 503 that says so; an unknown one a 404; none is opened. *)
+  env = ownEnv()
+  making = app.TenantDb(tenantOf(env, "m", state = "making"), env)
+  moving = app.TenantDb(tenantOf(env, "v", state = "moving"), env)
+  unknown = app.TenantDb(999999, env)
+  bug.Assert(result.IsErr(making) and making.Error.Status == 503 and making.Error.Message == "This space is being prepared: try again in a moment.", "$making")
+  bug.Assert(result.IsErr(moving) and moving.Error.Status == 503 and moving.Error.Message == "This space is being moved: try again in a moment.", "$moving")
+  result.IsErr(unknown) and unknown.Error.Status == 404 and value.Len(app.OpenTenants(env)) == 0
+end
+
+defn visited(t, db, seen)
+  (** A visit of EachTenant: counts the visits at once and the most of them, notes the tenant, waits a little. *)
+  now = fiber.Recall("now", 0, seen) + 1
+  fiber.Remember("now", now, 1e300, seen)
+  fiber.Remember("most", list.Max([now, fiber.Recall("most", 0, seen)]), 1e300, seen)
+  fiber.Remember("order", list.Append(t.Id, fiber.Recall("order", 0, seen)), 1e300, seen)
+  sys.Sleep(0.01)
+  fiber.Remember("now", fiber.Recall("now", 0, seen) - 1, 1e300, seen)
+  data.Insert(Note, {Tenant: t.Id, Text: "visited"}, db)
+end
+
+defn isEachTenantBounded()
+  (** Twelve tenants visited three at a time, in the order of their ids, each with its own database. *)
+  env = ownEnv()
+  ids = [tenantOf(env, "t$k") for k in 1..12]
+  seen = fiber.Table(4)
+  fiber.Remember("now", 0, 1e300, seen)
+  fiber.Remember("most", 0, 1e300, seen)
+  fiber.Remember("order", [], 1e300, seen)
+  n = app.EachTenant(env, (t, db) -> visited(t, db, seen), atOnce = 3)?
+  most = fiber.Recall("most", 0, seen)
+  bug.Assert(most == 3, "three at once at most, and three: $most")
+  bug.Assert(value.Equal(fiber.Recall("order", 0, seen), ids), "in the order of their ids")
+  n == 12 and list.All([value.Equal(texts(app.TenantDb(id, env)?), ["visited"]) for id in ids])
+end
+
+defn isSqlRefusesOwn()
+  (** own needs Cepheus, and its admin token on a server; one database for all takes any. *)
+  sql = app.Read(Notes.Fields, {Profile: "test", DatabaseUrl: "sqlite:notes.db", TenantDatabases: "own"}, defaults = Notes.Defaults)
+  bug.Assert(result.IsErr(sql) and "APP_TENANT_DATABASES=own needs Cepheus: APP_DATABASE_URL is sqlite." in sql.Error, "$sql")
+  server = {Profile: "test", DatabaseUrl: "cepheus://localhost:7400/platform", TenantDatabases: "own"}
+  lacking = app.Read(Notes.Fields, server, defaults = Notes.Defaults)
+  bug.Assert(result.IsErr(lacking) and "APP_TENANT_DATABASES=own needs APP_CEPHEUS_ADMIN_TOKEN to make the tenants' databases." in lacking.Error, "$lacking")
+  given = app.Read(Notes.Fields, dict.Put("CepheusAdminToken", "cph_admin", server), defaults = Notes.Defaults)
+  shared = app.Read(Notes.Fields, {Profile: "test", DatabaseUrl: "sqlite:notes.db"}, defaults = Notes.Defaults)
+  result.IsOk(given) and result.IsOk(shared)
+end
+
+defn isMakeAndDropTenantDb()
+  (** A tenant's database is named t-<id> beside the platform's, made once whatever the calls, and dropped. *)
+  bug.Assert(app.TenantUrl("cepheus://h:7400/platform?x=y", 42) == "cepheus://h:7400/t-42?x=y", "the URL of a tenant's database")
+  env = ownEnv()
+  a = tenantOf(env, "a")
+  url = app.MakeTenantDb(a, env)?
+  again = app.MakeTenantDb(a, env)?
+  stored = data.Get(auth.Tenant, a, env.Db)?
+  bug.Assert(text.EndsWith("/t-$a", url) and url == again and stored.Database == url, "$url $again $stored")
+  data.Insert(Note, {Tenant: a, Text: "gone"}, app.TenantDb(a, env)?)?
+  app.DropTenantDb(a, env)?
+  bug.Assert(value.Len(app.OpenTenants(env)) == 0, "its entry closed")
+  value.Equal(texts(app.TenantDb(a, env)?), [])
 end

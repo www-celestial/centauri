@@ -1,0 +1,370 @@
+(* A database for each tenant (APP_TENANT_DATABASES=own, on Cepheus only): the pool of the tenants' databases, as
+   django-tenants gives each tenant its own schema and connection. Each is opened at its first ask, once whatever the
+   fibers that ask at the same moment (the others wait for that open, as singleflight), kept while requests, jobs or
+   live screens hold it, and closed once nobody used it for TenantIdle seconds (HikariCP's idleTimeout), to be opened
+   again at the next ask. Without a server (dev, tests), each tenant's database is a fork in memory, kept for the
+   process. With one database for all (shared, the default), a tenant's database is that one, and no pool exists. *)
+use src/app/data
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/dict
+use std/fiber
+use std/list
+use std/log
+use std/result
+use std/sys
+use std/text
+use std/value
+
+ownsDatabases(env) = dict.GetOr("TenantDatabases", "shared", env.Settings) == "own"   (* Has each tenant its own database? *)
+
+idOf(tenant) = if value.IsDict(tenant) tenant.Id else tenant end   (* A tenant's id, of its id or of its thing with Id. *)
+
+platformUrl(s) = dict.GetOr("DatabaseUrl", dict.Get("CepheusUrl", s), s)   (* The platform's database, or missing for a fork. *)
+
+defn TenantUrl(platform, id)
+  (** The URL of a tenant's database: the platform's, whose path becomes t-<id>; without a server, the name of its fork.
+
+        TenantUrl("cepheus://h:7400/platform?x=y", 42) --> "cepheus://h:7400/t-42?x=y"
+        TenantUrl(missing, 42) --> "fork:/t-42" *)
+  if value.IsMissing(platform)
+    return "fork:/t-$id"
+  end
+  parts = text.Split("?", platform)
+  steps = text.Split("/", parts[1])
+  query = if value.Len(parts) > 1 "?$(text.Join("?", list.Skip(1, parts)))" else "" end
+  "$(text.Join("/", list.Take(3, steps)))/t-$id$query"
+end
+
+databaseNameOf(url) = text.Split("/", text.Split("?", url)[1])[4]   (* The name of the database of a cepheus:// URL. *)
+
+defn tenantKind(a)
+  (** The kind of the tenants among an app's kinds (auth's), or missing. *)
+  for k in a.Kinds
+    if dict.Get("name", k) == "centauri_tenant"
+      return k
+    end
+  end
+  missing
+end
+
+defn tenantRead(tenant, env)
+  (** A tenant's thing with its Id: the one given, or read from the platform's database; an Err 404 when there is none. *)
+  id = idOf(tenant)
+  if value.IsDict(tenant) and dict.Has("State", tenant)
+    return result.Ok(tenant)
+  end
+  kind = tenantKind(env.App)
+  t = if value.IsMissing(kind) missing else data.Get(kind, id, env.Db)? end
+  if value.IsMissing(t)
+    return result.Err({Kind: "api", Status: 404, Message: "No tenant $id."})
+  end
+  result.Ok(dict.Put("Id", id, t))
+end
+
+defn poolOf(env)
+  (** The pool: each tenant's entry by its id. *)
+  p = fiber.Recall("tenants", 0, env.Own)
+  if value.IsMissing(p) {} else p end
+end
+
+poolKept(pool, env) = fiber.Remember("tenants", pool, 1e300, env.Own)   (* The pool written back, with no wait since it was read. *)
+
+defn TenantDb(tenant, env)
+  (** The database of a tenant (its id, or its thing with Id): an Ok of it, opened when it was not. With one database
+      for all, env.Db. An Err 503 while its database is being prepared ("This space is being prepared: try again in a
+      moment.") or moved ("This space is being moved: ..."), 404 for no tenant. What uses it past a request's time
+      holds it (HoldTenant), or the closer may close it under it. *)
+  if not ownsDatabases(env)
+    return result.Ok(env.Db)
+  end
+  e = entered(tenant, env, 0)?
+  result.Ok(e.Db)
+end
+
+defn HoldTenant(tenant, env)
+  (** A tenant's database, as TenantDb, held until ReleaseTenant: the closer never closes it meanwhile. A request, a
+      job and EachTenant hold it while they run. *)
+  if not ownsDatabases(env)
+    return result.Ok(env.Db)
+  end
+  e = entered(tenant, env, 1)?
+  result.Ok(e.Db)
+end
+
+defn ReleaseTenant(tenant, env)
+  (** A hold of HoldTenant let go: a use of the tenant, from which its idle time counts. *)
+  if not ownsDatabases(env)
+    return missing
+  end
+  key = "$(idOf(tenant))"
+  pool = poolOf(env)
+  e = dict.GetOr(key, missing, pool)
+  if value.IsDict(e) and not dict.Has("Opening", e)
+    e.Running = list.Max([0, e.Running - 1])
+    e.Used = env.Now()
+    poolKept(dict.Put(key, e, pool), env)
+  end
+  missing
+end
+
+defn ForTenant(tenant, r)
+  (** Request r with the Db of that tenant: a public route that knows its tenant by its URL, not by a session. *)
+  db = TenantDb(tenant, r.Env)?
+  result.Ok(dict.Put("Db", db, r))
+end
+
+defn entered(tenant, env, hold)
+  (** The pool's entry of a tenant, opened when it was not, its Used now and its Running up by hold: one open whatever
+      the fibers that ask at once, the others waiting for its outcome, an Err included. *)
+  key = "$(idOf(tenant))"
+  while true
+    pool = poolOf(env)
+    e = dict.GetOr(key, missing, pool)
+    if value.IsMissing(e)
+      (* no wait between the Recall and the Remember: two asks at once never open twice *)
+      opening = {Done: fiber.Channel(), Outcome: fiber.Table(1)}
+      poolKept(dict.Put(key, {Opening: opening}, pool), env)
+      ran = fiber.Wait(fiber.Spawn(() -> tenantOpened(tenant, env)))
+      outcome = if result.IsOk(ran) ran.Value else result.Err({Kind: "api", Status: 503, Message: "This space can't be opened: try again in a moment."}) end
+      if result.IsErr(ran)
+        log.Error("tenants: an open stopped on a bug", {Tenant: key, Error: dict.GetOr("Message", "", ran.Error)})
+      end
+      pool = poolOf(env)
+      poolKept(if result.IsOk(outcome) dict.Put(key, outcome.Value, pool) else dict.Drop(key, pool) end, env)
+      fiber.Remember("outcome", outcome, 1e300, opening.Outcome)
+      fiber.Close(opening.Done)
+      if result.IsErr(outcome)
+        return outcome
+      end
+    else if dict.Has("Opening", e)
+      _ = fiber.Receive(e.Opening.Done)
+      outcome = fiber.Recall("outcome", 0, e.Opening.Outcome)
+      if value.IsSome(outcome) and result.IsErr(outcome)
+        return outcome
+      end
+    else
+      e.Used = env.Now()
+      e.Running = e.Running + hold
+      poolKept(dict.Put(key, e, pool), env)
+      return result.Ok(e)
+    end
+  end
+end
+
+defn tenantOpened(tenant, env)
+  (** A tenant's entry, its database opened with the kinds of the tenants' home and their changes of fields: on its
+      server, at the URL its Database names (TenantUrl's unless it was moved), or its fork without a server. Refused
+      while it is being prepared or moved. *)
+  t = tenantRead(tenant, env)?
+  if dict.Get("State", t) == "making"
+    return result.Err({Kind: "api", Status: 503, Message: "This space is being prepared: try again in a moment."})
+  end
+  if dict.Get("State", t) == "moving"
+    return result.Err({Kind: "api", Status: 503, Message: "This space is being moved: try again in a moment."})
+  end
+  a = env.App
+  s = env.Settings
+  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0}
+  platform = platformUrl(s)
+  if value.IsMissing(platform)
+    entry.Db = forkOf(t.Id, env)?
+    return result.Ok(entry)
+  end
+  url = if value.IsText(dict.Get("Database", t)) t.Database else TenantUrl(platform, t.Id) end
+  entry.Db = data.Open(url, KindsOf(a, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
+    migrations = ChangesOf(a, "tenant"), outside = true)?
+  if dict.Get("GetDb", s) == "read"
+    read = data.Open(url, KindsOf(a, "tenant"), token = s.CepheusReadToken, ca = dict.Get("CepheusCa", s), outside = true)
+    if result.IsErr(read)
+      data.Close(entry.Db)
+      return read
+    end
+    entry.ReadDb = read.Value
+  end
+  result.Ok(entry)
+end
+
+defn forksOf(env)
+  (** The forks of the tenants, without a server: each tenant's by its id. *)
+  f = fiber.Recall("tenants.forks", 0, env.Own)
+  if value.IsMissing(f) {} else f end
+end
+
+defn forkOf(id, env)
+  (** A tenant's fork in memory, made at its first open and kept for the process: closed and opened again, it holds
+      what was written. *)
+  if dict.Has("$id", forksOf(env))
+    return result.Ok(forksOf(env)["$id"])
+  end
+  db = data.Fork(data.Empty, KindsOf(env.App, "tenant"), migrations = ChangesOf(env.App, "tenant"), outside = true)?
+  fiber.Remember("tenants.forks", dict.Put("$id", db, forksOf(env)), 1e300, env.Own)
+  result.Ok(db)
+end
+
+defn closed(e, env)
+  (** An entry out of the pool, its connections closed; a fork stays, kept for the process. *)
+  if value.IsSome(platformUrl(env.Settings))
+    data.Close(e.Db)
+    if value.IsSome(e.ReadDb)
+      data.Close(e.ReadDb)
+    end
+  end
+  missing
+end
+
+defn OpenTenants(env)
+  (** The ids of the tenants whose database is open in this process, in order. *)
+  if not ownsDatabases(env)
+    return []
+  end
+  list.Sort([e.Id for e in dict.Values(poolOf(env)) if not dict.Has("Opening", e)])
+end
+
+defn CloseIdleTenants(env)
+  (** A pass of the closer: the tenants that no request, job or live screen holds and that nobody used for
+      TenantIdle seconds leave the pool, then their connections close; how many. *)
+  if not ownsDatabases(env)
+    return 0
+  end
+  now = env.Now()
+  pool = poolOf(env)
+  idle = [e for e in dict.Values(pool) if not dict.Has("Opening", e) and e.Running == 0 and e.Screens == 0 and now - e.Used >= env.Settings.TenantIdle]
+  for e in idle
+    pool = dict.Drop("$(e.Id)", pool)
+  end
+  poolKept(pool, env)
+  for e in idle
+    closed(e, env)
+  end
+  value.Len(idle)
+end
+
+defn tenantsClosing(env)
+  (** The closer of the process: a pass every 30 seconds; a bug of one is logged, and the next comes. *)
+  while true
+    sys.Sleep(30)
+    done = fiber.Wait(fiber.Spawn(() -> CloseIdleTenants(env)))
+    if result.IsErr(done)
+      log.Error("tenants: the closer stopped on a bug", {Error: dict.GetOr("Message", "", done.Error)})
+    end
+  end
+end
+
+defn MakeTenantDb(tenant, env)
+  (** A tenant's database made: t-<id> on the platform's server, by a connection of CepheusAdminToken (one there
+      already is no error), and its URL written in the tenant's Database: an Ok of it. Again, the same, made once; a
+      tenant moved keeps its URL. Without a server, the name of its fork; with one database for all, nothing: an Ok of
+      missing. *)
+  if not ownsDatabases(env)
+    return result.Ok(missing)
+  end
+  t = tenantRead(idOf(tenant), env)?
+  if value.IsText(dict.Get("Database", t))
+    return result.Ok(t.Database)
+  end
+  s = env.Settings
+  platform = platformUrl(s)
+  url = TenantUrl(platform, t.Id)
+  if value.IsSome(platform)
+    admin = cepheus.Connect(platform, [], token = s.CepheusAdminToken, ca = dict.Get("CepheusCa", s))?
+    made = cepheus.AddDatabase(databaseNameOf(url), admin)
+    cepheus.Close(admin)
+    if result.IsErr(made) and dict.GetOr("Code", "", made.Error) != "exists"
+      return made
+    end
+  end
+  data.Write([data.Add(t.Id, tenantKind(env.App).Database, url)], env.Db, why = "tenant $(t.Id): its database")?
+  result.Ok(url)
+end
+
+defn DropTenantDb(tenant, env)
+  (** A tenant's database dropped: its entry out of the pool, its connections closed, and the database dropped on its
+      server even while others hold it (force), or its fork forgotten. Again, nothing more. An Ok of missing. *)
+  if not ownsDatabases(env)
+    return result.Ok(missing)
+  end
+  id = idOf(tenant)
+  key = "$id"
+  pool = poolOf(env)
+  e = dict.GetOr(key, missing, pool)
+  if value.IsDict(e) and not dict.Has("Opening", e)
+    poolKept(dict.Drop(key, pool), env)
+    closed(e, env)
+  end
+  s = env.Settings
+  platform = platformUrl(s)
+  if value.IsMissing(platform)
+    forks = forksOf(env)
+    if dict.Has(key, forks)
+      fiber.Remember("tenants.forks", dict.Drop(key, forks), 1e300, env.Own)
+      data.Close(forks[key])
+    end
+    return result.Ok(missing)
+  end
+  t = tenantRead(id, env)
+  url = if result.IsOk(t) and value.IsText(dict.Get("Database", t.Value)) t.Value.Database else TenantUrl(platform, id) end
+  admin = cepheus.Connect(platform, [], token = s.CepheusAdminToken, ca = dict.Get("CepheusCa", s))?
+  dropped = cepheus.DropDatabase(databaseNameOf(url), admin, force = true)
+  cepheus.Close(admin)
+  if result.IsErr(dropped) and dict.GetOr("Code", "", dropped.Error) != "unknown_database"
+    return dropped
+  end
+  result.Ok(missing)
+end
+
+defn EachTenant(env, fn, atOnce = missing)
+  (** fn(tenant, db) for every tenant, its thing with Id and its database held while fn runs, in the order of their
+      ids, atOnce at a time (TenantsAtOnce unless given); fn gives a result. An Ok of how many, or the first Err, with
+      the Tenant it came from. With one database for all, each tenant with that one. *)
+  most = if value.IsMissing(atOnce) dict.GetOr("TenantsAtOnce", 8, env.Settings) else atOnce end
+  kind = tenantKind(env.App)
+  if value.IsMissing(kind)
+    return result.Ok(0)
+  end
+  ids = list.Sort([row.Id for row in data.Find(2, (t, c) -> {Where: [[t, kind.Created, c]], Give: {Id: t}}, env.Db)?])
+  queue = fiber.Channel()
+  for id in ids
+    fiber.Send(id, queue)
+  end
+  fiber.Close(queue)
+  failed = fiber.Table(1)
+  workers = [fiber.Spawn(() -> visiting(env, fn, queue, failed)) for k in 1..list.Min([most, list.Max([1, value.Len(ids)])])]
+  for w in workers
+    done = fiber.Wait(w)
+    if result.IsErr(done) and value.IsMissing(fiber.Recall("err", 0, failed))
+      fiber.Remember("err", done, 1e300, failed)
+    end
+  end
+  err = fiber.Recall("err", 0, failed)
+  if value.IsSome(err)
+    return err
+  end
+  result.Ok(value.Len(ids))
+end
+
+defn visiting(env, fn, queue, failed)
+  (** A worker of EachTenant: the tenants of the queue one after the other, until it ends or one of them failed. *)
+  for id in queue
+    if value.IsSome(fiber.Recall("err", 0, failed))
+      return missing
+    end
+    got = visited(env, fn, id)
+    if result.IsErr(got) and value.IsMissing(fiber.Recall("err", 0, failed))
+      e = if value.IsDict(got.Error) got.Error else {Message: value.Text(got.Error)} end
+      fiber.Remember("err", result.Err(dict.Put("Tenant", id, e)), 1e300, failed)
+    end
+  end
+  missing
+end
+
+defn visited(env, fn, id)
+  (** fn of one tenant, its database held while it runs; a bug of fn an Err. *)
+  t = tenantRead(id, env)?
+  db = HoldTenant(t, env)?
+  ran = fiber.Wait(fiber.Spawn(() -> fn(t, db)))
+  ReleaseTenant(id, env)
+  if result.IsErr(ran)
+    return ran
+  end
+  ran.Value
+end

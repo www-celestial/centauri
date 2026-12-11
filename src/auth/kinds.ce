@@ -12,9 +12,12 @@ User = app.Kind("centauri_user", {Email: data.Text(unique = true), Name: data.Te
   Disabled: data.Bool(), Created: data.Date(), Checked: data.Date(), Lang: data.Text(), Handle: data.Text()}, secret = ["Hash"])
 
 (** A tenant: its name, its name in small letters for a search by its start, when it was made, its first owner, and
-    Key, unique, for the one tenant of a single-tenant app ("single"). *)
+    Key, unique, for the one tenant of a single-tenant app ("single"). When each tenant has its own database
+    (APP_TENANT_DATABASES=own): Database, the URL of its own; State, making (its database being made), ready or moving;
+    Schema, the version of the app whose migrations its database ran; and WakeAt, when its first job is due while its
+    database is closed. *)
 Tenant = app.Kind("centauri_tenant", {Name: data.Text(), Search: data.Text(), Created: data.Date(), Owner: data.Link(),
-  Key: data.Text(unique = true)})
+  Key: data.Text(unique = true), Database: data.Text(), State: data.Text(), Schema: data.Text(), WakeAt: data.Date()})
 
 (** A user in a tenant, with his roles there; Key, unique, is "user/tenant", so a user is a member of a tenant once. *)
 Member = app.Kind("centauri_member", {User: data.Link(), Tenant: data.Link(), Roles: data.Text(many = true),
