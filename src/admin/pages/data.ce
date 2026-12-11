@@ -22,14 +22,15 @@ defn Data(p)
   if value.IsSome(name)
     return Things(p, name)
   end
-  kinds = Call(api.AdminKinds, {}, p)
+  kinds = Call(api.AdminKinds, WithTenant({}, p), p)
   web.Stack([
     web.Header(Say("Data"), summary = Say("Each kind of the database that app.Kind declares, by the module that declares it."),
       actions = [web.SearchBox(web.Searching(p, action = api.AdminSearch.Name), label = Say("Search the data"), placeholder = Say("Search the data"), width = 320, hint = "/")]),
+    Replied(kinds, ks -> TenantPicker(p, ks), ""),
     Replied(kinds, ks -> web.Table(ks, [web.Column(Say("Kind"), k -> web.Text(kindTitle(k.Name, p), font = "strong"), sort = "Name", width = 200),
       web.Column(Say("Module"), k -> web.Text(k.Module, color = gray), sort = "Module", width = 140),
       web.Column(Say("Fields"), k -> text.Join(", ", [if f.Secret == true Say("{Field} (secret)", {Field: f.Name}) else f.Name end for f in k.Fields]))],
-      height = missing, label = Say("Kinds"), key = k -> k.Name, open = k -> web.Go("/data/$(k.Name)", p))),
+      height = missing, label = Say("Kinds"), key = k -> k.Name, open = k -> web.Go(TenantPath("/data/$(k.Name)", TenantOf(p)), p))),
   ], gap = 10)
 end
 
@@ -100,6 +101,7 @@ defn browseOf(p, name)
       lists read for each search and chip. *)
   site = dict.Get("Site", p)
   kept = if value.IsDict(site) and "Lists" in site peek(site.Lists) else dict.Dict() end
+  name = TenantPath(name, TenantOf(p))   (* a kind of a tenant's database keeps its own: note?tenant=65537 *)
   got = dict.Get(name, kept)
   if value.IsSome(got)
     return got
@@ -122,7 +124,7 @@ defn listOf(p, name, b, search, chip, field, fresh)
     stash(got, b.Now)
     return got
   end
-  args = {kind: name}
+  args = WithTenant({kind: name}, p)
   if text.Trim(search) != ""
     args.Search = text.Trim(search)
   end
@@ -139,7 +141,7 @@ end
 defn Things(p, name, height = missing)
   (** The things of a kind, 50 a page, and the one opened, to change: its address is the kind's and its id
       (/data/invoice/65691); /data/invoice/new makes one. *)
-  kinds = Call(api.AdminKinds, {}, p)
+  kinds = Call(api.AdminKinds, WithTenant({}, p), p)
   b = browseOf(p, name)
   raw = dict.GetOr("id", "", p.Params)
   Replied(kinds, ks -> thingsOf(list.FindFirst(k -> k.Name == name, ks), p, b, idOf(raw), raw == "new", height, ks))
@@ -177,17 +179,18 @@ defn thingsOf(kind, p, b, id, fresh, height, ks)
   end
   site = dict.Get("Site", p)
   dock = value.IsDict(site) and dict.Get("Layout", site) == "dock"
-  facets = Call(api.AdminFacets, {kind: kind.Name}, p)
+  facets = Call(api.AdminFacets, WithTenant({kind: kind.Name}, p), p)
   said = web.Signal(missing)
   asking = web.Signal(missing)
   title = kindTitle(kind.Name, p)
   count = dict.Get("Count", kind)
   actions = [web.Button(Say("Refresh"), () -> refresh(b), icon = "refresh-cw")]
   if creatable(kind, p)
-    actions = list.Append(web.Button(Say("New"), () -> web.Go("/data/$(kind.Name)/new", p), icon = "plus", style = "primary", key = "M-n"), actions)
+    actions = list.Append(web.Button(Say("New"), () -> web.Go(TenantPath("/data/$(kind.Name)/new", TenantOf(p)), p), icon = "plus", style = "primary", key = "M-n"), actions)
   end
   web.Stack([
     web.Header(title, summary = if value.IsNumber(count) Say("{N} {Kind}", {N: Num(count), Kind: text.Lower(title)}) else missing end, actions = actions),
+    TenantPicker(p, ks),
     web.Spread(() -> chipsOf(facetOf(OkOf(web.Get(facets))), b, kind), web.Input(b.Search, label = Say("Search"), placeholder = Say("Search the texts"), icon = "search", hint = "/", width = 260)),
     (* what is done to the rows checked, and what it asks and answers: nothing high while there is nothing *)
     web.Stack([web.Bulk(b.Checks, bulkOf(kind, p, b, asking, said), say = t -> Say(t)), Question(asking), () -> said1(web.Get(said))], gap = 0),
@@ -213,7 +216,7 @@ defn listPart(kind, p, b, id, fresh, height, dock, search, chip, facets, ks)
   got = listOf(p, kind.Name, b, search, chip, field, value.IsMissing(id) and not fresh)
   l = got.L
   rows = got.Rows
-  table = web.Table(rows, columnsOf(kind, p), height = height, label = kind.Name, key = t -> t.Id, open = t -> web.Go("/data/$(kind.Name)/$(t.Id)", p),
+  table = web.Table(rows, columnsOf(kind, p), height = height, label = kind.Name, key = t -> t.Id, open = t -> web.Go(TenantPath("/data/$(kind.Name)/$(t.Id)", TenantOf(p)), p),
     picked = web.Signal(id), checks = b.Checks, title = t -> thingTitle(kind, t))
   if dock
     table = web.Grow(table)
@@ -221,7 +224,7 @@ defn listPart(kind, p, b, id, fresh, height, dock, search, chip, facets, ks)
   said = web.Signal(missing)
   asking = web.Signal(missing)
   thing = () -> (if fresh {Id: missing} else if value.IsMissing(id) missing else list.FindFirst(t -> t.Id == id, web.Get(rows)) end)
-  back = () -> web.Go("/data/$(kind.Name)", p)
+  back = () -> web.Go(TenantPath("/data/$(kind.Name)", TenantOf(p)), p)
   if dock
     web.Set(site.Detail, () -> editor(thing(), kind, p, l, said, asking, ks, facets).View)
   else if value.IsSome(id) or fresh
@@ -315,7 +318,7 @@ end
 defn deleting(ids, kind, p, b, said, after)
   (** Things of a kind deleted, each once asked; none checked after, the list read again. *)
   for key in ids
-    web.Set(said, Call(api.AdminDelete, {kind: kind.Name, id: key}, p))
+    web.Set(said, Call(api.AdminDelete, WithTenant({kind: kind.Name, id: key}, p), p))
   end
   web.Set(b.Checks, dict.Dict())
   refresh(b)
@@ -417,13 +420,13 @@ defn saving(thing, kind, p, l, said, inputs)
   end
   if value.IsMissing(thing.Id)
     (* a new thing: made, then opened at its address *)
-    made = Call(api.AdminCreate, {kind: kind.Name, Fields: json.Text(changes)}, p)
+    made = Call(api.AdminCreate, WithTenant({kind: kind.Name, Fields: json.Text(changes)}, p), p)
     web.Set(said, made)
     stash(made, creating)
     Again(l, web.Get(l.Args))
     return missing
   end
-  web.Set(said, Call(api.AdminEdit, {kind: kind.Name, id: thing.Id, Fields: json.Text(changes)}, p, base = seen, mine = changes))
+  web.Set(said, Call(api.AdminEdit, WithTenant({kind: kind.Name, id: thing.Id, Fields: json.Text(changes)}, p), p, base = seen, mine = changes))
   Again(l, web.Get(l.Args))
 end
 
@@ -465,7 +468,7 @@ defn editor(thing, kind, p, l, said, asking, ks = [], facets = missing)
     web.Section("$(kindTitle(kind.Name, p)) $(thing.Id)", [fieldRow(x, save, said) for x in inputs]),
   ])
   fresh = value.IsMissing(thing.Id)
-  history = if fresh missing else Call(api.AdminThingHistory, {kind: kind.Name, id: thing.Id}, p) end
+  history = if fresh missing else Call(api.AdminThingHistory, WithTenant({kind: kind.Name, id: thing.Id}, p), p) end
   form = web.Stack([
     if value.IsEmpty(acts) or fresh missing else web.Row([action(a, thing, p, said, asking, l) for a in acts], gap = 6) end,
     Question(asking),
@@ -537,7 +540,7 @@ defn linkLine(x, thing, kind, p, ks)
   target = if value.IsSome(l) l.Kind else if value.IsText(dict.Get("To", f)) f.To else linkedName(f.Name, ks) end
   tk = list.FindFirst(k -> k.Name == target, ks)
   asked = web.Signal(missing)
-  change = () -> web.Set(asked, Call(api.AdminData, {kind: target}, p))
+  change = () -> web.Set(asked, Call(api.AdminData, WithTenant({kind: target}, p), p))
   web.Stack([
     () -> linkShown(web.Get(x.Value), x, l, target, tk, web.Get(asked), f, change),
     () -> picker(web.Get(asked), x, tk, f),
@@ -606,7 +609,7 @@ defn made(r, kind, p)
   if value.IsSome(got) and result.IsOk(got) and value.IsDict(got.Value)
     stash(missing, creating)
     web.Toast(p, Say("Made."))
-    web.Go("/data/$(kind.Name)/$(got.Value.Id)", p)
+    web.Go(TenantPath("/data/$(kind.Name)/$(got.Value.Id)", TenantOf(p)), p)
   end
   missing
 end

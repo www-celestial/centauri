@@ -69,3 +69,23 @@ defn isATranslationATextNotMarkup()
   speak("fr", i18n.Catalog("fr", [["Sign in", bad]]))
   bad in page(p -> signIn(p, "Admin", ""))
 end
+
+defn isTenantPickedByTheAddress()
+  (** The tenant a page reads is in its address; the picker shows only when each tenant has its own database (the
+      kinds have a home), and speaks French. *)
+  speak("fr", missing)
+  bug.Assert(TenantOf({Path: "/jobs?tenant=65537"}) == 65537 and value.IsMissing(TenantOf({Path: "/jobs"})) and value.IsMissing(TenantOf({Path: "/jobs?tenant=x"})), "read")
+  bug.Assert(TenantPath("/data/note?tenant=9", 65540) == "/data/note?tenant=65540" and TenantPath("/data/note?tenant=9", missing) == "/data/note", "written")
+  bug.Assert(value.Equal(WithTenant({kind: "note"}, {Path: "/data/note?tenant=7"}), {kind: "note", Tenant: 7}) and value.Equal(WithTenant({}, {Path: "/data"}), {}), "asked")
+  own = page(p -> TenantPicker(p, [{Name: "note", Home: "tenant"}]))
+  bug.Assert("Lire" in own and "Base de la plateforme" in own, "the picker: $own")
+  shared = page(p -> web.Stack([TenantPicker(p, [{Name: "note"}])]))
+  not ("Lire" in shared)
+end
+
+defn isDatabasesInTheMenuWhenOwn()
+  (** The row of the page « Databases » is in the side bar and the outliner only when each tenant has its own
+      database: the kinds have a home. *)
+  rows = [databasesItem([{Name: "note", Home: "tenant"}], (t, path, n) -> path), databasesItem([{Name: "note"}], (t, path, n) -> path)]
+  value.Equal(rows, [["/databases"], []])
+end

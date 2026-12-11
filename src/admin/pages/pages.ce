@@ -61,7 +61,7 @@ Action(label, endpoint, args = missing, confirm = true) = {Label: label, Endpoin
 own = [{Title: "Dashboard", Path: "/", View: Dashboard}, {Title: "Users", Path: "/users", View: Users}, {Title: "Tenants", Path: "/tenants", View: Tenants},
   {Title: "Events", Path: "/events", View: Events}, {Title: "Issues", Path: "/issues", View: Issues}, {Title: "Log", Path: "/logs", View: Logs}, {Title: "Jobs", Path: "/jobs", View: Jobs},
   {Title: "Webhooks", Path: "/hooks", View: Hooks}, {Title: "Files", Path: "/files", View: Files}, {Title: "Settings", Path: "/settings", View: Settings},
-  {Title: "Data", Path: "/data", View: Data}, {Title: "Audit", Path: "/audit", View: Audit}, {Title: "Keys", Path: "/keys", View: Keys},
+  {Title: "Data", Path: "/data", View: Data}, {Title: "Databases", Path: "/databases", View: Databases}, {Title: "Audit", Path: "/audit", View: Audit}, {Title: "Keys", Path: "/keys", View: Keys},
   {Title: "Flags", Path: "/flags", View: Flags}]
 
 (* The pages reached from another, not in the menu. *)
@@ -175,7 +175,7 @@ end
 
 (* The icon of each page, by its path, as the outliner and the center's tab show it. *)
 pageIcons = [["/", "layout-dashboard"], ["/users", "user"], ["/tenants", "building"], ["/events", "radio"], ["/issues", "bug"], ["/logs", "logs"], ["/jobs", "wrench"],
-  ["/audit", "rotate-ccw-clock"], ["/data", "database"], ["/settings", "settings"], ["/hooks", "webhook"], ["/files", "files"], ["/keys", "key"], ["/flags", "flag"]]
+  ["/audit", "rotate-ccw-clock"], ["/data", "database"], ["/databases", "server-cog"], ["/settings", "settings"], ["/hooks", "webhook"], ["/files", "files"], ["/keys", "key"], ["/flags", "flag"]]
 
 defn iconOf(path)
   (** The icon of a page's path: its own, a kind's for the data of a kind, a page's for the app's own pages. *)
@@ -250,8 +250,8 @@ defn navGroups(p, site, s, ks, dead0, issues = missing)
   dead = if value.IsMissing(dead0) 0 else dead0 end
   page = (title, path, n) -> web.Item(Say(title), icon = iconOf(path), to = path, count = n, key = path)
   out = [web.Group("", [page("Dashboard", "/", missing)]),
-    web.Group(Say("Data"), list.Append(web.Item(Say("All kinds"), icon = "database", to = "/data", key = "/data"),
-      [web.Item(kindTitle(k.Name, p), icon = "box", to = "/data/$(k.Name)", key = "/data/$(k.Name)", count = if value.IsNumber(dict.Get("Count", k)) Num(k.Count) else missing end) for k in apps])),
+    web.Group(Say("Data"), list.Concat(databasesItem(known, page), list.Append(web.Item(Say("All kinds"), icon = "database", to = "/data", key = "/data"),
+      [web.Item(kindTitle(k.Name, p), icon = "box", to = "/data/$(k.Name)", key = "/data/$(k.Name)", count = if value.IsNumber(dict.Get("Count", k)) Num(k.Count) else missing end) for k in apps]))),
     web.Group(Say("People"), [page("Users", "/users", count("Users")), page("Tenants", "/tenants", count("Tenants"))]),
     web.Group(Say("Activity"), [page("Events", "/events", missing), issuesItem(issues), page("Log", "/logs", missing),
       web.Item(Say("Jobs"), icon = "wrench", to = "/jobs", key = "/jobs", count = if dead > 0 Say("{N} failed", {N: Num(dead)}) else missing end, tone = if dead > 0 "Danger" else missing end),
@@ -262,6 +262,12 @@ defn navGroups(p, site, s, ks, dead0, issues = missing)
     return out
   end
   list.Append(web.Group(site.Title, [web.Item(Say(x.Title), icon = "file-text", to = x.Path, key = x.Path) for x in site.More]), out)
+end
+
+defn databasesItem(kinds, made)
+  (** The row of the page « Databases », alone in a list, when each tenant has its own database (the kinds have a
+      home); none with one database for all. made(title, path, count) makes the row. *)
+  if value.IsMissing(list.FindFirst(k -> value.IsText(dict.Get("Home", k)), kinds)) [] else [made("Databases", "/databases", missing)] end
 end
 
 defn issuesItem(x)
@@ -407,7 +413,7 @@ defn outline(p, site, stats, kinds)
       row("Tenants", "/tenants", count("Tenants"))]),
     web.Item(Say("Activity"), icon = "activity", key = "activity", kids = [row("Events", "/events", missing), row("Issues", "/issues", missing), row("Log", "/logs", missing), row("Jobs", "/jobs", missing),
       row("Audit", "/audit", missing)]),
-    web.Item(Say("Data"), icon = "database", key = "/data", to = "/data", kids = data),
+    web.Item(Say("Data"), icon = "database", key = "/data", to = "/data", kids = list.Concat(databasesItem(known, row), data)),
     web.Item(Say("Configuration"), icon = "settings", key = "configuration", kids = [row("Settings", "/settings", missing), row("Webhooks", "/hooks", missing),
       row("Files", "/files", missing), row("Keys", "/keys", missing), row("Flags", "/flags", missing)])]
   if value.IsEmpty(site.More)

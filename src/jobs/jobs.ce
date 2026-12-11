@@ -586,26 +586,26 @@ defn List(state, db, limit = 100, kind = missing)
   result.Ok(out)
 end
 
-adminJobs(r, q) = List(q.State, r.Db, limit = 200, kind = q.Kind)   (* GET /admin/jobs. *)
+adminJobs(r, q) = app.AdminIn(r, dict.Get("Tenant", q), r2 -> List(q.State, r2.Db, limit = 200, kind = q.Kind))   (* GET /admin/jobs: the platform's, or a tenant's. *)
 
-defn adminRetry(r)
-  (** POST /admin/jobs/:id/retry. *)
+defn adminRetry(r, q)
+  (** POST /admin/jobs/:id/retry: a job of the platform's, or of a tenant's. *)
   id = app.IdOf(r.Params.id)
   if value.IsMissing(id)
     return app.Missing()
   end
-  Retry(id, r.Env, by = r.User.Id)?
-  _ = app.Note(r.Env, "job-retried", "Job $id run again.", user = r.User.Id, ip = r.Ip, route = r.Route)
+  app.AdminIn(r, dict.Get("Tenant", q), r2 -> Retry(id, dict.Put("Db", r2.Db, r.Env), by = r.User.Id))?
+  _ = app.Note(r.Env, "job-retried", "Job $id run again.", user = r.User.Id, tenant = dict.Get("Tenant", q), ip = r.Ip, route = r.Route)
   result.Ok(missing)
 end
 
-defn adminCancel(r)
-  (** POST /admin/jobs/:id/cancel. *)
+defn adminCancel(r, q)
+  (** POST /admin/jobs/:id/cancel: a job of the platform's, or of a tenant's. *)
   id = app.IdOf(r.Params.id)
   if value.IsMissing(id)
     return app.Missing()
   end
-  Cancel(id, r.Env, by = r.User.Id)?
-  _ = app.Note(r.Env, "job-cancelled", "Job $id cancelled.", user = r.User.Id, ip = r.Ip, route = r.Route)
+  app.AdminIn(r, dict.Get("Tenant", q), r2 -> Cancel(id, dict.Put("Db", r2.Db, r.Env), by = r.User.Id))?
+  _ = app.Note(r.Env, "job-cancelled", "Job $id cancelled.", user = r.User.Id, tenant = dict.Get("Tenant", q), ip = r.Ip, route = r.Route)
   result.Ok(missing)
 end

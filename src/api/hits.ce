@@ -14,9 +14,9 @@ Marked = check.Record({Text: check.Text(0, 2000), Marks: check.List(check.List(c
 (** A hit of a search: its kind and the label the app gave it, its id, its title (the field that names it) and a
     snippet of the field whose words matched the most, both marked, its score (the higher the better: BM25 on Cepheus
     and SQLite, ts_rank_cd on PostgreSQL, MySQL's relevance), and Path, the address of its page in the app when the
-    app gives one. *)
+    app gives one; Tenant, the tenant whose database holds it, in the admin's search when each tenant has its own. *)
 SearchHit = check.Record({Kind: check.Text(1, 100), Label: check.Text(0, 100), Id: check.Id(), Title: Marked, Snippet: Marked,
-  Score: check.Float(-1e15, 1e15), Path: check.Text(0, 2000, optional = true)})
+  Score: check.Float(-1e15, 1e15), Path: check.Text(0, 2000, optional = true), Tenant: check.Id(optional = true)})
 
 (** The query of a search: Q, the words, as data.Match reads them (words, all of which must match; "a phrase"; a OR
     b; -word; word* for a word typed so far); Kinds, the kinds to search, their names with commas ("invoice,client"),

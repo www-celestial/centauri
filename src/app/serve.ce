@@ -315,8 +315,9 @@ defn requestDb(b, e, user, env)
       app's. When each tenant has its own: a route of the platform's module, the platform's; one of the tenants', the
       database of the user's tenant, held while the request runs (ReleaseTenant), or missing for a request with no
       tenant at a public route (it calls app.ForTenant); a 403 for one signed in without a tenant (a super-admin of
-      none). *)
-  if b.Home == "platform" or not ownsDatabases(env)
+      none). A route of the role super, the platform's administration, is the platform's whatever its module: it
+      reads a tenant's database when it is asked to (AdminIn). *)
+  if b.Home == "platform" or not ownsDatabases(env) or e.Role == api.Super
     return result.Ok({Db: env.Db, Tenant: missing})
   end
   tenant = if value.IsDict(user) dict.Get("Tenant", user) else missing end

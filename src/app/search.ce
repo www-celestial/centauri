@@ -15,6 +15,7 @@ use src/app/data
 use src/api
 use std/bug
 use std/dict
+use std/fiber
 use std/list
 use std/result
 use std/text
@@ -163,17 +164,24 @@ defn foundCount(e, q, r, tenant)
   result.Ok(if value.Len(rows) == 0 0 else rows[1].C end)
 end
 
-defn afterOf(e, c)
-  (** Where the hits of a kind start after a cursor's hit, {S, N, I}: in the order of score down, then of the kinds'
-      names, then of ids (search_after's sort values, its ties broken), past it for its kind, from its score on for a
-      kind after it, below its score for a kind before it. *)
+defn afterOf(e, c, tag = 0)
+  (** Where the hits of a kind (of the tenant tag, when each tenant has its own database) start after a cursor's hit,
+      {S, N, T, I}: in the order of score down, then of the kinds' names, then of the tenants, then of ids
+      (search_after's sort values, its ties broken), past it for its kind and tenant, from its score on for one after
+      it, below its score for one before it. *)
   if value.IsMissing(c)
     return missing
   end
-  {Id: if e.Name == c.N c.I else if e.Name > c.N 0 else lastId end, S: c.S}
+  ct = dict.GetOr("T", 0, c)
+  {Id: if e.Name == c.N and tag == ct c.I else if e.Name > c.N or (e.Name == c.N and tag > ct) 0 else lastId end, S: c.S}
 end
 
-better(a, b) = a.S > b.S or (a.S == b.S and (a.N < b.N or (a.N == b.N and a.I < b.I)))   (* Does hit a come before b. *)
+defn better(a, b)
+  (** Does hit a come before b: score down, then kind, tenant, id. *)
+  ta = dict.GetOr("T", 0, a)
+  tb = dict.GetOr("T", 0, b)
+  a.S > b.S or (a.S == b.S and (a.N < b.N or (a.N == b.N and (ta < tb or (ta == tb and a.I < b.I)))))
+end
 
 defn merged(lists, most)
   (** The hits of several kinds, each list the best first, ranked together: at most most of them. *)
@@ -254,32 +262,88 @@ defn Searched(r, x, entries, across = false, tenant = missing, admin = false)
   found = [e for e in entries if (value.Len(kinds) == 0 or e.Name in kinds) and mayFind(e, r, across)]
   served = list.FindFirst(b -> b.Endpoint.Name == r.Route, r.Env.Served)
   size = if value.IsSome(served) and value.IsDict(served.Endpoint.Out) dict.GetOr("Hits", 20, served.Endpoint.Out) else 20 end
-  lists = []
-  for e in found
-    lists = list.Append(foundOf(e, q, r, t, afterOf(e, c), size + 1)?, lists)
-  end
-  hits = merged(lists, size + 1)
+  each = across and ownsDatabases(r.Env)
+  got = if each listsOfEach(found, q, r, t, c, size + 1)? else listsIn(found, q, r, t, c, size + 1, 0)? end
+  hits = merged(got.Lists, size + 1)
   rows = []
   for h in list.Take(size, hits)
     e = list.FindFirst(y -> y.Name == h.N, found)
-    hit = hitOf(e, h, q, r, admin)?
+    hit = if h.T > 0 hitOfTenant(e, h, q, r, admin)? else hitOf(e, h, q, if each dict.Put("Db", r.Env.Db, r) else r end, admin)? end
     if value.IsSome(hit)
       rows = list.Append(hit, rows)
     end
   end
   out = {Rows: rows}
   if value.IsMissing(c)
-    total = 0
-    for e in found
-      total += foundCount(e, q, r, t)?
-    end
-    out.Total = total
+    out.Total = got.Total
   end
   if value.Len(hits) > size
     last = hits[size]
-    out.After = seal({Q: q, K: kinds, S: last.S, N: last.N, I: last.I}, e0, r.User, r.Env)
+    out.After = seal({Q: q, K: kinds, S: last.S, N: last.N, T: last.T, I: last.I}, e0, r.User, r.Env)
   end
   result.Ok(out)
+end
+
+defn listsIn(found, q, r, t, c, limit, tag)
+  (** The hits of each kind of found in r.Db, each the best first, each hit with T, its tenant when each tenant has
+      its own database (tag), else 0; and their Total: an Ok of {Lists, Total}. *)
+  lists = []
+  total = 0
+  for e in found
+    l = foundOf(e, q, r, t, afterOf(e, c, tag), limit)?
+    lists = list.Append([dict.Put("T", tag, h) for h in l], lists)
+    if value.IsMissing(c)
+      total += foundCount(e, q, r, t)?
+    end
+  end
+  result.Ok({Lists: lists, Total: total})
+end
+
+defn listsOfEach(found, q, r, t, c, limit)
+  (** listsIn across the databases when each tenant has its own (Elasticsearch's query-then-fetch: each shard's best
+      hits, merged by score): the kinds of the platform's in its database, those of the tenants' in each tenant's (of
+      t when given), TenantsAtOnce at a time. *)
+  homes = r.Env.App.Homes
+  mine = [e for e in found if dict.GetOr(e.Name, "tenant", homes) == "platform"]
+  theirs = [e for e in found if dict.GetOr(e.Name, "tenant", homes) != "platform"]
+  out = listsIn(mine, q, dict.Put("Db", r.Env.Db, r), t, c, limit, 0)?
+  if value.Len(theirs) == 0
+    return result.Ok(out)
+  end
+  if value.IsSome(t)
+    db = HoldTenant(t, r.Env)?
+    got = listsIn(theirs, q, dict.Put("Db", db, r), missing, c, limit, t)
+    ReleaseTenant(t, r.Env)
+    g = got?
+    return result.Ok({Lists: list.Concat(out.Lists, g.Lists), Total: out.Total + g.Total})
+  end
+  tally = fiber.Table(1)
+  fiber.Remember("out", out, 1e300, tally)
+  EachTenant(r.Env, (tenant, db) -> listsIn(theirs, q, dict.Put("Db", db, r), missing, c, limit, tenant.Id) then result.MapOk(g -> listsKept(g, tally)))?
+  result.Ok(fiber.Recall("out", 0, tally))
+end
+
+defn listsKept(g, tally)
+  (** A tenant's lists and total added to the others', in tally. *)
+  was = fiber.Recall("out", 0, tally)
+  fiber.Remember("out", {Lists: list.Concat(was.Lists, g.Lists), Total: was.Total + g.Total}, 1e300, tally)
+  missing
+end
+
+defn hitOfTenant(e, h, q, r, admin)
+  (** hitOf for a hit of a tenant's database (h.T), held while it is read, with its Tenant; the admin's path of it
+      names the tenant (/data/memo/65536?tenant=65540), as the admin's pages read it. *)
+  db = HoldTenant(h.T, r.Env)?
+  got = hitOf(e, h, q, dict.Put("Db", db, r), admin)
+  ReleaseTenant(h.T, r.Env)
+  hit = got?
+  if value.IsMissing(hit)
+    return result.Ok(hit)
+  end
+  if admin and value.IsText(dict.Get("Path", hit))
+    hit.Path = "$(hit.Path)?tenant=$(h.T)"   (* the admin's page of the thing, reading that tenant's database *)
+  end
+  result.Ok(dict.Put("Tenant", h.T, hit))
 end
 
 defn adminSearch(r, x)

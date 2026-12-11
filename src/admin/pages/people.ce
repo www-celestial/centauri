@@ -212,6 +212,7 @@ defn Tenant(p)
     web.Header(Say("Tenant {Id}", {Id: id}), actions = [web.Button(Say("Tenants"), () -> web.Go("/tenants", p), icon = "arrow-left")]),
     () -> shownReply(web.Get(web.Get(got)), t -> web.Stack([
       web.Row([web.Text(t.Tenant.Name, font = "strong"), web.Text(Say("since {Time}", {Time: Local(t.Tenant.Created)}), color = gray), web.Text(Say("{N} members", {N: Num(value.Len(t.Members))}), color = gray)], gap = 12),
+      tenantDatabase(t.Tenant, p),
       web.Stack([web.Row([web.Link(m.Email, "/users/$(m.User)"), web.Text(m.Name, color = gray), roleField(id, m, p, said, again)], gap = 8) for m in t.Members], gap = 4),
     ], gap = 8), "…"),
     web.Row([Label(Say("Add user id"), width = 100), web.Input(user, label = Say("User id to add"), width = 110), Label(Say("roles"), width = 40),
@@ -220,6 +221,16 @@ defn Tenant(p)
       web.Input(invited, label = Say("Roles of the invitation"), width = 160), web.Button(Say("Invite by mail"), invite)], gap = 8, wrap = true),
     () -> said1(web.Get(said)),
   ], gap = 8)
+end
+
+defn tenantDatabase(t, p)
+  (** Where a tenant's data is, when each tenant has its own database: its URL, its state, a link to the page
+      « Databases » and its data read; nothing with one database for all. *)
+  if not value.IsText(dict.Get("Database", t))
+    return missing
+  end
+  web.Row([Label(Say("Database")), web.Link(t.Database, "/databases"), web.Text(databaseState(t.State), color = gray),
+    web.Button(Say("Read its data"), () -> web.Go(TenantPath("/data", t.Id), p))], gap = 8, wrap = true)
 end
 
 defn roleField(tenant, m, p, said, again)

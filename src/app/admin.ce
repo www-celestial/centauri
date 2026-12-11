@@ -194,13 +194,24 @@ defn titleOf(k)
   if value.IsMissing(first) missing else first.Key end
 end
 
-defn adminKinds(r)
+defn adminKinds(r, q)
+  (** The kinds of the app, each with how many things it has: when each tenant has its own database, each with its
+      Home (platform, tenant, both), those of the platform's counted there, those of the tenants' in the database of
+      q.Tenant (none counted without it). *)
   rules = r.Env.App.Rules
-  out = [kindRow(k, "centauri", rules, r.Db) for k in Kinds]
+  tenant = dict.Get("Tenant", q)
+  own = ownsDatabases(r.Env)
+  db = if own and value.IsSome(tenant) HoldTenant(tenant, r.Env)? else r.Db end
+  dbOf = k -> if not own r.Db else if dict.GetOr(dict.Get("name", k), "tenant", r.Env.App.Homes) == "platform" r.Env.Db else if value.IsSome(tenant) db else missing end
+  out = [kindRow(k, "centauri", rules, dbOf(k)) for k in Kinds]
   for m in r.Env.App.Modules
-    out = list.Concat(out, [kindRow(k, m.Name, rules, r.Db) for k in m.Kinds])
+    out = list.Concat(out, [kindRow(k, m.Name, rules, dbOf(k)) for k in m.Kinds])
   end
-  out
+  if own and value.IsSome(tenant)
+    ReleaseTenant(tenant, r.Env)
+  end
+  (* each kind's home, when each tenant has its own database: the pages ask a tenant for those of the tenants' *)
+  result.Ok(if own [dict.Put("Home", dict.GetOr(x.Name, "tenant", r.Env.App.Homes), x) for x in out] else out end)
 end
 
 defn kindNamed(name, env)
@@ -238,6 +249,45 @@ defn adminData(r, q)
   if value.IsMissing(kind)
     return Missing(message = "There is no kind $(r.Params.kind) declared with app.Kind.")
   end
+  adminIn(r, kind, dict.Get("Tenant", q), r2 -> dataPage(r2, q, kind))
+end
+
+defn adminIn(r, kind, tenant, fn)
+  (** fn(r2), r2 the request with the Db where the admin reads and writes a kind: with one database for all, the
+      request's; when each tenant has its own, for a kind of the platform's (or of both, without a tenant), the
+      platform's; for one of the tenants', the database of the tenant chosen, held while fn runs, and a 422 "Choose a
+      tenant." without one. *)
+  if not ownsDatabases(r.Env)
+    return fn(r)
+  end
+  home = dict.GetOr(dict.Get("name", kind), "tenant", r.Env.App.Homes)
+  if home == "platform" or (home == "both" and value.IsMissing(tenant))
+    return fn(dict.Put("Db", r.Env.Db, r))
+  end
+  if value.IsMissing(tenant)
+    return Fail(422, "Choose a tenant.", fields = {Tenant: "The things of $(dict.Get("name", kind)) are in the database of each tenant: choose one."})
+  end
+  db = HoldTenant(tenant, r.Env)?
+  out = fn(dict.Put("Db", db, r))
+  ReleaseTenant(tenant, r.Env)
+  out
+end
+
+defn AdminIn(r, tenant, fn)
+  (** fn(r2) for an admin's page of a module (its jobs, its images), r2.Db the database it reads: with one database for
+      all, the app's, every tenant's; when each tenant has its own, the database of tenant, held while fn runs, or the
+      platform's without one: adminJobs(r, q) = app.AdminIn(r, dict.Get("Tenant", q), r2 -> List(q.State, r2.Db)). *)
+  if not ownsDatabases(r.Env) or value.IsMissing(tenant)
+    return fn(dict.Put("Db", r.Env.Db, r))
+  end
+  db = HoldTenant(tenant, r.Env)?
+  out = fn(dict.Put("Db", db, r))
+  ReleaseTenant(tenant, r.Env)
+  out
+end
+
+defn dataPage(r, q, kind)
+  (** adminData's page, r.Db the database of the kind. *)
   field = listedBy(kind)
   fields = dict.GetOr("fields", {}, kind)
   wanted = []
@@ -346,13 +396,19 @@ defn linksOf(thing, kind, env, db, seen0)
   {Links: out, Seen: seen}
 end
 
-defn adminFacets(r)
+defn adminFacets(r, q)
   (** The fields of a kind of at most 12 values (texts and flags, not secret, not unique, not the copy of a search),
-      each with its values and how many things have each, the most common first. *)
+      each with its values and how many things have each, the most common first; in the database of q.Tenant when
+      each tenant has its own (adminIn). *)
   kind = kindNamed(r.Params.kind, r.Env)
   if value.IsMissing(kind)
     return Missing(message = "There is no kind $(r.Params.kind) declared with app.Kind.")
   end
+  adminIn(r, kind, dict.Get("Tenant", q), r2 -> facetsOf(r2, kind))
+end
+
+defn facetsOf(r, kind)
+  (** adminFacets' fields, r.Db the database of the kind. *)
   out = []
   for p in dict.Pairs(dict.GetOr("fields", {}, kind))
     f = p.Value
@@ -366,24 +422,32 @@ defn adminFacets(r)
   result.Ok(out)
 end
 
-defn adminThingHistory(r)
+defn adminThingHistory(r, q)
   (** The changes the administration made to a thing, the newest first, from the events of the history: when, which,
-      the fields named, and who (his name, else his address). *)
+      the fields named, and who (his name, else his address). When each tenant has its own database, a thing of a kind
+      of the tenants' is one of q.Tenant's (a 422 without it), whose events name it. *)
   id = IdOf(r.Params.id)
-  if value.IsMissing(kindNamed(r.Params.kind, r.Env)) or value.IsMissing(id)
+  kind = kindNamed(r.Params.kind, r.Env)
+  if value.IsMissing(kind) or value.IsMissing(id)
     return Missing()
   end
+  tenant = dict.Get("Tenant", q)
+  mine = ownsDatabases(r.Env) and dict.GetOr(dict.Get("name", kind), "tenant", r.Env.App.Homes) != "platform"
+  if mine and value.IsMissing(tenant) and dict.GetOr(dict.Get("name", kind), "tenant", r.Env.App.Homes) == "tenant"
+    return Fail(422, "Choose a tenant.", fields = {Tenant: "The things of $(r.Params.kind) are in the database of each tenant: choose one."})
+  end
   head = "$(r.Params.kind) $id:"
-  rows = data.Find(4, (e, at, k, d) -> {Where: [[e, Event.At, at], [e, Event.Kind, k], [e, Event.Detail, d], data.Prefix(d, head),
-    data.In(k, ["data-created", "data-edited", "data-deleted"])], Give: {Id: e, At: at, Kind: k, Detail: d}, Sort: [data.Desc(at), data.Desc(e)], Limit: 50}, r.Db)?
+  whose = (e) -> if mine and value.IsSome(tenant) [[e, Event.Tenant, tenant]] else [] end
+  rows = data.Find(4, (e, at, k, d) -> {Where: list.Concat([[e, Event.At, at], [e, Event.Kind, k], [e, Event.Detail, d], data.Prefix(d, head),
+    data.In(k, ["data-created", "data-edited", "data-deleted"])], whose(e)), Give: {Id: e, At: at, Kind: k, Detail: d}, Sort: [data.Desc(at), data.Desc(e)], Limit: 50}, r.Env.Db)?
   users = kindNamed("centauri_user", r.Env)
   out = []
   for x in rows
-    w = withWho(x, r.Db)
+    w = withWho(x, r.Env.Db)
     row = {At: x.At, Kind: x.Kind, Fields: named(text.Slice(value.Len(head) + 1, value.Len(x.Detail), x.Detail)), Who: ""}
     if value.IsNumber(dict.Get("User", w))
       row.User = w.User
-      u = if value.IsSome(users) data.Get(users, w.User, r.Db) else result.Err({Message: "no users"}) end
+      u = if value.IsSome(users) data.Get(users, w.User, r.Env.Db) else result.Err({Message: "no users"}) end
       row.Who = if result.IsOk(u) and value.IsDict(u.Value) and value.IsText(dict.Get("Name", u.Value)) and u.Value.Name != "" u.Value.Name
         else if result.IsOk(u) and value.IsDict(u.Value) and value.IsText(dict.Get("Email", u.Value)) u.Value.Email else "#$(w.User)" end
     end
@@ -458,16 +522,21 @@ defn adminCreate(r, x)
   if value.IsMissing(kind)
     return Missing(message = "There is no kind $(r.Params.kind) of the app to make a thing of.")
   end
+  adminIn(r, kind, dict.Get("Tenant", x), r2 -> created(r2, x, kind))
+end
+
+defn created(r, x, kind)
+  (** adminCreate's thing, r.Db the database of the kind. *)
   fields = shaped(x.Fields, kind, r.Params.kind)?
   if value.Len(fields) == 0
     return Fail(422, "Check the fields.", fields = {Fields: "Give at least one field."})
   end
   id = data.Insert(kind, fields, r.Db, by = r.User.Id, why = r.Why)?
-  _ = Note(r.Env, "data-created", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(fields))).", user = r.User.Id, ip = r.Ip, route = r.Route)
+  _ = Note(r.Env, "data-created", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(fields))).", user = r.User.Id, tenant = whoseThing(r, x), ip = r.Ip, route = r.Route)
   result.Ok(withLinks([[id, data.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
 end
 
-defn adminDelete(r)
+defn adminDelete(r, q)
   (** DELETE /admin/data/:kind/:id: a thing of a kind of the app deleted, as data.Delete: a link to it that refuses
       (onDelete) and the rules may refuse it, a conflict (409) that says why. The thing stays in the history. *)
   kind = ownKind(r.Params.kind, r.Env)
@@ -475,6 +544,11 @@ defn adminDelete(r)
   if value.IsMissing(kind) or value.IsMissing(id)
     return Missing()
   end
+  adminIn(r, kind, dict.Get("Tenant", q), r2 -> deleted(r2, q, kind, id))
+end
+
+defn deleted(r, q, kind, id)
+  (** adminDelete's deletion, r.Db the database of the kind. *)
   thing = data.Get(kind, id, r.Db)?
   if value.IsMissing(thing) or value.Len(thing) == 0
     return Missing()
@@ -483,7 +557,7 @@ defn adminDelete(r)
   if result.IsErr(done)
     return Fail(409, dict.GetOr("Message", "The database refused it.", done.Error))
   end
-  _ = Note(r.Env, "data-deleted", "$(r.Params.kind) $id: deleted.", user = r.User.Id, ip = r.Ip, route = r.Route)
+  _ = Note(r.Env, "data-deleted", "$(r.Params.kind) $id: deleted.", user = r.User.Id, tenant = whoseThing(r, q), ip = r.Ip, route = r.Route)
   result.Ok({Id: id})
 end
 
@@ -498,6 +572,11 @@ defn adminEdit(r, x)
   if value.IsMissing(kind) or value.IsMissing(id)
     return Missing()
   end
+  adminIn(r, kind, dict.Get("Tenant", x), r2 -> edited(r2, x, kind, id))
+end
+
+defn edited(r, x, kind, id)
+  (** adminEdit's change, r.Db the database of the kind. *)
   thing = data.Get(kind, id, r.Db)?
   if value.IsMissing(thing) or value.Len(thing) == 0
     return Missing()
@@ -511,6 +590,8 @@ defn adminEdit(r, x)
   else
     data.Update(kind, id, changed, r.Db, by = r.User.Id, why = r.Why)?
   end
-  _ = Note(r.Env, "data-edited", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(changed))).", user = r.User.Id, ip = r.Ip, route = r.Route)
+  _ = Note(r.Env, "data-edited", "$(r.Params.kind) $id: $(text.Join(", ", dict.Keys(changed))).", user = r.User.Id, tenant = whoseThing(r, x), ip = r.Ip, route = r.Route)
   result.Ok(withLinks([[id, data.Get(kind, id, r.Db)?]], kind, r.Env, r.Db)[1])
 end
+
+whoseThing(r, x) = if ownsDatabases(r.Env) dict.Get("Tenant", x) else missing end   (* The tenant an admin's change names in its event, when each has its own database. *)

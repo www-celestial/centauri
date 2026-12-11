@@ -493,3 +493,22 @@ defn isUploadCutThenGoneOn()
 end
 
 isFuzzed() = apptest.Fuzz(App, cases = 2)?
+
+defn isAdminShownOfTenant()
+  (** When each tenant has its own database, the admin sees a tenant's images when it chooses it, the platform's
+      else; makes their variants again, deletes one, in that tenant's database. *)
+  t = apptest.Start(App, settings = {TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  p = up(a, photo)?
+  t.RunJobs()?
+  s = t.Super()?
+  bug.Assert(value.Len(s.Call(ai.AdminImages)?) == 0, "none on the platform")
+  rows = s.Call(ai.AdminImages, {Tenant: a.Tenant})?
+  bug.Assert(value.Len(rows) == 1 and rows[1].Id == p.Id and rows[1].State == "ready", "the tenant's: $rows")
+  s.Call(ai.AdminImageAgain, {id: p.Id, Tenant: a.Tenant})?
+  bug.Assert(s.Call(ai.AdminImages, {Tenant: a.Tenant})?[1].State == "waiting", "waiting again")
+  t.RunJobs()?
+  s.Call(ai.AdminImageDelete, {id: p.Id, Tenant: a.Tenant})?
+  t.RunJobs()?
+  value.Len(s.Call(ai.AdminImages, {Tenant: a.Tenant})?) == 0
+end

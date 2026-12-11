@@ -39,10 +39,11 @@ end
       Get("/invoices/:id").Method --> "GET" *)
 Get(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("GET", path, missing, query, out, role, name, limit, about)
 
-(** A POST endpoint: body, the shape of its JSON body. It answers 201 when it has a body, else 200.
+(** A POST endpoint: body, the shape of its JSON body; query, of its query string, as Get's. It answers 201 when it has
+    a body, else 200.
 
       Post("/invoices", role = "member").Role --> "member" *)
-Post(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("POST", path, body, missing, out, role, name, limit, about)
+Post(path, body = missing, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("POST", path, body, query, out, role, name, limit, about)
 
 (** A PUT endpoint: body replaces what the path names.
 
@@ -54,10 +55,10 @@ Put(path, body = missing, out = missing, role = Signed, name = missing, limit = 
       Patch("/notes/:id").Method --> "PATCH" *)
 Patch(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("PATCH", path, body, missing, out, role, name, limit, about)
 
-(** A DELETE endpoint.
+(** A DELETE endpoint: query, the shape of its query string, as Get's.
 
       Delete("/notes/:id").Method --> "DELETE" *)
-Delete(path, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("DELETE", path, missing, missing, out, role, name, limit, about)
+Delete(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("DELETE", path, missing, query, out, role, name, limit, about)
 
 (** A POST endpoint that takes a file as its body, of one of these media types and at most most bytes, its name in the
     query (?name=scan.pdf). Centauri reads the body in pieces as it comes, never whole, checks its type by its first

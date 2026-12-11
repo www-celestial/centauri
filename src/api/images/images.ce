@@ -11,11 +11,12 @@ ImageRow = check.Record({Id: check.Id(), Kind: check.Text(1, 100), Tenant: check
   Variants: check.Int(0), BlurHash: check.Text(0, 100), Link: check.Text(0, 2000)})
 
 (** The images of the app, the latest first, of a kind or a state when given. *)
-AdminImages = api.Get("/admin/images", query = check.Record({Kind: check.Text(1, 100, optional = true), State: check.Text(1, 20, optional = true)}),
+AdminImages = api.Get("/admin/images", query = check.Record({Kind: check.Text(1, 100, optional = true), State: check.Text(1, 20, optional = true),
+  Tenant: check.Id(optional = true)}),
   out = check.List(ImageRow, 0, 200), role = api.Super, about = "The images and their variants.")
 
 (** An image's variants made again (after a change of ImageWidths or ImageFormats, or a job that died). *)
-AdminImageAgain = api.Post("/admin/images/:id/again", role = api.Super, about = "Makes the variants of an image again.")
+AdminImageAgain = api.Post("/admin/images/:id/again", query = check.Record({Tenant: check.Id(optional = true)}), role = api.Super, about = "Makes the variants of an image again.")
 
 (** An image deleted, its variants too. *)
-AdminImageDelete = api.Delete("/admin/images/:id", role = api.Super, about = "Deletes an image and its variants.")
+AdminImageDelete = api.Delete("/admin/images/:id", query = check.Record({Tenant: check.Id(optional = true)}), role = api.Super, about = "Deletes an image and its variants.")

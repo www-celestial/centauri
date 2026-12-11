@@ -182,7 +182,13 @@ defn adminTenant(r)
   end
   rows = data.Find(4, (m, u, e, n) -> {Where: [[m, Member.Tenant, id], [m, Member.User, u], [u, User.Email, e], [u, User.Name, n]],
     Give: {Member: m, User: u, Email: e, Name: n}, Sort: [e, m]}, r.Db)?
-  {Tenant: {Id: id, Name: dict.GetOr("Name", "", t), Created: t.Created}, Members: [dict.Put("Roles", data.Get(Member, x.Member, r.Db)?.Roles, x) for x in rows]}
+  row = {Id: id, Name: dict.GetOr("Name", "", t), Created: t.Created}
+  if dict.GetOr("TenantDatabases", "shared", r.Settings) == "own"
+    (* its database, a link to the page « Databases » *)
+    row.Database = app.DatabaseUrlOf(dict.Put("Id", id, t), r.Env)
+    row.State = dict.GetOr("State", "ready", t)
+  end
+  {Tenant: row, Members: [dict.Put("Roles", data.Get(Member, x.Member, r.Db)?.Roles, x) for x in rows]}
 end
 
 defn adminRoles(r, x)

@@ -44,9 +44,11 @@ refusedLive(message) = result.Err({Kind: "live", Message: message})   (* The Err
 
 defn Request(e, x)
   (** The method, the path and the body of a call of an endpoint with x: the parameters of its path taken from x by their
-      names, the rest the query of a GET or a DELETE, or the JSON body of the others.
+      names, the rest the query of a GET or a DELETE, or the JSON body of the others (but for the fields their query
+      names, if they have one).
 
         Request(api.Get("/notes/:id"), {id: 7}).Path --> "/notes/7"
+        Request(api.Post("/jobs/:id/retry", query = check.Record({Tenant: check.Id()})), {id: 7, Tenant: 9}).Path --> "/jobs/7/retry?Tenant=9"
         Request(api.Get("/notes", query = missing), {Q: "a b"}).Path --> "/notes?Q=a%20b" *)
   rest = if value.IsDict(x) x else {} end
   path = e.Path
@@ -55,11 +57,16 @@ defn Request(e, x)
     path = text.Replace(":$name", encode.UrlEncode(if value.IsMissing(v) "" else value.Text(v) end), path)
     rest = dict.Drop(name, rest)
   end
+  queried = xs -> text.Join("&", ["$(p.Key)=$(encode.UrlEncode(value.Text(p.Value)))" for p in dict.Pairs(xs) if not value.IsMissing(p.Value) and not value.IsArray(p.Value) and not value.IsDict(p.Value)])
   if e.Method == "GET" or e.Method == "DELETE"
-    q = text.Join("&", ["$(p.Key)=$(encode.UrlEncode(value.Text(p.Value)))" for p in dict.Pairs(rest) if not value.IsMissing(p.Value) and not value.IsArray(p.Value) and not value.IsDict(p.Value)])
+    q = queried(rest)
     return {Method: e.Method, Path: if q == "" path else "$path?$q" end, Body: ""}
   end
-  {Method: e.Method, Path: path, Body: if value.IsMissing(e.In) and value.Len(rest) == 0 "" else json.Text(rest) end}
+  (* a POST, PUT or PATCH with a query too: the fields its query names go there, the rest in its body *)
+  asked = if value.IsDict(e.Query) dict.Keys(dict.GetOr("Fields", {}, e.Query)) else [] end
+  q = queried(dict.Dict([p for p in dict.Pairs(rest) if p.Key in asked]))
+  rest = dict.Dict([p for p in dict.Pairs(rest) if not (p.Key in asked)])
+  {Method: e.Method, Path: if q == "" path else "$path?$q" end, Body: if value.IsMissing(e.In) and value.Len(rest) == 0 "" else json.Text(rest) end}
 end
 
 defn asked(query)

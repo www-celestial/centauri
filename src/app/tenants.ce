@@ -6,6 +6,7 @@
    process. With one database for all (shared, the default), a tenant's database is that one, and no pool exists. *)
 use src/app/data
 use deps/www-celestial/cepheus/cesia/cepheus
+use std/date
 use std/dict
 use std/fiber
 use std/list
@@ -192,6 +193,8 @@ defn entered(tenant, env, hold, screens = 0)
       if value.IsSome(outcome) and result.IsErr(outcome)
         return outcome
       end
+    else if dict.Get("Moving", e) == true
+      return result.Err({Kind: "api", Status: 503, Message: "This space is being moved: try again in a moment."})
     else
       e.Used = env.Now()
       e.Running = e.Running + hold
@@ -218,7 +221,7 @@ defn tenantOpened(tenant, env)
   entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing, Until: missing}
   platform = platformUrl(s)
   if value.IsMissing(platform)
-    entry.Db = forkOf(t.Id, env)?
+    entry.Db = forkAt(databaseUrlOf(t, env), env)?
     return migratedEntry(entry, t, env)
   end
   url = if value.IsText(dict.Get("Database", t)) t.Database else TenantUrl(platform, t.Id) end
@@ -277,16 +280,22 @@ defn forksOf(env)
   if value.IsMissing(f) {} else f end
 end
 
-defn forkOf(id, env)
-  (** A tenant's fork in memory, made at its first open and kept for the process: closed and opened again, it holds
-      what was written. *)
-  if dict.Has("$id", forksOf(env))
-    return result.Ok(forksOf(env)["$id"])
+defn forkAt(url, env)
+  (** A tenant's fork in memory by its URL (fork:/t-<id>, or fork://<name>/t-<id> once moved), made at its first open
+      and kept for the process: closed and opened again, it holds what was written. *)
+  if dict.Has(url, forksOf(env))
+    return result.Ok(forksOf(env)[url])
   end
   db = data.Fork(data.Empty, KindsOf(env.App, "tenant"), migrations = ChangesOf(env.App, "tenant"), outside = true)?
-  fiber.Remember("tenants.forks", dict.Put("$id", db, forksOf(env)), 1e300, env.Own)
+  fiber.Remember("tenants.forks", dict.Put(url, db, forksOf(env)), 1e300, env.Own)
   result.Ok(db)
 end
+
+databaseUrlOf(t, env) = if value.IsText(dict.Get("Database", t)) t.Database else TenantUrl(platformUrl(env.Settings), t.Id) end   (* Where a tenant's database is. *)
+
+DatabaseUrlOf(t, env) = databaseUrlOf(t, env)   (* The URL of a tenant's database, t its thing with Id: its Database, else where TenantUrl puts it. *)
+
+isForkUrl(url) = text.StartsWith("fork:", url)   (* The URL of a fork, without a server. *)
 
 defn dispatched(e, env)
   (** An entry just opened, its jobs' dispatcher started when the process runs jobs (jobs.Work gives the pool how):
@@ -487,11 +496,8 @@ defn DropTenantDb(tenant, env)
   s = env.Settings
   platform = platformUrl(s)
   if value.IsMissing(platform)
-    forks = forksOf(env)
-    if dict.Has(key, forks)
-      fiber.Remember("tenants.forks", dict.Drop(key, forks), 1e300, env.Own)
-      data.Close(forks[key])
-    end
+    t = tenantRead(id, env)
+    droppedAt(if result.IsOk(t) databaseUrlOf(t.Value, env) else TenantUrl(missing, id) end, env)?
     return result.Ok(missing)
   end
   t = tenantRead(id, env)
@@ -536,7 +542,7 @@ defn tenantDirect(id, url, env)
       the caller closes. *)
   s = env.Settings
   if value.IsMissing(platformUrl(s))
-    return forkOf(id, env)
+    return forkAt(if value.IsText(url) url else TenantUrl(missing, id) end, env)
   end
   data.Open(url, KindsOf(env.App, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
     migrations = ChangesOf(env.App, "tenant"), outside = true)
@@ -610,4 +616,283 @@ defn visited(env, fn, id)
     return ran
   end
   ran.Value
+end
+
+(* ---- The page « Databases »: each tenant's database, opened or closed now, moved to another server *)
+
+defn TenantDatabaseRows(env, search = missing, limit = 50, after = missing)
+  (** A page of the tenants' databases, by tenant, after the row after, at most limit, those whose name starts with
+      search: {Tenant, Name, Database, State, Open, Used, Size, Backup, Schema, WakeAt}; Open, whether this process has
+      it open; Used, its last use (this process's when open, else its server's); Size (bytes) and Backup (an ISO time,
+      or "never") from its server (cepheus db list details), none without one. An Ok of the rows. *)
+  kind = tenantKind(env.App)
+  if not ownsDatabases(env) or value.IsMissing(kind)
+    return result.Ok([])
+  end
+  named = if value.IsText(search) and search != "" (t, s) -> [[t, kind.Search, s], data.Prefix(s, text.Lower(search))] else (t, s) -> [] end
+  rows = data.Find(3, (t, c, s) -> {Where: list.Concat([[t, kind.Created, c]], named(t, s)), Give: {Id: t}, Sort: [t], Limit: limit,
+    After: if value.IsDict(after) {Id: after.Tenant} else missing end}, env.Db)?
+  pool = poolOf(env)
+  servers = ServerDatabases(env)
+  out = []
+  for row in rows
+    t = dict.Put("Id", row.Id, data.Get(kind, row.Id, env.Db)?)
+    url = databaseUrlOf(t, env)
+    e = dict.GetOr("$(row.Id)", missing, pool)
+    open = value.IsDict(e) and not dict.Has("Opening", e)
+    x = {Tenant: row.Id, Name: dict.GetOr("Name", "", t), Database: url, State: dict.GetOr("State", "ready", t), Open: open}
+    there = dict.GetOr(url, {}, servers)
+    used = if open e.Used else dict.Get("Used", there) end
+    if value.IsNumber(used)
+      x.Used = used
+    end
+    for f in ["Size", "Backup", "Schema", "WakeAt"]
+      v = if dict.Has(f, there) there[f] else dict.Get(f, t) end
+      if value.IsSome(v)
+        x[f] = v
+      end
+    end
+    out = list.Append(x, out)
+  end
+  result.Ok(out)
+end
+
+defn ServerDatabases(env)
+  (** The databases of the servers of the tenants, by URL, each {Used, Size, Backup} as cepheus db list details gives
+      them (CepheusAdminToken): the platform's server, and each other one a tenant was moved to. {} without a server; a
+      server that doesn't answer is logged and left out. *)
+  s = env.Settings
+  platform = platformUrl(s)
+  if value.IsMissing(platform)
+    return {}
+  end
+  kind = tenantKind(env.App)
+  bases = [platform]
+  moved = data.Find(2, (t, d) -> {Where: [[t, kind.Database, d]], Give: {Url: d}}, env.Db)
+  for row in if result.IsOk(moved) moved.Value else [] end
+    if serverOf(row.Url) != serverOf(platform) and not list.Any([serverOf(b) == serverOf(row.Url) for b in bases])
+      bases = list.Append(row.Url, bases)
+    end
+  end
+  out = {}
+  for base in bases
+    admin = cepheus.Connect(base, [], token = s.CepheusAdminToken, ca = dict.Get("CepheusCa", s))
+    got = if result.IsOk(admin) cepheus.ListDatabases(admin.Value) else admin end
+    if result.IsOk(admin)
+      cepheus.Close(admin.Value)
+    end
+    if result.IsErr(got)
+      log.Warn("tenants: a server doesn't list its databases", {Server: serverOf(base), Error: dict.GetOr("Message", "", got.Error)})
+    else
+      for p in dict.Pairs(got.Value)
+        parts = text.Split(".", p.Key)
+        if value.Len(parts) >= 3 and parts[1] == "db"
+          name = text.Join(".", list.Take(value.Len(parts) - 2, list.Skip(1, parts)))
+          field = parts[value.Len(parts)]
+          url = TenantUrlNamed(base, name)
+          one = dict.GetOr(url, {}, out)
+          if field == "size"
+            one.Size = text.Number(p.Value)
+          else if field == "last_backup"
+            one.Backup = p.Value
+          else if field == "last_use"
+            parsed = date.Parse(p.Value)
+            if result.IsOk(parsed) and value.IsNumber(parsed.Value)
+              one.Used = parsed.Value
+            end
+          end
+          out = dict.Put(url, one, out)
+        end
+      end
+    end
+  end
+  out
+end
+
+serverOf(url) = text.Join("/", list.Take(3, text.Split("/", text.Split("?", url)[1])))   (* The server of a URL: cepheus://host:port. *)
+
+defn TenantUrlNamed(base, name)
+  (** The URL of the database name on the server of base, base's query kept. *)
+  parts = text.Split("?", base)
+  query = if value.Len(parts) > 1 "?$(text.Join("?", list.Skip(1, parts)))" else "" end
+  "$(serverOf(base))/$name$query"
+end
+
+defn CloseTenant(tenant, env)
+  (** A tenant's database closed now in this process (the page « Databases »), as the closer closes it: its next job's
+      time kept (WakeAt), its entry out of the pool, its connections closed. A 409 while a request, a job or a live
+      screen holds it. An Ok of whether it was open. *)
+  key = "$(idOf(tenant))"
+  pool = poolOf(env)
+  e = dict.GetOr(key, missing, pool)
+  if not value.IsDict(e) or dict.Has("Opening", e)
+    return result.Ok(false)
+  end
+  if e.Running > 0 or e.Screens > 0
+    return Fail(409, "This space is in use: it closes once nothing holds it.")
+  end
+  wakeKept(e, env)
+  poolKept(dict.Drop(key, poolOf(env)), env)
+  closed(e, env)
+  result.Ok(true)
+end
+
+defn MovingTenant(tenant, to, env)
+  (** A move of a tenant's database asked (the page « Databases »): to, the URL of a database of the other server that
+      CepheusAdminToken reads, as APP_DATABASE_URL names the platform's (its path becomes the tenant's t-<id>); without
+      a server, fork://<name>. An Ok of {Url, Ops}: the URL its database will have, and the facts that make its State
+      moving, to write with the job that moves it (MoveTenantDb). A 422 for a To of another kind, a 409 for a tenant
+      that is not ready or whose database is there already. *)
+  if not ownsDatabases(env)
+    return Fail(409, "The tenants share one database here: there is none of a tenant's own to move.")
+  end
+  want = if value.IsMissing(platformUrl(env.Settings)) "fork://" else "cepheus://" end
+  if not text.StartsWith(want, to) or value.Len(text.Split("/", text.Split("?", to)[1])) < 3
+    return Fail(422, "Check the fields.", fields = {To: "The URL of a server of Cepheus, as $(want)host:7400/platform."})
+  end
+  id = idOf(tenant)
+  t = tenantRead(id, env)?
+  state = dict.Get("State", t)
+  if value.IsSome(state) and state != "ready"
+    return Fail(409, "The tenant $id is $state: it moves once it is ready.")
+  end
+  url = TenantUrl(to, id)
+  if url == databaseUrlOf(t, env)
+    return Fail(409, "The database of the tenant $id is there already.")
+  end
+  kind = tenantKind(env.App)
+  ops = [if value.IsMissing(state) data.Expect(id, kind.State) else data.Expect(id, kind.State, "ready") end, data.Add(id, kind.State, "moving")]
+  result.Ok({Url: url, Ops: ops})
+end
+
+defn MoveTenantDb(tenant, to, env)
+  (** A tenant's database moved to the server of to, as MovingTenant asked: in this process its entry takes no new
+      hold (503, as an open while it is moving) and closes once its requests and jobs let it go (30 seconds at most);
+      every thing is copied with its number (data.Copy: its links to the platform's things stay true, and the
+      platform's to it), its Database becomes the new URL, its State ready, and the old database is dropped. A copy
+      that fails throws the new database away and leaves the tenant where it was, ready again. An Ok of {From, To,
+      Things, Files, Links}. *)
+  id = idOf(tenant)
+  t = tenantRead(id, env)?
+  kind = tenantKind(env.App)
+  if dict.Get("State", t) != "moving"
+    return Fail(409, "The tenant $id is not being moved.")
+  end
+  from = databaseUrlOf(t, env)
+  url = TenantUrl(to, id)
+  emptied(id, env)
+  source = openedAt(from, env)?
+  target = madeAt(url, to, env)
+  copied = if result.IsOk(target) data.Copy(source, target.Value, KindsOf(env.App, "tenant"), why = "tenant $id moved") else target end
+  closedAt(from, source)
+  if result.IsOk(target)
+    closedAt(url, target.Value)
+  end
+  if result.IsErr(copied)
+    if result.IsOk(target)
+      _ = droppedAt(url, env)
+    end
+    data.Write([data.Expect(id, kind.State, "moving"), data.Add(id, kind.State, "ready")], env.Db, why = "tenant $id: its move failed")?
+    log.Error("tenants: a move failed, the tenant stays where it was", {Tenant: id, To: url, Error: dict.GetOr("Message", "", copied.Error)})
+    return copied
+  end
+  data.Write([data.Expect(id, kind.State, "moving"), data.Add(id, kind.Database, url), data.Add(id, kind.State, "ready")], env.Db, why = "tenant $id moved")?
+  dropped = droppedAt(from, env)
+  if result.IsErr(dropped)
+    log.Warn("tenants: the old database of a tenant moved stays: drop it by hand", {Tenant: id, Database: from, Error: dict.GetOr("Message", "", dropped.Error)})
+  end
+  c = copied.Value
+  log.Info("tenants: moved", {Tenant: id, From: from, To: url, Things: c.Things, Seconds: c.Seconds})
+  result.Ok({From: from, To: url, Things: c.Things, Files: c.Files, Links: c.Links})
+end
+
+defn MovingHere(tenant, env)
+  (** A tenant whose move was asked takes no new hold in this process from now: its requests get 503 ("This space is
+      being moved"), as an open while its State is moving. *)
+  key = "$(idOf(tenant))"
+  e = dict.GetOr(key, missing, poolOf(env))
+  if value.IsDict(e) and not dict.Has("Opening", e)
+    poolKept(dict.Put(key, dict.Put("Moving", true, e), poolOf(env)), env)
+  end
+  missing
+end
+
+defn emptied(id, env, most = 30)
+  (** A tenant's entry in this process marked Moving, so that it takes no new hold, then, once its requests and jobs
+      let it go (most seconds at most), out of the pool and its connections closed: its live screens end with it. *)
+  key = "$id"
+  while true
+    e = dict.GetOr(key, missing, poolOf(env))
+    if value.IsMissing(e)
+      return missing
+    end
+    if dict.Has("Opening", e)
+      _ = fiber.Receive(e.Opening.Done)
+    else
+      MovingHere(id, env)
+      started = sys.Now()
+      while dict.GetOr(key, {Running: 0}, poolOf(env)).Running > 0 and sys.Now() - started < most
+        sys.Sleep(0.05)
+      end
+      now = dict.GetOr(key, missing, poolOf(env))
+      if value.IsDict(now)
+        poolKept(dict.Drop(key, poolOf(env)), env)
+        closed(now, env)
+      end
+      return missing
+    end
+  end
+end
+
+defn openedAt(url, env)
+  (** The database at url opened outside the pool: a fork, or a connection of the app's token, which closedAt closes. *)
+  if isForkUrl(url)
+    return forkAt(url, env)
+  end
+  s = env.Settings
+  data.Open(url, KindsOf(env.App, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
+    migrations = ChangesOf(env.App, "tenant"), outside = true)
+end
+
+closedAt(url, db) = if isForkUrl(url) missing else data.Close(db) end   (* A connection of openedAt closed; a fork stays. *)
+
+defn madeAt(url, to, env)
+  (** A new database at url, made on the server of to by a connection of CepheusAdminToken there, then opened
+      (openedAt); without a server, a new fork. An Err when one is there already: a move never mixes two databases. *)
+  if isForkUrl(url)
+    if dict.Has(url, forksOf(env))
+      return result.Err({Kind: "data", Code: "exists", Message: "There is a database at $url already."})
+    end
+    return forkAt(url, env)
+  end
+  s = env.Settings
+  admin = cepheus.Connect(to, [], token = s.CepheusAdminToken, ca = dict.Get("CepheusCa", s))?
+  made = cepheus.AddDatabase(databaseNameOf(url), admin)
+  cepheus.Close(admin)
+  made?
+  openedAt(url, env)
+end
+
+defn droppedAt(url, env)
+  (** The database at url dropped: a fork forgotten and closed; on a server, dropped even while others hold it
+      (force), by a connection of CepheusAdminToken to the platform's database when it is on the platform's server,
+      else to the database itself. One that is gone already is no error. An Ok of missing. *)
+  if isForkUrl(url)
+    forks = forksOf(env)
+    if dict.Has(url, forks)
+      fiber.Remember("tenants.forks", dict.Drop(url, forks), 1e300, env.Own)
+      data.Close(forks[url])
+    end
+    return result.Ok(missing)
+  end
+  s = env.Settings
+  platform = platformUrl(s)
+  via = if value.IsSome(platform) and serverOf(platform) == serverOf(url) platform else url end
+  admin = cepheus.Connect(via, [], token = s.CepheusAdminToken, ca = dict.Get("CepheusCa", s))?
+  dropped = cepheus.DropDatabase(databaseNameOf(url), admin, force = true)
+  cepheus.Close(admin)
+  if result.IsErr(dropped) and dict.GetOr("Code", "", dropped.Error) != "unknown_database"
+    return dropped
+  end
+  result.Ok(missing)
 end

@@ -1,0 +1,62 @@
+(* The page « Databases », when each tenant has its own database (APP_TENANT_DATABASES=own): a row a tenant, its
+   database open or closed, its size and last backup from its server, its schema; open now, close now, and the move of
+   a tenant's database to another server, by a job of the platform's (app.MoveTenantDb). *)
+use src/app/data
+use src/api
+use src/app
+use src/jobs
+use std/check
+use std/dict
+use std/list
+use std/result
+use std/value
+
+(** The job that moves a tenant's database: tried once (a failed move leaves the tenant where it was, ready), an hour
+    at most. *)
+TenantMove = jobs.Kind("centauri.tenant-move", check.Record({Tenant: check.Id(), To: check.Text(1, 2000)}), tenantMoved, tries = 1, lease = 600, most = 3600)
+
+defn tenantMoved(job, env)
+  (** The run of TenantMove. *)
+  got = app.MoveTenantDb(job.Tenant, job.To, env)
+  if result.IsErr(got) jobs.Stop(dict.GetOr("Message", "The move failed.", got.Error)) else got end
+end
+
+databases(r, q) = app.TenantDatabaseRows(r.Env, search = dict.Get("Search", q), limit = r.Limit, after = r.After)   (* GET /admin/databases *)
+
+defn databaseOpened(r)
+  (** POST /admin/databases/:tenant/open: opened in this process, then let go, as a request's. *)
+  tenant = app.IdOf(r.Params.tenant)
+  if value.IsMissing(tenant)
+    return app.Missing()
+  end
+  app.HoldTenant(tenant, r.Env)?
+  app.ReleaseTenant(tenant, r.Env)
+  result.Ok(missing)
+end
+
+defn databaseClosed(r)
+  (** POST /admin/databases/:tenant/close. *)
+  tenant = app.IdOf(r.Params.tenant)
+  if value.IsMissing(tenant)
+    return app.Missing()
+  end
+  app.CloseTenant(tenant, r.Env)?
+  result.Ok(missing)
+end
+
+defn databaseMoved(r, x)
+  (** POST /admin/databases/:tenant/move: the tenant moving, and the job that moves it, in one group. *)
+  tenant = app.IdOf(r.Params.tenant)
+  if value.IsMissing(tenant)
+    return app.Missing()
+  end
+  asked = app.MovingTenant(tenant, x.To, r.Env)?
+  data.Write(list.Concat(asked.Ops, jobs.Later(TenantMove, {Tenant: tenant, To: x.To})), r.Env.Db, by = r.User.Id, why = r.Why)?
+  app.MovingHere(tenant, r.Env)
+  _ = app.Note(r.Env, "tenant-move", "Tenant $tenant: its database to $(asked.Url).", user = r.User.Id, tenant = tenant, ip = r.Ip, route = r.Route)
+  result.Ok({Tenant: tenant, Database: asked.Url})
+end
+
+(** The routes of the page « Databases ». *)
+databaseRoutes = [app.Serve(api.AdminDatabases, databases), app.Serve(api.AdminDatabaseOpen, databaseOpened), app.Serve(api.AdminDatabaseClose, databaseClosed),
+  app.Serve(api.AdminDatabaseMove, databaseMoved)]

@@ -1,0 +1,116 @@
+(* The page « Databases », when each tenant has its own database (TenantDatabases = "own"): one row a tenant, with
+   its database, its state, whether it is open, its last use, its size and its last backup (on a Cepheus server), the
+   schema it ran; opened or closed now, moved to another server, its data read. And the tenant the pages of the data,
+   the jobs and the images read: in the page's address (?tenant=65537), chosen by TenantPicker. *)
+use deps/www-celestial/ceres/src/web
+use src/api
+use std/dict
+use std/list
+use std/math
+use std/text
+use std/value
+
+defn TenantOf(p)
+  (** The tenant a page's address names (?tenant=65537), or missing: the platform's database.
+
+        TenantOf({Path: "/data/note?tenant=65537"}) --> 65537 *)
+  parts = text.Split("?", dict.GetOr("Path", "", p))
+  if value.Len(parts) < 2
+    return missing
+  end
+  for pair in text.Split("&", parts[2])
+    kv = text.Split("=", pair)
+    if value.Len(kv) == 2 and kv[1] == "tenant"
+      return idOf(kv[2])
+    end
+  end
+  missing
+end
+
+defn TenantPath(path, tenant)
+  (** A path of the admin reading a tenant's database (?tenant=), or the platform's without one.
+
+        TenantPath("/jobs?tenant=9", 65537) --> "/jobs?tenant=65537" *)
+  bare = text.Split("?", path)[1]
+  if value.IsMissing(tenant) bare else "$bare?tenant=$tenant" end
+end
+
+(* The arguments of a call, with the tenant the page reads when it reads one. *)
+WithTenant(args, p) = if value.IsMissing(TenantOf(p)) args else dict.Put("Tenant", TenantOf(p), args) end
+
+defn TenantPicker(p, kinds)
+  (** Which database a page reads when each tenant has its own (its kinds have a Home): the platform's, or the
+      tenant's whose id is typed, put in the page's address. Nothing with one database for all. *)
+  if not value.IsArray(kinds) or value.IsMissing(list.FindFirst(k -> value.IsText(dict.Get("Home", k)), kinds))
+    return missing
+  end
+  t = TenantOf(p)
+  typed = web.Signal(if value.IsMissing(t) "" else value.Text(t) end)
+  read = () -> web.Go(TenantPath(p.Path, idOf(web.Get(typed))), p)
+  web.Row([Label(Say("Tenant")), web.Input(typed, label = Say("Tenant id to read"), width = 110, onEnter = read), web.Button(Say("Read"), read),
+    web.Button(Say("Platform's database"), () -> web.Go(TenantPath(p.Path, missing), p)),
+    web.Text(if value.IsMissing(t) Say("The platform's database.") else Say("The database of tenant {Id}.", {Id: t}) end, color = gray)], gap = 8, wrap = true)
+end
+
+defn sizeOf(n)
+  (** A size in bytes as the table shows it: in KB under a MB, else in MB; nothing when unknown (a fork). *)
+  if not value.IsNumber(n)
+    return ""
+  end
+  if n < 1048576 Say("{N} KB", {N: Num(math.Div(n + 1023, 1024))}) else Say("{N} MB", {N: Num(math.Div(n + 1048575, 1048576))}) end
+end
+
+whenOf(t) = if value.IsNumber(t) Local(t) else "" end   (* A time of the table, or nothing. *)
+
+defn databaseState(s)
+  (** The state of a tenant's database, said: being made, ready, being moved. *)
+  if s == "making" Say("Being made") else if s == "moving" Say("Being moved") else Say("Ready") end
+end
+
+defn Databases(p)
+  (** The tenants' databases, 50 a page, searched by the start of a tenant's name: each its database, its state
+      (making, ready, moving), open or closed, its last use, size and last backup, the schema it ran; the one chosen
+      opened or closed now, moved, its data and its jobs read. *)
+  search = web.Signal("")
+  l = Lister(api.AdminDatabases, {}, p)
+  rows = ListRows(l)
+  find = () -> Again(l, {Search: web.Get(search)})
+  asking = web.Signal(missing)
+  said = web.Signal(missing)
+  table = web.Table(rows, [web.Column(Say("Tenant"), d -> d.Tenant, sort = "Tenant", width = 80), web.Column(Say("Name"), d -> d.Name, sort = "Name", width = 160),
+    web.Column(Say("Database"), d -> d.Database, width = 240), web.Column(Say("State"), d -> databaseState(d.State), sort = "State", width = 110),
+    web.Column(Say("Opened"), d -> Cell(d.Open), sort = "Open", width = 70), web.Column(Say("Last use"), d -> whenOf(dict.Get("Used", d)), sort = "Used", width = 170),
+    web.Column(Say("Size"), d -> sizeOf(dict.Get("Size", d)), sort = "Size", width = 90), web.Column(Say("Last backup"), d -> dict.GetOr("Backup", "", d), width = 170),
+    web.Column(Say("Schema"), d -> dict.GetOr("Schema", "", d))], height = missing, label = Say("Databases"))
+  web.Stack([
+    web.Header(Say("Databases"), summary = Say("Each tenant's database, when each tenant has its own.")),
+    web.Row([Label(Say("Name starts")), web.Input(search, label = Say("Name starts with"), width = 220, onEnter = find, icon = "search", hint = "/"),
+      web.Button(Say("Search"), find, key = "C-f")], gap = 8, wrap = true),
+    table,
+    ListState(l, rows),
+    () -> databaseActions(Chosen(table, rows), p, asking, said, find),
+    Question(asking),
+    () -> said1(web.Get(said)),
+  ], gap = 8)
+end
+
+defn databaseActions(d, p, asking, said, find)
+  (** What can be done to the database chosen: its data and its jobs read, opened or closed now, moved to the database
+      a URL names (a job moves it: its state is moving until it is done). *)
+  if value.IsMissing(d)
+    return web.Text(Say("Choose a tenant in the table for the actions of its database."), color = gray)
+  end
+  done = defn (r)
+    web.Set(said, r)
+    find()
+  end
+  to = web.Signal("")
+  web.Stack([
+    web.Row([web.Text(Say("{Name}:", {Name: d.Name}), font = "strong"), web.Button(Say("Read its data"), () -> web.Go(TenantPath("/data", d.Tenant), p)),
+      web.Button(Say("Its jobs"), () -> web.Go(TenantPath("/jobs", d.Tenant), p)),
+      if d.Open Confirm(asking, Say("Close the database of {Name} now", {Name: d.Name}), () -> done(Call(api.AdminDatabaseClose, {tenant: d.Tenant}, p)))
+      else web.Button(Say("Open now"), () -> done(Call(api.AdminDatabaseOpen, {tenant: d.Tenant}, p))) end], gap = 8, wrap = true),
+    web.Row([Label(Say("Move to")), web.Input(to, label = Say("URL of the database to move it to"), width = 320),
+      Confirm(asking, Say("Move the database of {Name}", {Name: d.Name}), () -> done(Call(api.AdminDatabaseMove, {tenant: d.Tenant, To: text.Trim(web.Get(to))}, p)))], gap = 8, wrap = true),
+  ], gap = 6)
+end

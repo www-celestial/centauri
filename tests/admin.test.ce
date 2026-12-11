@@ -84,9 +84,9 @@ defn isEveryEndpointForSuperOnly()
   (** Each endpoint the pages call refuses who has no session (401) and who hasn't the role super (403). *)
   t = apptest.Start(App)?
   ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
-  args = {id: 65537, kind: "gadget", user: 65537, name: "beta", Fields: "{}", Super: true, Roles: [], On: true, Email: "x@example.com"}
+  args = {id: 65537, kind: "gadget", user: 65537, tenant: 65537, name: "beta", Fields: "{}", Super: true, Roles: [], On: true, Email: "x@example.com", To: "cepheus://h:7400/p"}
   wrong = []
-  for e in list.Concat(list.Concat(api.AdminOfApp, api.AdminOfIssues), list.Concat(api.AdminOfAccounts, [api.AdminJobs, api.AdminJobRetry, api.AdminJobCancel, api.AdminFlags, api.AdminFlag]))
+  for e in list.Concat(list.Concat(api.AdminOfApp, list.Concat(api.AdminOfIssues, api.AdminOfDatabases)), list.Concat(api.AdminOfAccounts, [api.AdminJobs, api.AdminJobRetry, api.AdminJobCancel, api.AdminFlags, api.AdminFlag]))
     if e.Method != "LIVE" and dict.Has(e.Name, dict.Dict([{Key: b.Endpoint.Name, Value: true} for b in t.Env.Served]))
       nobody = t.Anyone().Call(e, args)
       member = ana.Call(e, args)
@@ -110,6 +110,7 @@ defn isSecretNeverSent()
   bug.Assert(not text.Contains("argon2", json.Text([users, sessions])), "no hash of a password in the answer")
   kinds = boss.Call(api.AdminKinds, {})?
   user = list.FindFirst(k -> k.Name == "centauri_user", kinds)
+  bug.Assert(list.All([value.IsMissing(dict.Get("Home", k)) for k in kinds]), "no home with one database for all: $user")
   settings = json.Text(boss.Call(api.AdminSettings, {})?)
   bug.Assert(list.FindFirst(f -> f.Name == "Hash", user.Fields).Secret == true, "the kinds say which fields are secret")
   not text.Contains("correct horse", settings)
@@ -341,4 +342,131 @@ defn isSeriesHistoryAsColumns()
   bug.Assert(list.All([x > 0 for x in got.Cols.DiskTotal]) and list.All([got.Cols.DiskUsed[k] <= got.Cols.DiskTotal[k] for k in 1..n]), "the disk: $(got.Cols.DiskTotal)")
   minutes = boss.Call(api.AdminSeriesData, {Step: 60})?
   list.All([x >= 0 for x in got.Cols.Cpu]) and value.Len(minutes.Ats) == 0
+end
+
+(* A database for each tenant *)
+
+Memo = app.Kind("memo", {Tenant: data.Link(), Text: data.Text(search = "en")})
+Owned = app.Of([auth.Module(), admin.Module(folder = folder), jobs.Module(), app.Module("gadgets", kinds = [Thing, Memo])], name = "gadgets")
+own = {TenantDatabases: "own", TenantIdle: 0.0}
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "correct horse 12", Name: "Bo"}
+
+defn isAdminDataNeedsTenant()
+  (** When each tenant has its own database, the data browser reads a kind of the tenants' in the tenant chosen and
+      asks for one without it; a kind of the platform's needs none. *)
+  built()
+  t = apptest.Start(Owned, settings = own)?
+  boss = super(t)?
+  a = t.SignUp(ana)?
+  db = app.TenantDb(a.Tenant, t.Env)?
+  id = data.Insert(Thing, {Tenant: a.Tenant, Name: "lamp", Count: 3}, db)?
+  none = boss.Call(api.AdminData, {kind: "gadget"})
+  bug.Assert(result.IsErr(none) and none.Error.Status == 422 and none.Error.Message == "Choose a tenant.", "no tenant: $none")
+  rows = boss.Call(api.AdminData, {kind: "gadget", Tenant: a.Tenant})?.Rows
+  bug.Assert(value.Len(rows) == 1 and json.Parse(rows[1].Fields)!.Name == "lamp", "the tenant's: $rows")
+  bug.Assert(result.IsOk(boss.Call(api.AdminData, {kind: "centauri_user"})), "a kind of the platform's needs no tenant")
+  facets = boss.Call(api.AdminFacets, {kind: "gadget"})
+  bug.Assert(result.IsErr(facets) and facets.Error.Status == 422, "the facets ask for one too: $facets")
+  boss.Call(api.AdminEdit, {kind: "gadget", id: id, Tenant: a.Tenant, Fields: json.Text({Count: 4})})?
+  bug.Assert(data.Get(Thing, id, db)?.Count == 4, "edited in the tenant's database")
+  kinds = boss.Call(api.AdminKinds, {Tenant: a.Tenant})?
+  gadget = list.FindFirst(k -> k.Name == "gadget", kinds)
+  bug.Assert(gadget.Count == 1 and gadget.Home == "tenant", "counted in the tenant's database: $gadget")
+  person = list.FindFirst(k -> k.Name == "centauri_user", kinds)
+  bug.Assert(person.Home == "platform", "the platform's kinds say so: $person")
+  boss.Call(api.AdminDelete, {kind: "gadget", id: id, Tenant: a.Tenant})?
+  value.IsMissing(data.Get(Thing, id, db)?)
+end
+
+defn isAdminSearchAcrossTenants()
+  (** The admin's search asks every tenant's database, merges their hits by score, each with its tenant; or one. *)
+  built()
+  t = apptest.Start(Owned, settings = own)?
+  boss = super(t)?
+  tenants = []
+  for who in [ana, bo]
+    u = t.SignUp(who)?
+    data.Insert(Memo, {Tenant: u.Tenant, Text: "the harbour lamp of $(who.Name)"}, app.TenantDb(u.Tenant, t.Env)?)?
+    tenants = list.Append(u.Tenant, tenants)
+  end
+  page = boss.Call(api.AdminSearch, {Q: "harbour"})?
+  bug.Assert(page.Total == 2 and value.Len(page.Rows) == 2, "two hits: $page")
+  bug.Assert(value.Equal(list.Sort([h.Tenant for h in page.Rows]), list.Sort(tenants)), "each with its tenant: $(page.Rows)")
+  bug.Assert(list.All([text.EndsWith("?tenant=$(h.Tenant)", h.Path) for h in page.Rows]), "each opens in its tenant's database: $(page.Rows)")
+  one = boss.Call(api.AdminSearch, {Q: "harbour", Tenant: tenants[2]})?
+  value.Len(one.Rows) == 1 and one.Rows[1].Tenant == tenants[2]
+end
+
+defn isDatabasesPageLists()
+  (** The page « Databases »: a row a tenant, its state, open or closed, its schema; open now, close now. *)
+  built()
+  t = apptest.Start(Owned, settings = own)?
+  boss = super(t)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  app.TenantDb(a.Tenant, t.Env)?
+  app.TenantDb(b.Tenant, t.Env)?
+  app.CloseIdleTenants(t.Env)
+  app.TenantDb(a.Tenant, t.Env)?
+  rows = boss.Call(api.AdminDatabases, {})?.Rows
+  ra = list.FindFirst(x -> x.Tenant == a.Tenant, rows)
+  rb = list.FindFirst(x -> x.Tenant == b.Tenant, rows)
+  bug.Assert(value.IsSome(ra) and ra.Open and ra.State == "ready" and ra.Database == "fork:/t-$(a.Tenant)", "A, open: $ra")
+  bug.Assert(value.IsSome(rb) and not rb.Open and rb.State == "ready", "B, closed: $rb")
+  name = data.Get(auth.Tenant, b.Tenant, t.Db)?.Name
+  found = boss.Call(api.AdminDatabases, {Search: name})?.Rows
+  bug.Assert(value.Len(found) == 1 and found[1].Tenant == b.Tenant, "searched by its name: $found")
+  page = boss.Call(api.AdminTenant, {id: a.Tenant})?.Tenant
+  bug.Assert(page.Database == "fork:/t-$(a.Tenant)" and page.State == "ready", "the tenant's page names its database: $page")
+  boss.Call(api.AdminDatabaseOpen, {tenant: b.Tenant})?
+  bug.Assert(b.Tenant in app.OpenTenants(t.Env), "opened now")
+  boss.Call(api.AdminDatabaseClose, {tenant: a.Tenant})?
+  not (a.Tenant in app.OpenTenants(t.Env))
+end
+
+defn isMoveTenant()
+  (** A tenant moved to another server: refused meanwhile (503), then read from its new database, every thing with its
+      number and its links to the platform's, new things after them; the old database dropped. *)
+  built()
+  t = apptest.Start(Owned, settings = own)?
+  boss = super(t)?
+  a = t.SignUp(ana)?
+  old = app.TenantDb(a.Tenant, t.Env)?
+  first = data.Insert(Thing, {Tenant: a.Tenant, Name: "lamp", Count: 1}, old)?
+  gone = data.Insert(Thing, {Tenant: a.Tenant, Name: "desk"}, old)?
+  data.Delete(Thing, gone, old)?
+  memo = data.Insert(Memo, {Tenant: a.Tenant, Text: "the harbour"}, old)?
+  wrong = boss.Call(api.AdminDatabaseMove, {tenant: a.Tenant, To: "http://elsewhere"})
+  bug.Assert(result.IsErr(wrong) and wrong.Error.Status == 422, "a server of Cepheus only: $wrong")
+  boss.Call(api.AdminDatabaseMove, {tenant: a.Tenant, To: "fork://second"})?
+  bug.Assert(data.Get(auth.Tenant, a.Tenant, t.Db)?.State == "moving", "moving")
+  during = app.TenantDb(a.Tenant, t.Env)
+  bug.Assert(result.IsErr(during) and during.Error.Status == 503, "refused meanwhile: $during")
+  t.RunJobs()?
+  tenant = data.Get(auth.Tenant, a.Tenant, t.Db)?
+  bug.Assert(tenant.State == "ready" and tenant.Database == "fork://second/t-$(a.Tenant)", "moved: $tenant")
+  now = app.TenantDb(a.Tenant, t.Env)?
+  lamp = data.Get(Thing, first, now)?
+  bug.Assert(lamp.Name == "lamp" and lamp.Tenant == a.Tenant and data.Get(Memo, memo, now)?.Text == "the harbour", "the same numbers, the same links: $lamp")
+  bug.Assert(value.IsMissing(data.Get(Thing, gone, now)?), "a thing deleted stays deleted")
+  chair = data.Insert(Thing, {Tenant: a.Tenant, Name: "chair"}, now)?
+  bug.Assert(chair > memo, "new things after the moved ones: $chair")
+  result.IsErr(data.Get(Thing, first, old))
+end
+
+defn isAdminJobsOfTenant()
+  (** The jobs page reads the platform's jobs, or a tenant's when it is chosen, and runs a dead one of it again. *)
+  built()
+  t = apptest.Start(Owned, settings = own)?
+  boss = super(t)?
+  a = t.SignUp(ana)?
+  db = app.TenantDb(a.Tenant, t.Env)?
+  id = data.Insert(jobs.Job, {Kind: "tick", Args: "{}", State: "dead", RunAt: 0, Tries: 1, Error: "it broke"}, db)?
+  platform = boss.Call(api.AdminJobs, {State: "dead"})?
+  bug.Assert(not (id in [j.Id for j in platform]), "not among the platform's: $platform")
+  theirs = boss.Call(api.AdminJobs, {State: "dead", Tenant: a.Tenant})?
+  bug.Assert(value.Equal([j.Id for j in theirs], [id]), "the tenant's: $theirs")
+  boss.Call(api.AdminJobRetry, {id: id, Tenant: a.Tenant})?
+  data.Get(jobs.Job, id, db)?.State == "ready"
 end

@@ -221,3 +221,170 @@ defn chunks(xs, size)
   end
   out
 end
+
+defn Copy(from, to, kinds, why = "copied")
+  (** Every thing of these kinds copied from the Cepheus database from to the Cepheus database to, which holds none of
+      them yet, each with its own number, as a copy of its files would keep it (a tenant's database moved to another
+      server: its links to the platform's things and the links to it stay true). Cepheus gives a new thing the next
+      number of its database, in the order a group first names them: so the things are written in the order of their
+      numbers, a number no thing of these kinds holds (one deleted, or of another kind) taken by a filler whose fact
+      goes at the end, and the links last, with the numbers they hold, of this database or of another. Each group's
+      numbers are checked: a target that gives others is an Err, the copy to throw away. The things deleted after
+      the last one leave no number behind: a new thing may take one. The history stays behind, as Move's. An Ok of
+      {Kinds, Things, Files, Links, Seconds}.
+
+        Note = Kind("note", {Text: Text()})
+        old = Fork(Empty, [Note])!
+        a = Insert(Note, {Text: "a"}, old)!
+        Delete(Note, Insert(Note, {Text: "b"}, old)!, old)!
+        c = Insert(Note, {Text: "c"}, old)!
+        target = Fork(Empty, [Note])!
+        Copy(old, target, [Note])!.Things --> 2 *)
+  started = sys.Now()
+  emptyTarget(kinds, to)?
+  filler = fillerOf(kinds)?
+  plain = [k for k in kinds if dict.Get("files", k) != true]
+  filed = [k for k in kinds if dict.Get("files", k) == true]
+  owners = dict.Dict()
+  all = []
+  for k in kinds
+    for id in idsOf(k, from)?
+      owners = dict.Put("$id", list.Append(k, dict.GetOr("$id", [], owners)), owners)
+      all = list.Append(id, all)
+    end
+  end
+  ids = list.Sort(list.Unique(all))
+  state = {Next: firstThing + 1, Ops: [], Expect: [], Fillers: [], Links: [], Things: 0, Files: 0}
+  for id in ids
+    if list.Any([dict.Get("files", k) == true for k in owners["$id"]])
+      state = copiedFile(id, owners["$id"], filler, from, to, why, state)?
+    else
+      state = filledUpTo(id, filler, state)
+      state = copiedThing(id, owners["$id"], filler, from, state)?
+      if value.Len(state.Expect) >= page
+        state = flushedCopy(to, why, state)?
+      end
+    end
+  end
+  state = flushedCopy(to, why, state)?
+  linked = 0
+  for part in inParts(page, state.Links)
+    Write([Add(l.From, l.Kind[l.Field], l.To) for l in part], to, why = why)?
+    linked += value.Len(part)
+  end
+  for part in inParts(page, state.Fillers)
+    Write([Retract(n, filler.Kind[filler.Field], "-") for n in part], to, why = why)?
+  end
+  result.Ok({Kinds: value.Len(kinds), Things: state.Things, Files: state.Files, Links: linked, Seconds: sys.Now() - started})
+end
+
+defn fillerOf(kinds)
+  (** The field a filler takes a fact of: the first of text, not unique, not many, of a kind without files. *)
+  for k in kinds
+    if dict.Get("files", k) != true
+      for name in dict.Keys(k["fields"])
+        f = k["fields"][name]
+        if dict.Get("Type", f) == "text" and dict.Get("Unique", f) != true and dict.Get("Many", f) != true
+          return result.Ok({Kind: k, Field: name})
+        end
+      end
+    end
+  end
+  result.Err({Kind: "data", Code: "invalid", Message: "a copy that keeps the numbers needs a field of text, neither unique nor many, among the kinds"})
+end
+
+defn filledUpTo(id, filler, state)
+  (** The numbers before id that no thing holds, each taken by a filler in the group under way. *)
+  out = state
+  while out.Next < id
+    out = taken(out.Next, [Add(New(value.Len(out.Expect) + 1), filler.Kind[filler.Field], "-")], out)
+    out.Fillers = list.Append(out.Next - 1, out.Fillers)
+  end
+  out
+end
+
+defn taken(n, ops, state)
+  (** The next number, n, given to the ops of one new thing in the group under way. *)
+  out = state
+  out.Ops = list.Concat(out.Ops, ops)
+  out.Expect = list.Append(n, out.Expect)
+  out.Next = n + 1
+  out
+end
+
+defn copiedThing(id, kinds, filler, from, state)
+  (** A thing's facts that are no links, in the group under way as its next new thing (a filler's when it has none),
+      and its links kept for the end. *)
+  out = state
+  me = New(value.Len(out.Expect) + 1)
+  ops = []
+  for k in kinds
+    t = Get(k, id, from)?
+    if not value.IsMissing(t)
+      fields = k["fields"]
+      for name in dict.Keys(fields)
+        vs = valuesOf(dict.Get(name, t))
+        if isLink(fields[name])
+          out.Links = list.Concat(out.Links, [{Kind: k, Field: name, From: id, To: v} for v in vs])
+        else
+          ops = list.Concat(ops, [Add(me, k[name], v) for v in vs])
+        end
+      end
+    end
+  end
+  if value.Len(ops) == 0
+    out = taken(id, [Add(me, filler.Kind[filler.Field], "-")], out)
+    out.Fillers = list.Append(id, out.Fillers)
+    return result.Ok(out)
+  end
+  out = taken(id, ops, out)
+  out.Things = out.Things + 1
+  result.Ok(out)
+end
+
+defn flushedCopy(to, why, state)
+  (** The group under way written, the numbers Cepheus gave checked against the ones expected. *)
+  if value.Len(state.Expect) == 0
+    return result.Ok(state)
+  end
+  done = Write(state.Ops, to, why = why)?
+  if not value.Equal(done.Things, state.Expect)
+    return result.Err({Kind: "data", Code: "invalid", Message: "the target gave the numbers $(done.Things[1]).. for $(state.Expect[1]).., not the same: the copy can't keep them"})
+  end
+  out = state
+  out.Ops = []
+  out.Expect = []
+  result.Ok(out)
+end
+
+defn copiedFile(id, kinds, filler, from, to, why, state)
+  (** A file, which takes its number when it is put: the group under way written first, the numbers before it filled. *)
+  out = flushedCopy(to, why, filledUpTo(id, filler, state))?
+  k = list.FindFirst(x -> dict.Get("files", x) == true, kinds)
+  f = Get(k, id, from)?
+  bytes = Read(k, id, from)
+  if value.IsMissing(f) or result.IsErr(bytes)
+    (* its bytes gone (its owner erased): its number a filler's *)
+    out = flushedCopy(to, why, filledUpTo(id + 1, filler, out))?
+    return result.Ok(out)
+  end
+  owner = if value.IsInt(dict.Get("Owner", f)) dict.Get("Owner", f) else 0 end
+  made = Put(k, dict.GetOr("Name", "", f), bytes.Value, to, type = dict.GetOr("Type", "application/octet-stream", f), owner = owner, why = why)?
+  if made != id
+    return result.Err({Kind: "data", Code: "invalid", Message: "the target gave the number $made to the file $id: the copy can't keep it"})
+  end
+  out.Next = id + 1
+  out.Files = out.Files + 1
+  result.Ok(out)
+end
+
+defn inParts(n, xs)
+  (** The list xs cut in parts of n, in order. *)
+  out = []
+  rest = xs
+  while value.Len(rest) > 0
+    out = list.Append(list.Take(n, rest), out)
+    rest = list.Skip(n, rest)
+  end
+  out
+end

@@ -766,7 +766,13 @@ defn row(kind, id, img, env)
 end
 
 defn adminImages(r, q)
-  (** GET /admin/images: the images, the latest first, of a kind and a state when given. *)
+  (** GET /admin/images: the images, the latest first, of a kind and a state when given; when each tenant has its own
+      database, Tenant's, or the platform's without it (app.AdminIn). *)
+  app.AdminIn(r, dict.Get("Tenant", q), r2 -> imagesPage(r2, q))
+end
+
+defn imagesPage(r, q)
+  (** adminImages' rows, r.Db the database they are in. *)
   out = []
   for k in imageKinds(r.Env)
     if value.IsMissing(q.Kind) or dict.Get("name", k) == q.Kind
@@ -784,34 +790,38 @@ defn adminImages(r, q)
 end
 
 defn adminFound(r)
-  (** The image an admin's path names, of any tenant: an Ok of {Kind, Image}, or a 404. *)
+  (** The image an admin's path names, of any tenant (in r.Db, app.AdminIn's): an Ok of {Kind, Image}, or a 404. *)
   id = app.IdOf(r.Params.id)
   if value.IsMissing(id)
     return app.Missing()
   end
-  found = imageOf(id, r.Env.Db, r.Env)?
+  found = imageOf(id, r.Db, r.Env)?
   if value.IsMissing(found) app.Missing() else result.Ok(found) end
 end
 
-defn adminAgain(r)
-  (** POST /admin/images/:id/again: its variants taken away and made again by a job, its state "waiting" until then. *)
+adminAgain(r, q) = app.AdminIn(r, dict.Get("Tenant", q), again)   (* POST /admin/images/:id/again *)
+
+defn again(r)
+  (** An image's variants taken away and made again by a job, its state "waiting" until then. *)
   f = adminFound(r)?
   img = f.Image
-  rr = asJob(r.Env, tenantOf(img), r.Why)
-  rows = data.Find(1, v -> {Where: [[v, Variant.Image, img.Id]], Give: {Id: v}}, r.Env.Db)?
+  rr = asJob(dict.Put("Db", r.Db, r.Env), tenantOf(img), r.Why)
+  rows = data.Find(1, v -> {Where: [[v, Variant.Image, img.Id]], Give: {Id: v}}, r.Db)?
   for one in rows
     app.Remove(Variant, one.Id, rr)?
   end
   data.Write(list.Concat([data.Expect(img.Id, f.Kind.Hash, img.Hash), data.Add(img.Id, f.Kind.State, "waiting")],
-    jobs.Later(Make, {Image: img.Id, Kind: dict.Get("name", f.Kind)})), r.Env.Db, by = r.User.Id, why = r.Why)?
+    jobs.Later(Make, {Image: img.Id, Kind: dict.Get("name", f.Kind)})), r.Db, by = r.User.Id, why = r.Why)?
   _ = app.Note(r.Env, "image-again", "The variants of image $(img.Id) made again.", user = r.User.Id, ip = r.Ip, route = r.Route)
   result.Ok(missing)
 end
 
-defn adminDelete(r)
-  (** DELETE /admin/images/:id: an image of any tenant deleted, its variants too. *)
+adminDelete(r, q) = app.AdminIn(r, dict.Get("Tenant", q), deletedImage)   (* DELETE /admin/images/:id *)
+
+defn deletedImage(r)
+  (** An image of any tenant deleted, its variants too. *)
   f = adminFound(r)?
-  data.Write(dropping(f.Kind, f.Image, 1000000), r.Env.Db, by = r.User.Id, why = r.Why)?
+  data.Write(dropping(f.Kind, f.Image, 1000000), r.Db, by = r.User.Id, why = r.Why)?
   _ = app.Note(r.Env, "image-deleted", "Image $(f.Image.Id) deleted by a super-admin.", user = r.User.Id, ip = r.Ip, route = r.Route)
   result.Ok(missing)
 end

@@ -51,16 +51,18 @@ AdminEvents = Get("/admin/events", query = check.Record({Kind: check.Text(1, 60,
     link names; Derived, a field that a rule of the database gives, which no write changes. *)
 KindRow = check.Record({Name: check.Text(1, 100), Module: check.Text(0, 100), Fields: check.List(check.Record({Name: check.Text(1, 100),
   Type: check.Text(1, 20), Unique: check.Bool(), Many: check.Bool(), Secret: check.Bool(optional = true), To: check.Text(1, 100, optional = true),
-  Derived: check.Bool(optional = true)}), 0, 1000), Count: check.Int(0, optional = true), Title: check.Text(1, 100, optional = true)})
+  Derived: check.Bool(optional = true)}), 0, 1000), Count: check.Int(0, optional = true), Title: check.Text(1, 100, optional = true),
+  Home: check.Text(1, 20, optional = true)})
 
-(** The kinds of the app. *)
-AdminKinds = Get("/admin/kinds", out = check.List(KindRow, 0, 10000), role = Super, about = "The kinds of the database.")
+(** The kinds of the app; when each tenant has its own database, those of the tenants' counted in Tenant's. *)
+AdminKinds = Get("/admin/kinds", query = check.Record({Tenant: check.Id(optional = true)}), out = check.List(KindRow, 0, 10000), role = Super, about = "The kinds of the database.")
 
 (** A thing of a kind: its id and its fields, as JSON, its secret fields written "(secret)"; Links, as JSON, the
     things its links name, by field: {Id, Kind, Title}. *)
 ThingRow = check.Record({Id: check.Id(), Fields: check.Text(0, 1000000), Links: check.Text(0, 100000, optional = true)})
 
-(** The things of a kind, by their ids, of one tenant when Tenant is given and the kind has a Tenant; Where, a JSON
+(** The things of a kind, by their ids, of one tenant when Tenant is given and the kind has a Tenant (when each tenant
+    has its own database, a kind of the tenants' needs it: 422 "Choose a tenant." without it); Where, a JSON
     object of fields and the value each must have ({"Status": "paid"}); Search, a text their texts hold, any case. *)
 AdminData = Get("/admin/data/:kind", query = check.Record({Tenant: check.Id(optional = true), Where: check.Text(2, 2000, optional = true),
   Search: check.Text(1, 200, optional = true)}), out = Page(ThingRow, 50), role = Super, about = "The things of a kind.")
@@ -68,25 +70,53 @@ AdminData = Get("/admin/data/:kind", query = check.Record({Tenant: check.Id(opti
 (** A field of few values and how many things have each: {Field, Values: [{Value, Count}]}, the most common first. *)
 FacetRow = check.Record({Field: check.Text(1, 100), Values: check.List(check.Record({Value: check.Text(0, 200), Count: check.Int(0)}), 0, 12)})
 
-(** The fields of a kind that hold at most 12 values (a state, a flag), each with its values and their counts. *)
-AdminFacets = Get("/admin/data/:kind/facets", out = check.List(FacetRow, 0, 100), role = Super, about = "The values of the fields of a kind that has few.")
+(** The fields of a kind that hold at most 12 values (a state, a flag), each with its values and their counts; of
+    Tenant's database, as AdminData. *)
+AdminFacets = Get("/admin/data/:kind/facets", query = check.Record({Tenant: check.Id(optional = true)}), out = check.List(FacetRow, 0, 100), role = Super, about = "The values of the fields of a kind that has few.")
 
 (** A change of a thing in the history: when, which (data-created, data-edited, data-deleted), the fields it named,
     and who made it. *)
 ChangeRow = check.Record({At: check.Time(), Kind: check.Text(1, 60), Fields: check.Text(0, 2000), User: check.Id(optional = true),
   Who: check.Text(0, 300)})
 
-(** The changes of a thing that the administration made, the newest first, from the history of the platform. *)
-AdminThingHistory = Get("/admin/data/:kind/:id/history", out = check.List(ChangeRow, 0, 50), role = Super, about = "The changes of a thing.")
+(** The changes of a thing that the administration made, the newest first, from the history of the platform; a thing
+    of Tenant's, as AdminData. *)
+AdminThingHistory = Get("/admin/data/:kind/:id/history", query = check.Record({Tenant: check.Id(optional = true)}), out = check.List(ChangeRow, 0, 50), role = Super, about = "The changes of a thing.")
 
 (** A thing of a kind of the app made by a super-admin: Fields, a JSON object of its fields, each read through the
     shape of its type, as AdminEdit; a secret field is refused, a kind of the platform's own too. *)
-AdminCreate = Post("/admin/data/:kind", body = check.Record({Fields: check.Text(2, 1000000, lines = true)}), out = ThingRow, role = Super,
+AdminCreate = Post("/admin/data/:kind", body = check.Record({Fields: check.Text(2, 1000000, lines = true), Tenant: check.Id(optional = true)}), out = ThingRow, role = Super,
   about = "Makes a thing.")
 
 (** A thing of a kind of the app deleted by a super-admin, as data.Delete: its links and the rules of the database
-    may refuse it (409, saying why). *)
-AdminDelete = Delete("/admin/data/:kind/:id", out = check.Record({Id: check.Id()}), role = Super, about = "Deletes a thing.")
+    may refuse it (409, saying why); a thing of Tenant's, as AdminData. *)
+AdminDelete = Delete("/admin/data/:kind/:id", query = check.Record({Tenant: check.Id(optional = true)}), out = check.Record({Id: check.Id()}), role = Super, about = "Deletes a thing.")
+
+(** A tenant's database as the page « Databases » shows it, when each tenant has its own (APP_TENANT_DATABASES=own):
+    its tenant and name, its URL (Database), its State (making, ready, moving), Open when this process has it open,
+    Used, its last use, its Size in bytes and its last Backup (an ISO time, or "never") as its server gives them, its
+    Schema (the last of the tenants' migrations it ran) and WakeAt, when its next job is due while it is closed. *)
+DatabaseRow = check.Record({Tenant: check.Id(), Name: check.Text(0, 200), Database: check.Text(0, 2000), State: check.Text(0, 20), Open: check.Bool(),
+  Used: check.Time(optional = true), Size: check.Int(0, optional = true), Backup: check.Text(0, 40, optional = true), Schema: check.Text(0, 200, optional = true),
+  WakeAt: check.Time(optional = true)})
+
+(** The tenants' databases, by tenant, those whose name starts with Search; none when the tenants share one. *)
+AdminDatabases = Get("/admin/databases", query = check.Record({Search: check.Text(0, 120, optional = true)}), out = Page(DatabaseRow, 50), role = Super,
+  about = "The databases of the tenants.")
+
+(** A tenant's database opened now in this process, as its first request would. *)
+AdminDatabaseOpen = Post("/admin/databases/:tenant/open", role = Super, about = "Opens a tenant's database now.")
+
+(** A tenant's database closed now in this process, as the closer would: 409 while something holds it. *)
+AdminDatabaseClose = Post("/admin/databases/:tenant/close", role = Super, about = "Closes a tenant's database now.")
+
+(** A tenant's database moved to another server of Cepheus: To, the URL of a database of that server that the admin
+    token reads (cepheus://host:7400/platform), its path becoming the tenant's; the tenant is "moving" at once (its
+    requests get 503) and a job of the platform copies it, every thing with its number, then drops the old one. *)
+AdminDatabaseMove = Post("/admin/databases/:tenant/move", body = check.Record({To: check.Text(1, 2000)}), out = check.Record({Tenant: check.Id(),
+  Database: check.Text(0, 2000)}), role = Super, about = "Moves a tenant's database to another server.")
+
+AdminOfDatabases = [AdminDatabases, AdminDatabaseOpen, AdminDatabaseClose, AdminDatabaseMove]
 
 (** The database of the app: its backend (cepheus, postgres, mysql or sqlite) and the count of its kinds. *)
 AdminDatabase = Get("/admin/database", out = check.Record({Backend: check.Text(0, 20), Kinds: check.Int(0)}), role = Super,
@@ -103,7 +133,7 @@ AdminMove = Post("/admin/move", body = check.Record({To: check.Secret(1, 2000), 
 
 (** The fields of a thing changed by a super-admin: Fields, a JSON object of the fields to change, each read through the
     shape of its type (a date in seconds since 1970); a secret field is refused. The thing as it is now comes back. *)
-AdminEdit = Patch("/admin/data/:kind/:id", body = check.Record({Fields: check.Text(2, 1000000, lines = true)}), out = ThingRow, role = Super,
+AdminEdit = Patch("/admin/data/:kind/:id", body = check.Record({Fields: check.Text(2, 1000000, lines = true), Tenant: check.Id(optional = true)}), out = ThingRow, role = Super,
   about = "Changes fields of a thing.")
 
 (** The counts of the platform. *)
@@ -164,8 +194,10 @@ AdminSignOut = Post("/admin/users/:id/signout", role = Super, about = "Ends ever
 (** A user becomes a super-admin, or stops being one. *)
 AdminSuper = Put("/admin/users/:id/super", body = check.Record({Super: check.Bool()}), role = Super, about = "Gives or takes the role super.")
 
-(** A tenant as the admin sees it. *)
-TenantRow = check.Record({Id: check.Id(), Name: check.Text(0, 120), Created: check.Time()})
+(** A tenant as the admin sees it; when each tenant has its own database, its URL (Database, a link to the page
+    « Databases ») and its State (making, ready, moving). *)
+TenantRow = check.Record({Id: check.Id(), Name: check.Text(0, 120), Created: check.Time(), Database: check.Text(0, 2000, optional = true),
+  State: check.Text(0, 20, optional = true)})
 
 (** The tenants, the newest first, whose name starts with Search. *)
 AdminTenants = Get("/admin/tenants", query = check.Record({Search: check.Text(0, 120, optional = true)}), out = Page(TenantRow, 50),
@@ -186,14 +218,14 @@ JobRow = check.Record({Id: check.Id(), Kind: check.Text(1, 100), State: check.On
 
 (** The jobs of a state, the latest first: the dead ones to see what failed, the ready ones to see what waits. *)
 AdminJobs = Get("/admin/jobs", query = check.Record({State: check.OneOf(["ready", "running", "done", "dead"], optional = true, default = "dead"),
-  Kind: check.Text(1, 100, optional = true)}),
-  out = check.List(JobRow, 0, 200), role = Super, about = "The background jobs of a state.")
+  Kind: check.Text(1, 100, optional = true), Tenant: check.Id(optional = true)}),
+  out = check.List(JobRow, 0, 200), role = Super, about = "The background jobs of a state: the platform's, or Tenant's when each tenant has its own database.")
 
 (** A dead job made ready again, its tries back to 0. *)
-AdminJobRetry = Post("/admin/jobs/:id/retry", role = Super, about = "Runs a dead job again.")
+AdminJobRetry = Post("/admin/jobs/:id/retry", query = check.Record({Tenant: check.Id(optional = true)}), role = Super, about = "Runs a dead job again.")
 
 (** A job that waits made dead, so that it never runs; a running one can't be (409). *)
-AdminJobCancel = Post("/admin/jobs/:id/cancel", role = Super, about = "Cancels a waiting job.")
+AdminJobCancel = Post("/admin/jobs/:id/cancel", query = check.Record({Tenant: check.Id(optional = true)}), role = Super, about = "Cancels a waiting job.")
 
 (** A point of the dashboard, a second of this process (Step 1), a minute (Step 60) or ten minutes (Step 600): its
     requests, those that failed (5xx) and those refused at the door (by the site they came from, a limit, a sign-in
