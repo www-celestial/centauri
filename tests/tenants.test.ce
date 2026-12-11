@@ -422,3 +422,36 @@ defn isEraseTenantDropsDb()
   bug.Assert(result.IsErr(gone) and gone.Error.Status == 404, "no database to open: $gone")
   value.Equal(posts(app.TenantDb(b.Tenant, t.Env)?), ["in b", "welcome Bo"])
 end
+
+(* A route with a bug: it stops on an index out of its list. *)
+Broken = api.Get("/broken", role = "member")
+Fine = api.Get("/fine", role = "member")
+Buggy = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(Broken, r -> bug.Panic("a bug of the handler")),
+  app.Serve(Fine, r -> result.Ok(missing))])], name = "buggy")
+
+defn isTenantLetGoByABug()
+  (** A handler that stops on a bug answers 500 and lets its tenant go: the closer closes it once unused. *)
+  t = apptest.Start(Buggy, settings = {TenantDatabases: "own", TenantIdle: 0.1})?
+  a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  a.Call(Fine)?
+  answer = fiber.Wait(fiber.Spawn(() -> a.Raw("GET", "/broken")))
+  bug.Assert(result.IsOk(answer) and answer.Value.Status == 500, "a 500: $answer")
+  t.Advance(1)
+  app.CloseIdleTenants(t.Env) == 1
+end
+
+(* An admin's page of a module with a bug, reading a tenant's database. *)
+Peek = api.Get("/admin/peek", query = check.Record({Tenant: check.Id(optional = true)}), role = api.Super)
+Peeking = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(Peek, (r, q) -> app.AdminIn(r, dict.Get("Tenant", q),
+  r2 -> bug.Panic("a bug of the admin's page")))])], name = "peeking")
+
+defn isTenantLetGoByABugOfAnAdminPage()
+  (** An admin's page that stops on a bug while it reads a tenant's database (app.AdminIn) lets the tenant go. *)
+  t = apptest.Start(Peeking, settings = {TenantDatabases: "own", TenantIdle: 0.1})?
+  a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  boss = t.Super()?
+  _ = fiber.Wait(fiber.Spawn(() -> boss.Call(Peek, {Tenant: a.Tenant})))
+  bug.Assert(a.Tenant in app.OpenTenants(t.Env), "opened by the page: $(app.OpenTenants(t.Env))")
+  t.Advance(1)
+  app.CloseIdleTenants(t.Env) == 1
+end

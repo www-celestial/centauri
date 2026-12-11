@@ -8,6 +8,7 @@ use src/app/data
 use deps/www-celestial/cepheus/cesia/cepheus
 use std/date
 use std/dict
+use std/bug
 use std/fiber
 use std/list
 use std/log
@@ -90,6 +91,20 @@ defn HoldTenant(tenant, env)
   end
   e = entered(tenant, env, 1)?
   result.Ok(e.Db)
+end
+
+defn InTenant(tenant, env, fn)
+  (** An Ok of fn(db), the tenant's database held (HoldTenant) while fn runs in a fiber of its own and let go after it,
+      after a bug in it too, which then stops the caller as it stopped fn, its place in its message: a hold never
+      outlives its use. The Err of the hold when the tenant can't be opened. *)
+  db = HoldTenant(tenant, env)?
+  ran = fiber.Wait(fiber.Spawn(() -> fn(db)))
+  ReleaseTenant(tenant, env)
+  if result.IsErr(ran)
+    e = if value.IsDict(ran.Error) ran.Error else {Message: value.Text(ran.Error)} end
+    bug.Panic("$(dict.GetOr("Message", "", e)) ($(dict.GetOr("File", "?", e)):$(dict.GetOr("Line", "?", e)))")
+  end
+  result.Ok(ran.Value)
 end
 
 defn ReleaseTenant(tenant, env)

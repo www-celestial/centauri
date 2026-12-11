@@ -198,20 +198,22 @@ defn adminKinds(r, q)
   (** The kinds of the app, each with how many things it has: when each tenant has its own database, each with its
       Home (platform, tenant, both), those of the platform's counted there, those of the tenants' in the database of
       q.Tenant (none counted without it). *)
-  rules = r.Env.App.Rules
   tenant = dict.Get("Tenant", q)
   own = ownsDatabases(r.Env)
-  db = if own and value.IsSome(tenant) HoldTenant(tenant, r.Env)? else r.Db end
+  out = if own and value.IsSome(tenant) InTenant(tenant, r.Env, db -> kindRows(r, own, tenant, db))? else kindRows(r, own, tenant, r.Db) end
+  (* each kind's home, when each tenant has its own database: the pages ask a tenant for those of the tenants' *)
+  result.Ok(if own [dict.Put("Home", dict.GetOr(x.Name, "tenant", r.Env.App.Homes), x) for x in out] else out end)
+end
+
+defn kindRows(r, own, tenant, db)
+  (** The rows of adminKinds, db the tenant's database when it is asked for. *)
+  rules = r.Env.App.Rules
   dbOf = k -> if not own r.Db else if dict.GetOr(dict.Get("name", k), "tenant", r.Env.App.Homes) == "platform" r.Env.Db else if value.IsSome(tenant) db else missing end
   out = [kindRow(k, "centauri", rules, dbOf(k)) for k in Kinds]
   for m in r.Env.App.Modules
     out = list.Concat(out, [kindRow(k, m.Name, rules, dbOf(k)) for k in m.Kinds])
   end
-  if own and value.IsSome(tenant)
-    ReleaseTenant(tenant, r.Env)
-  end
-  (* each kind's home, when each tenant has its own database: the pages ask a tenant for those of the tenants' *)
-  result.Ok(if own [dict.Put("Home", dict.GetOr(x.Name, "tenant", r.Env.App.Homes), x) for x in out] else out end)
+  out
 end
 
 defn kindNamed(name, env)
@@ -283,9 +285,7 @@ defn AdminIn(r, tenant, fn)
   if value.IsMissing(tenant)
     return fn(dict.Put("Home", "platform", dict.Put("Db", r.Env.Db, r)))
   end
-  db = HoldTenant(tenant, r.Env)?
-  out = fn(dict.Put("Home", "tenant", dict.Put("Db", db, r)))
-  ReleaseTenant(tenant, r.Env)
+  out = InTenant(tenant, r.Env, db -> fn(dict.Put("Home", "tenant", dict.Put("Db", db, r))))?
   out
 end
 

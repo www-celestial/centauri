@@ -506,10 +506,18 @@ defn served(b, e, req, env, rid)
       return failed({Kind: "api", Status: 503, Message: "Too many files are coming at once: send it again in a moment."}, rid, env, e)
     end
     file = upload(e, req, env)
-    got = if result.IsErr(file) file else b.Handler(r, file.Value) end
+    h = if result.IsErr(file) {Got: file} else heldCall(tenant, () -> b.Handler(r, file.Value), env, req) end
     Give("upload", env.State)
+    if dict.Has("Answer", h)
+      return h.Answer
+    end
+    got = h.Got
   else
-    got = if value.IsMissing(e.In) and value.IsMissing(e.Query) b.Handler(r) else b.Handler(r, x.Value) end
+    h = heldCall(tenant, () -> if value.IsMissing(e.In) and value.IsMissing(e.Query) b.Handler(r) else b.Handler(r, x.Value) end, env, req)
+    if dict.Has("Answer", h)
+      return h.Answer
+    end
+    got = h.Got
   end
   wrote = not value.IsMissing(before) and probe(db, p = mark) != before + 1
   if not reads and not value.IsMissing(user) and b.Module == env.WhoModule
@@ -718,6 +726,21 @@ defn routeOf(env, method, path)
     end
   end
   missing
+end
+
+defn heldCall(tenant, call, env, req)
+  (** A handler's call(): {Got}, what it gave. With a tenant held (each tenant its own database), in a fiber of its
+      own, so that a bug in it lets the tenant go before Panicked answers, {Answer}: the closer could never close the
+      tenant else. *)
+  if value.IsMissing(tenant)
+    return {Got: call()}
+  end
+  ran = fiber.Wait(fiber.Spawn(call))
+  if result.IsOk(ran)
+    return {Got: ran.Value}
+  end
+  ReleaseTenant(tenant, env)
+  {Answer: Panicked(env, ran.Error, req)}
 end
 
 defn Panicked(env, e, req)
