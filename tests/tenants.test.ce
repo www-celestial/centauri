@@ -455,3 +455,13 @@ defn isTenantLetGoByABugOfAnAdminPage()
   t.Advance(1)
   app.CloseIdleTenants(t.Env) == 1
 end
+
+defn isOwnRefusedWithoutJobWorkers()
+  (** own needs APP_JOB_WORKERS above 0: a tenant's jobs run in the processes that have its database open, and one
+      that runs none would keep them waiting while it serves the tenant. One database for all takes 0. *)
+  base = {Profile: "test", TenantDatabases: "own"}
+  none = app.Read(Notes.Fields, dict.Put("JobWorkers", 0, base), defaults = Notes.Defaults)
+  bug.Assert(result.IsErr(none) and "APP_TENANT_DATABASES=own needs APP_JOB_WORKERS above 0: a tenant's jobs run in the processes that have its database open." in none.Error, "$none")
+  shared = app.Read(Notes.Fields, {Profile: "test", JobWorkers: 0}, defaults = Notes.Defaults)
+  result.IsOk(app.Read(Notes.Fields, base, defaults = Notes.Defaults)) and result.IsOk(shared)
+end

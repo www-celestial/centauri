@@ -244,6 +244,10 @@ defn Read(fields, given, defaults = {})
     else if value.IsText(server) and value.IsMissing(dict.Get("CepheusAdminToken", s))
       wrong = list.Append("APP_TENANT_DATABASES=own needs APP_CEPHEUS_ADMIN_TOKEN to make the tenants' databases.", wrong)
     end
+    (* no process apart that runs the tenants' jobs: each runs those of the tenants it has open *)
+    if dict.GetOr("JobWorkers", 1, s) == 0
+      wrong = list.Append("APP_TENANT_DATABASES=own needs APP_JOB_WORKERS above 0: a tenant's jobs run in the processes that have its database open.", wrong)
+    end
   end
   if value.Len(wrong) > 0 result.Err(wrong) else result.Ok(s) end
 end
