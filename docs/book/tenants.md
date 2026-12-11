@@ -88,7 +88,8 @@ the files, the keys of idempotency and the runs of the migrations are of `"both"
 of a module live where its kinds do: each tenant's database defines its modules' rules at each open, as the app
 defines the platform's at each start. A typed link (`data.Link(to = "plan")`) from a kind of one home to a kind of the
 other could never hold: the app does not start, and names it; use `data.Link()` without `to`. An app's kind of a
-person (`auth.Module(person = ...)`) is of home `"platform"`: its profile is the account's.
+person (`auth.Module(person = ...)`) is of home `"platform"` (or `"both"`): its profile is the account's; one of the
+tenants' home stops the start.
 
 ## 5. A tenant's database, from its sign-up on
 

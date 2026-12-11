@@ -92,7 +92,7 @@ Les règles d'un module vivent là où vivent ses kinds : la base de chaque tena
 chaque ouverture, comme l'app définit celles de la plateforme à chaque démarrage. Un lien typé (`data.Link(to =
 "plan")`) d'un kind d'un home vers un kind de l'autre ne pourrait jamais tenir : l'app ne démarre pas, et le nomme ;
 prenez `data.Link()` sans `to`. Le kind d'une personne d'une app (`auth.Module(person = ...)`) est de home
-`"platform"` : son profil est celui du compte.
+`"platform"` (ou `"both"`) : son profil est celui du compte ; un kind du home des tenants arrête le démarrage.
 
 ## 5. La base d'un tenant, depuis son inscription
 
