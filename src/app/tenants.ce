@@ -623,16 +623,21 @@ defn onceWritten(ops, key, db, env)
   result.Ok(missing)
 end
 
+defn TenantIds(env)
+  (** An Ok of the ids of every tenant, in order: none without a kind of tenants. *)
+  kind = tenantKind(env.App)
+  if value.IsMissing(kind)
+    return result.Ok([])
+  end
+  result.Ok(list.Sort([row.Id for row in data.Find(2, (t, c) -> {Where: [[t, kind.Created, c]], Give: {Id: t}}, env.Db)?]))
+end
+
 defn EachTenant(env, fn, atOnce = missing)
   (** fn(tenant, db) for every tenant, its thing with Id and its database held while fn runs, in the order of their
       ids, atOnce at a time (TenantsAtOnce unless given); fn gives a result. An Ok of how many, or the first Err, with
       the Tenant it came from. With one database for all, each tenant with that one. *)
   most = if value.IsMissing(atOnce) dict.GetOr("TenantsAtOnce", 8, env.Settings) else atOnce end
-  kind = tenantKind(env.App)
-  if value.IsMissing(kind)
-    return result.Ok(0)
-  end
-  ids = list.Sort([row.Id for row in data.Find(2, (t, c) -> {Where: [[t, kind.Created, c]], Give: {Id: t}}, env.Db)?])
+  ids = TenantIds(env)?
   queue = fiber.Channel()
   for id in ids
     fiber.Send(id, queue)

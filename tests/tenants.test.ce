@@ -465,3 +465,25 @@ defn isOwnRefusedWithoutJobWorkers()
   shared = app.Read(Notes.Fields, {Profile: "test", JobWorkers: 0}, defaults = Notes.Defaults)
   result.IsOk(app.Read(Notes.Fields, base, defaults = Notes.Defaults)) and result.IsOk(shared)
 end
+
+defn isLeftTenantInExportAndErasure()
+  (** What is hers in a tenant she left (her membership ended) is in her export, then erased with her account, as with
+      one database for all. *)
+  t = ownPosts()?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  m = auth.Join(a.User, b.Tenant, ["member"], 0, "test", t.Db, t.Env.Now())?
+  data.Insert(Post, {Tenant: b.Tenant, Author: a.User, Text: "ana in b"}, app.TenantDb(b.Tenant, t.Env)?)?
+  data.Write(app.Gone(auth.Member, m, t.Db)?, t.Db)?
+  auth.Join(b.User, a.Tenant, ["owner"], 0, "test", t.Db, t.Env.Now())?
+  _ = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy"})?
+  a.Call(api.AskExport)?
+  t.RunJobs()?
+  x = json.Parse(apptest.Drained(a.Send(api.Export)))?
+  inB = list.FindFirst(s -> s.Tenant == b.Tenant, x.tenants)
+  bug.Assert(value.IsDict(inB) and value.Equal([p.Text for p in inB.post], ["ana in b"]), "hers in the tenant she left: $(x.tenants)")
+  bug.Assert(value.Len(x.tenants) == 2, "no section of a tenant with nothing of hers: $(x.tenants)")
+  a.Call(api.DeleteAccount)?
+  t.RunJobs()?
+  value.Equal(posts(app.TenantDb(b.Tenant, t.Env)?), ["welcome Bo"])
+end

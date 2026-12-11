@@ -559,19 +559,46 @@ defn written(user, mine, person, send, r)
   if ownsDb(r.Env)
     send(",\"tenants\":[")
     first = true
-    for tenant in tenantsOf(user, r.Db)?
-      db = app.HoldTenant(tenant, r.Env)?
-      send("$(if first "" else "," end){\"Tenant\":$(json.Text(tenant)),\"Name\":$(json.Text(tenantName(tenant, r.Db)))")
-      got = owned(user, mine, "tenant", send, dict.Put("Db", db, r))
-      app.ReleaseTenant(tenant, r.Env)
-      got?
-      send("}")
-      first = false
+    member = tenantsOf(user, r.Db)?
+    (* every tenant, those he left too, as one database for all gives his things in each: one of his memberships, or
+       one where something is his *)
+    for tenant in app.TenantIds(r.Env)?
+      sent = app.InTenant(tenant, r.Env, db -> tenantSection(user, mine, tenant, tenant in member, first, send, dict.Put("Db", db, r)))?
+      if sent?
+        first = false
+      end
     end
     send("]")
   end
   send("}")
   result.Ok(missing)
+end
+
+defn tenantSection(user, mine, tenant, member, first, send, r)
+  (** The section of a tenant in an export, from its database r.Db, sent when he is its member or something there is
+      his ({Tenant, Name, the lists of owned}): an Ok of whether it was sent. *)
+  if not member and not hasOwned(user, mine, "tenant", r)?
+    return result.Ok(false)
+  end
+  send("$(if first "" else "," end){\"Tenant\":$(json.Text(tenant)),\"Name\":$(json.Text(tenantName(tenant, r.Env.Db)))")
+  owned(user, mine, "tenant", send, r)?
+  send("}")
+  result.Ok(true)
+end
+
+defn hasOwned(user, mine, home, r)
+  (** Whether something among the kinds of home in r.Db is a user's, as owned gives it: a thing or a file. *)
+  for s in sections(mine, r.Env)
+    if not (fieldOr("name", "", s.Kind) in unexported) and homed(s.Kind, home, r.Env) and value.Len(linked(s.Kind, s.Field, user, r.Db)?) > 0
+      return result.Ok(true)
+    end
+  end
+  for k in r.Env.App.Kinds
+    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env) and value.Len(linked(k, "Owner", user, r.Db)?) > 0
+      return result.Ok(true)
+    end
+  end
+  result.Ok(false)
 end
 
 ownsDb(env) = dict.GetOr("TenantDatabases", "shared", env.Settings) == "own"   (* Has each tenant its own database? *)
@@ -762,13 +789,8 @@ defn eraseJob(job, env, mine, person, goodbye)
   end
   r = jobRequest(env, "the account was deleted")
   if ownsDb(env)
-    (* each tenant's database first: his memberships, which name them, are erased with the platform's things *)
-    for tenant in tenantsOf(user, env.Db)?
-      db = app.HoldTenant(tenant, env)?
-      got = erasedIn(user, mine, "tenant", dict.Put("Db", db, r))
-      app.ReleaseTenant(tenant, env)
-      got?
-    end
+    (* every tenant's database, those he left too, as one database for all erases his things in each *)
+    app.EachTenant(env, (tenant, db) -> erasedIn(user, mine, "tenant", dict.Put("Db", db, r)))?
   end
   erasedIn(user, mine, "platform", r)?
   if not value.IsMissing(person) and homed(person, "platform", env)
