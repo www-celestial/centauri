@@ -219,7 +219,7 @@ defn tenantOpened(tenant, env)
   platform = platformUrl(s)
   if value.IsMissing(platform)
     entry.Db = forkOf(t.Id, env)?
-    return result.Ok(entry)
+    return migratedEntry(entry, t, env)
   end
   url = if value.IsText(dict.Get("Database", t)) t.Database else TenantUrl(platform, t.Id) end
   entry.Url = url
@@ -233,7 +233,42 @@ defn tenantOpened(tenant, env)
     end
     entry.ReadDb = read.Value
   end
-  result.Ok(entry)
+  migratedEntry(entry, t, env)
+end
+
+(* The seconds a process waits at an open for a tenant's migration that runs in another, before it answers 503. *)
+migrationWait = 30
+
+defn migratedEntry(entry, t, env)
+  (** A tenant's entry once its database ran the tenants' migrations not done (MigrateTenant), before it serves. One
+      that fails, or that runs elsewhere for more than migrationWait seconds, closes it and answers 503, the error
+      logged at most once a minute for the tenant. *)
+  ran = MigrateTenant(env.App, entry.Db, t, env, most = migrationWait)
+  if result.IsOk(ran)
+    if value.Len(ran.Value) > 0
+      log.Info("tenant migrations", {Tenant: t.Id, Ran: ran.Value})
+    end
+    return result.Ok(entry)
+  end
+  if value.IsSome(entry.Url)
+    data.Close(entry.Db)
+    if value.IsSome(entry.ReadDb)
+      data.Close(entry.ReadDb)
+    end
+  end
+  failedNow(t.Id, ran.Error, env)
+  result.Err({Kind: "api", Status: 503, Message: "This space is being updated: try again in a moment."})
+end
+
+defn failedNow(id, error, env)
+  (** A tenant's failed migration in the log, unless it was logged less than a minute ago. *)
+  now = env.Now()
+  logged = fiber.Recall("tenants.failed", 0, env.Own)
+  logged = if value.IsMissing(logged) {} else logged end
+  if now - dict.GetOr("$id", -1e300, logged) >= 60
+    fiber.Remember("tenants.failed", dict.Put("$id", now, logged), 1e300, env.Own)
+    log.Error("tenant migration failed", {Tenant: id, Error: dict.GetOr("Message", value.Text(error), if value.IsDict(error) error else {} end)})
+  end
 end
 
 defn forksOf(env)

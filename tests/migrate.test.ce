@@ -4,14 +4,18 @@
     changed, a field taken away) made when the database opens, on Cepheus and on SQLite, once, a value written during
     the fill converted again, and a program of the old schema told what became of its field. *)
 use src/app/data
+use src/api
 use src/app
 use src/apptest
 use src/auth
+use src/hooks
 use std/bug
+use std/check
 use std/dict
 use std/fiber
 use std/list
 use std/result
+use std/sys
 use std/test
 use std/text
 use std/value
@@ -177,4 +181,104 @@ end
 defn isRunByApptest()
   t = apptest.Start(App)?
   value.Equal(runs(t.Db), [{N: 1}])
+end
+
+(* A database for each tenant *)
+
+Tally = app.Kind("tally", {Key: data.Text(unique = true), Count: data.Int()}, home = "platform")   (* The platform's count of runs. *)
+
+defn talliedOnPlatform(env)
+  (** A platform's migration that counts its runs in the platform's database. *)
+  rows = data.Find(1, c -> {Where: [[c, Tally.Key, "runs"]], Give: {C: c}}, env.Db)?
+  if value.Len(rows) == 0 data.Insert(Tally, {Key: "runs", Count: 1}, env.Db)? else data.Write([data.Incr(rows[1].C, Tally.Count)], env.Db)? end
+  result.Ok(missing)
+end
+
+defn countedSlowly(env)
+  (** A tenant's migration that counts its runs and takes a twentieth of a second. *)
+  counted(env)?
+  sys.Sleep(0.05)
+  result.Ok(missing)
+end
+
+InEach = app.Migration("2026-12-11 count in each tenant", countedSlowly)
+OnPlatform = app.Migration("2026-12-11 count on the platform", talliedOnPlatform, on = "platform")
+Endpoints = api.Post("/endpoints", body = check.Record({Url: check.Text(1, 200)}), out = check.Record({Id: check.Id(), Secret: check.Text()}), role = "member")
+Owned = app.Of([auth.Module(), hooks.Module(), app.Module("clients", kinds = [Client, Counter, Tally], migrations = [InEach, OnPlatform],
+  serve = [app.Serve(Endpoints, (r, x) -> hooks.Add(x.Url, [], r))])], name = "clients")
+ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "correct horse 12", Name: "Bo"}
+
+tallies(db) = data.Find(2, (c, n) -> {Where: [[c, Tally.Key, "runs"], [c, Tally.Count, n]], Give: {N: n}}, db)!   (* The platform's runs counted. *)
+
+runNames(db) = list.Sort([r.N for r in data.Find(2, (m, n) -> {Where: [[m, app.MigrationRun.Name, n]], Give: {N: n}}, db)!])   (* The migrations run in a database. *)
+
+defn isTenantMigrationAtOpen()
+  (** A tenant's migration runs in each tenant's database when the pool opens it, once: its Schema then names it. *)
+  t = apptest.Start(Owned, settings = {TenantDatabases: "own", TenantIdle: 0.0})?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  bug.Assert(value.Equal(runs(app.TenantDb(a.Tenant, t.Env)?), [{N: 1}]) and value.Equal(runs(app.TenantDb(b.Tenant, t.Env)?), [{N: 1}]), "run in each")
+  app.CloseIdleTenants(t.Env)
+  bug.Assert(value.Equal(runs(app.TenantDb(a.Tenant, t.Env)?), [{N: 1}]), "opened again: not run again")
+  data.Get(auth.Tenant, a.Tenant, t.Db)?.Schema == "2026-12-11 count in each tenant" and data.Get(auth.Tenant, b.Tenant, t.Db)?.Schema == InEach.Name
+end
+
+defn ownEnv(platform)
+  (** A process of the app on a platform's database, a database for each tenant. *)
+  s = app.Read(Owned.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off", TenantDatabases: "own"}, defaults = Owned.Defaults)!
+  app.Start(Owned, s, platform)!
+end
+
+defn isTenantMigrationOnceAcrossProcesses()
+  (** Two processes open a tenant at the same moment: its migration runs once, the other process waits for it. *)
+  platform = data.Fork(data.Empty, app.KindsOf(Owned, "platform"))?
+  db = data.Fork(data.Empty, app.KindsOf(Owned, "tenant"))?
+  tenant = data.Insert(auth.Tenant, {Name: "t", Search: "t", Created: 0, State: "ready"}, platform)?
+  tasks = [fiber.Spawn(() -> app.MigrateTenant(Owned, db, tenant, ownEnv(platform), wait = 0.01)) for k in 1..2]
+  outcomes = [fiber.Wait(x).Value for x in tasks]
+  bug.Assert(list.All([result.IsOk(o) for o in outcomes]), "both go on: $outcomes")
+  bug.Assert(value.Equal(list.Flatten([o.Value for o in outcomes]), [InEach.Name]), "run by one: $outcomes")
+  value.Equal(runs(db), [{N: 1}])
+end
+
+defn isPlatformMigrationOnlyOnPlatform()
+  (** The platform's migration runs on the platform's database only; the tenants' never there. *)
+  t = apptest.Start(Owned, settings = {TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  db = app.TenantDb(a.Tenant, t.Env)?
+  bug.Assert(value.Equal(tallies(t.Db), [{N: 1}]) and value.Equal(runs(t.Db), []), "the platform's: $(tallies(t.Db)) $(runs(t.Db))")
+  value.Equal(runNames(db), [InEach.Name]) and not (InEach.Name in runNames(t.Db)) and OnPlatform.Name in runNames(t.Db)
+end
+
+defn isResealEveryTenant()
+  (** A rotation of APP_SECRET seals again what the old key sealed in every tenant's database. *)
+  old = text.Repeat(40, "o")
+  past = apptest.Start(Owned, settings = {Secret: old, TenantDatabases: "own"})?
+  t = apptest.Start(Owned, settings = {Secret: text.Repeat(40, "n"), SecretOld: old, TenantDatabases: "own"})?
+  ids = []
+  for who in [ana, bo]
+    u = t.SignUp(who)?
+    e = u.Call(Endpoints, {Url: "https://partner.example/in"})?
+    data.Update(hooks.Endpoint, e.Id, {Secret: app.Seal("whsec_old", "centauri hooks", past.Env)}, app.TenantDb(u.Tenant, t.Env)?)?
+    ids = list.Append({Tenant: u.Tenant, Id: e.Id}, ids)
+  end
+  done = app.Reseal(t.Env)?
+  bug.Assert(done.Resealed == 2 and done.Unopened == 0, "the endpoint of each tenant sealed again: $done")
+  again = app.Reseal(t.Env)?
+  again.Resealed == 0 and list.All([app.Unseal(data.Get(hooks.Endpoint, x.Id, app.TenantDb(x.Tenant, t.Env)?)?.Secret, "centauri hooks", past.Env) then result.IsErr() for x in ids])
+end
+
+Fixed = fiber.Table(1)   (* Set once the broken migration is mended. *)
+Mendable = app.Migration("2026-12-11 broken until mended", env -> if value.IsSome(fiber.Recall("fixed", 0, Fixed)) counted(env) else result.Err({Kind: "migration", Message: "not yet"}) end)
+Unready = app.Of([auth.Module(), app.Module("clients", kinds = [Client, Counter], migrations = [Mendable])], name = "clients")
+
+defn isFailedTenantMigrationRefused()
+  (** A tenant whose migration fails is refused with 503 until it runs; mended, the next open runs it. *)
+  t = apptest.Start(Unready, settings = {TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  got = app.TenantDb(a.Tenant, t.Env)
+  bug.Assert(result.IsErr(got) and got.Error.Status == 503 and got.Error.Message == "This space is being updated: try again in a moment.", "refused: $got")
+  fiber.Remember("fixed", true, 1e300, Fixed)
+  value.Equal(runs(app.TenantDb(a.Tenant, t.Env)?), [{N: 1}])
 end

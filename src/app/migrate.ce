@@ -227,26 +227,71 @@ end
 defn Migrate(a, env, wait = 0.2, most = 3600)
   (** Runs the migrations of the app's modules that are not done, in order, each once across the processes: an Ok of
       the names this process ran, or the Err of the first that failed. A process that finds one running elsewhere waits
-      for it, at most most seconds. *)
-  ran = []
+      for it, at most most seconds. When each tenant has its own database, those of the platform's (their On
+      "platform" or "both"), on it; MigrateTenant runs the tenants'. *)
+  migrated(migrationsOf(a, env, "platform"), env, wait, most)
+end
+
+defn MigrateTenant(a, db, tenant, env, wait = 0.2, most = 3600)
+  (** Runs the tenants' migrations (their On "tenant" or "both") not done in a tenant's database db, in order, each
+      once across the processes as Migrate runs them (the tenant's own MigrationRun claims them: django-tenants'
+      migrate_schemas, one schema after the other), with env.Db the tenant's database, env.Tenant its id and
+      env.Platform the platform's; then the tenant's Schema, the name of the last of them. An Ok of the names this
+      process ran, or the Err of the first that failed. The pool runs it at each open, before the database serves.
+      With one database for all, nothing. *)
+  if not ownsDatabases(env)
+    return result.Ok([])
+  end
+  mis = migrationsOf(a, env, "tenant")
+  id = idOf(tenant)
+  ran = migrated(mis, dict.Put("Platform", env.Db, dict.Put("Tenant", id, dict.Put("Db", db, env))), wait, most)?
+  kind = tenantKind(a)
+  if value.Len(mis) > 0 and value.IsSome(kind)
+    last = mis[value.Len(mis)].Name
+    t = data.Get(kind, id, env.Db)?
+    if value.IsDict(t) and dict.Get("Schema", t) != last
+      data.Write([data.Add(id, kind.Schema, last)], env.Db, why = "tenant $id: its schema is $last")?
+    end
+  end
+  result.Ok(ran)
+end
+
+defn migrationsOf(a, env, home)
+  (** The migrations of the app's modules, in order: all of them with one database for all; when each tenant has its
+      own, those that run in the databases of home. *)
+  out = []
   for m in a.Modules
     for mi in dict.GetOr("Migrations", [], m)
-      started = sys.Now()
-      while true
-        t = takenRun(mi, env)?
-        if t == "done"
-          break
+      (* its home as app.Of reads it: its kind's, else its own On, else its module's *)
+      where = dict.GetOr(dict.GetOr("Kind", "", mi), dict.GetOr("On", dict.GetOr("Home", "tenant", m), mi), dict.GetOr("Homes", {}, a))
+      if not ownsDatabases(env) or where in [home, "both"]
+        out = list.Append(mi, out)
+      end
+    end
+  end
+  out
+end
+
+defn migrated(mis, env, wait, most)
+  (** Runs the migrations mis not done in env.Db, in order, each once across the processes: an Ok of the names this
+      process ran, or the Err of the first that failed. *)
+  ran = []
+  for mi in mis
+    started = sys.Now()
+    while true
+      t = takenRun(mi, env)?
+      if t == "done"
+        break
+      end
+      if t == "wait"
+        if sys.Now() - started > most
+          return result.Err({Kind: "migration", Message: "The migration $(mi.Name) runs elsewhere for more than $most seconds."})
         end
-        if t == "wait"
-          if sys.Now() - started > most
-            return result.Err({Kind: "migration", Message: "The migration $(mi.Name) runs elsewhere for more than $most seconds."})
-          end
-          sys.Sleep(wait)
-        else
-          runOne(mi, t, env)?
-          ran = list.Append(mi.Name, ran)
-          break
-        end
+        sys.Sleep(wait)
+      else
+        runOne(mi, t, env)?
+        ran = list.Append(mi.Name, ran)
+        break
       end
     end
   end
