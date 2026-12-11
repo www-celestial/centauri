@@ -196,9 +196,9 @@ defn Of(modules, settings = missing, roles = DefaultRoles, defaults = {}, name =
     end
     for b in m.Serve
       if b.Endpoint.Method != "LIVE"
-        served = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name, Page: if value.IsDict(b) dict.Get("Page", b) else b.Page end}, served)
+        served = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name, Home: dict.GetOr("Home", "tenant", m), Page: if value.IsDict(b) dict.Get("Page", b) else b.Page end}, served)
       else
-        lives = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name}, lives)
+        lives = list.Append({Endpoint: b.Endpoint, Handler: b.Handler, Module: m.Name, Home: dict.GetOr("Home", "tenant", m)}, lives)
       end
     end
   end
@@ -380,7 +380,7 @@ defn rated(b, whoModule)
       (outOf). *)
   e = b.Endpoint
   status = api.Done(e)
-  {Endpoint: e, Handler: b.Handler, Module: b.Module, Accounts: b.Module == whoModule, WhyHead: "$(e.Name) #", Rate: if value.IsMissing(e.Limit) missing else dict.Put("Name", e.Name, rateOf(e.Limit, 60, e.Limit)) end,
+  {Endpoint: e, Handler: b.Handler, Module: b.Module, Home: dict.GetOr("Home", "platform", b), Accounts: b.Module == whoModule, WhyHead: "$(e.Name) #", Rate: if value.IsMissing(e.Limit) missing else dict.Put("Name", e.Name, rateOf(e.Limit, 60, e.Limit)) end,
     Size: if value.IsDict(e.Out) dict.Get("Size", e.Out) else missing end, Status: status, Labels: {route: e.Name, status: status},
     Takes: not value.IsMissing(e.In) or not value.IsMissing(e.Query), Upload: dict.Has("Types", e), Out: if value.IsDict(e.Out) and dict.Get("Kind", e.Out) != "file" outOf(e.Out) else missing end,
     Page: dict.Get("Page", b)}

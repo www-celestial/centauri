@@ -82,6 +82,9 @@ defn RoleDbs(a, s, url)
     lines = ["APP_ROLE_TOKENS: the role $role reads only some kinds; make its token, then give it as $role=TOKEN: $(tokenLine(a.Name, role, rights[role], url))" for role in lacking]
     return result.Err({Kind: "settings", Message: text.Join("\n", lines)})
   end
+  if dict.GetOr("TenantDatabases", "shared", s) == "own"
+    return result.Ok({})   (* each tenant's database has its own, opened at its first use (tenants.ce) *)
+  end
   out = {}
   for role in dict.Keys(rights)
     if dict.Has(role, tokens)
@@ -128,13 +131,20 @@ end
 
 defn RoleDb(user, module, db, env, fork = false)
   (** The database of a request of a user at a route of a module: db, the app's (or the fork of a GET), restricted to
-      the rights of his role; on Cepheus with the role's token, its connection (but for the fork of a GET). *)
-  if module in FrameworkModules
+      the rights of his role; on Cepheus with the role's token, its connection (but for the fork of a GET). When each
+      tenant has its own database, the role's connection to his tenant's. *)
+  if module in FrameworkModules or value.IsMissing(db)
     return db
   end
   r = restrictionOf(user, env)
   if value.IsMissing(r)
     return db
   end
-  data.Restrict(if value.IsSome(r.Db) and not fork r.Db else db end, r.Rights)
+  conn = r.Db
+  if ownsDatabases(env) and not fork and db != env.Db
+    rights = dict.GetOr("Rights", {}, env.State)
+    mine = [x for x in dict.GetOr("Roles", [], user) if dict.Has(x, rights)]
+    conn = if value.Len(mine) == 1 tenantRoleDb(user.Tenant, mine[1], env) else missing end
+  end
+  data.Restrict(if value.IsSome(conn) and not fork conn else db end, r.Rights)
 end

@@ -300,14 +300,38 @@ defn input(e, req)
   if result.IsOk(x) x else Fail(422, "Check the fields.", fields = x.Error) end
 end
 
-defn getDb(env)
+defn getDb(env, db = env.Db, tenant = missing)
   (** The database of a GET: a fork, whose writes go nowhere and are caught (dev and test); the connection of the
-      token that only reads, whose writes Cepheus refuses (prod with APP_CEPHEUS_READ_TOKEN); or the app's own. *)
+      token that only reads, whose writes Cepheus refuses (prod with APP_CEPHEUS_READ_TOKEN); or the app's own. db,
+      the request's (a tenant's, when each has its own), and its tenant. *)
   mode = env.Settings.GetDb
-  if mode == "fork" data.Fork(env.Db) else if mode == "read" result.Ok(env.ReadDb) else result.Ok(env.Db) end
+  if mode == "fork" data.Fork(db) else if mode == "read" result.Ok(if value.IsMissing(tenant) env.ReadDb else tenantReadDb(tenant, db, env) end) else result.Ok(db) end
 end
 
-probe(db) = data.Write([data.Expect(1, Event.Kind)], db)?.Group   (* The number of the next group of a fork. *)
+probe(db, p = Event.Kind) = data.Write([data.Expect(1, p)], db)?.Group   (* The number of the next group of a fork, by a property it has. *)
+
+defn requestDb(b, e, user, env)
+  (** The database of a request at route b, and the tenant it holds: {Db, Tenant}. With one database for all, the
+      app's. When each tenant has its own: a route of the platform's module, the platform's; one of the tenants', the
+      database of the user's tenant, held while the request runs (ReleaseTenant), or missing for a request with no
+      tenant at a public route (it calls app.ForTenant); a 403 for one signed in without a tenant (a super-admin of
+      none). *)
+  if b.Home == "platform" or not ownsDatabases(env)
+    return result.Ok({Db: env.Db, Tenant: missing})
+  end
+  tenant = if value.IsDict(user) dict.Get("Tenant", user) else missing end
+  if value.IsMissing(tenant)
+    if b.Home == "both"
+      return result.Ok({Db: env.Db, Tenant: missing})
+    end
+    if e.Role != api.Public
+      return result.Err({Kind: "api", Status: 403, Message: "Choose a tenant first."})
+    end
+    return result.Ok({Db: missing, Tenant: missing})
+  end
+  db = HoldTenant(tenant, env)?
+  result.Ok({Db: db, Tenant: tenant})
+end
 
 (* Base64 with - and _ for + and /, without =: a cursor goes in a query string as it is. *)
 url64(s) = text.Replace("=", "", text.Replace("/", "_", text.Replace("+", "-", encode.Base64(s))))
@@ -452,17 +476,24 @@ defn served(b, e, req, env, rid)
     after = a.Value
   end
   reads = e.Method == "GET"
-  db = env.Db
+  chosen = requestDb(b, e, user, env)
+  if result.IsErr(chosen)
+    return failed(chosen.Error, rid, env, e, user = user)
+  end
+  db = chosen.Value.Db
+  tenant = chosen.Value.Tenant
+  mark = if value.IsMissing(tenant) Event.Kind else Counter.Key end
   before = missing
-  if reads and s.GetDb != "same"
-    got = getDb(env)
+  if reads and s.GetDb != "same" and value.IsSome(db)
+    got = getDb(env, db = db, tenant = tenant)
     if result.IsErr(got)
+      ReleaseTenant(tenant, env)
       return failed(got.Error, rid, env, e)
     end
     db = got.Value
-    before = if s.GetDb == "fork" probe(db) else missing end
+    before = if s.GetDb == "fork" probe(db, p = mark) else missing end
   end
-  r = {Method: req.Method, Path: req.Path, Params: req.Params, Query: req.Query, Headers: req.Headers, Cookies: req.Cookies, Body: req.Body, Ip: req.Ip,
+  r = {Method: req.Method, Path: req.Path, Params: req.Params, Query: req.Query, Headers: req.Headers, Cookies: req.Cookies, Body: req.Body, Ip: req.Ip, Platform: env.Db,
     Id: rid, Route: e.Name, User: user, Db: RoleDb(user, b.Module, db, env, fork = not value.IsMissing(before)), Why: if value.IsDict(user) and dict.Has("Key", user) "$(b.WhyHead)$rid key $(user.Key)" else "$(b.WhyHead)$rid" end, Settings: s, Now: d.Now, Keys: env.Keys,
     Limit: if value.IsMissing(pageSize) missing else pageSize + 1 end, After: after, Env: env}
   got = missing
@@ -470,6 +501,7 @@ defn served(b, e, req, env, rid)
     got = Offset(e, req, env)
   else if b.Upload
     if not Take("upload", s.UploadsAtOnce, env.State)
+      ReleaseTenant(tenant, env)
       return failed({Kind: "api", Status: 503, Message: "Too many files are coming at once: send it again in a moment."}, rid, env, e)
     end
     file = upload(e, req, env)
@@ -478,7 +510,7 @@ defn served(b, e, req, env, rid)
   else
     got = if value.IsMissing(e.In) and value.IsMissing(e.Query) b.Handler(r) else b.Handler(r, x.Value) end
   end
-  wrote = not value.IsMissing(before) and probe(db) != before + 1
+  wrote = not value.IsMissing(before) and probe(db, p = mark) != before + 1
   if not reads and not value.IsMissing(user) and b.Module == env.WhoModule
     forget(env.State)   (* a write of the accounts by a signed-in user, as a sign-out or a role changed: read again *)
   end
@@ -489,6 +521,9 @@ defn served(b, e, req, env, rid)
     else
       data.Close(db)   (* a fork is kept until it is closed: one a GET would grow the process without end *)
     end
+  end
+  if value.IsSome(tenant)
+    ReleaseTenant(tenant, env)   (* the request is over: from now its tenant's idle time counts *)
   end
   if result.IsErr(got)
     return failed(got.Error, rid, env, e, user = user)

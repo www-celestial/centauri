@@ -99,15 +99,17 @@ defn screen(s, env, lives)
   end
   user = who.Value
   shows = asked(dict.Get("Query", req))?
+  held = screenTenant(shows, lives, user, env)?
   key = "screens:$(dict.GetOr("Session", user.Id, user))"
   if not Take(key, mostScreens, env.State)
+    screenLeft(held.Tenant, env)
     return refusedLive("This session has $mostScreens screens open already.")
   end
   screenOpened(env.State)
   ended = fiber.Channel()
   stop = fiber.Channel()
-  fiber.Spawn(() -> ending(s.Ended, stop, ended, key, env))
-  sv = {User: user, Db: env.Db, Ended: ended, Settings: env.Settings, Env: env, Now: env.Now()}
+  fiber.Spawn(() -> ending(s.Ended, stop, ended, key, env, tenant = held.Tenant))
+  sv = {User: user, Db: held.Db, Platform: env.Db, Ended: ended, Settings: env.Settings, Env: env, Now: env.Now()}
   out = []
   roles = []
   for one in shows
@@ -126,7 +128,7 @@ defn screen(s, env, lives)
       fiber.Close(stop)
       return result.Err({Kind: "api", Status: 422, Message: "Check the arguments of the show $(one.Show).", Fields: args.Error})
     end
-    got = b.Handler(dict.Put("Db", RoleDb(user, b.Module, env.Db, env), sv), args.Value)
+    got = b.Handler(dict.Put("Db", RoleDb(user, b.Module, if dict.GetOr("Home", "tenant", b) == "platform" env.Db else held.Db end, env), sv), args.Value)
     if result.IsErr(got)
       fiber.Close(stop)
       return got
@@ -140,13 +142,34 @@ defn screen(s, env, lives)
   out
 end
 
-defn ending(left, stop, ended, key, env)
+defn screenTenant(shows, lives, user, env)
+  (** The database of a screen's shows of the tenants' modules, and the tenant it holds: an Ok of {Db, Tenant}. With
+      one database for all, or shows of the platform's only, the app's and no tenant. When each tenant has its own,
+      the database of the session's tenant, held while the screen is open (screenLeft at its end), as a request holds
+      it; a 403 for a session with no tenant (a super-admin of none) asking a show of the tenants. *)
+  homes = [dict.GetOr("Home", "tenant", dict.Get(one.Show, lives)) for one in shows if value.IsDict(dict.Get(one.Show, lives))]
+  if not ownsDatabases(env) or not list.Any([h != "platform" for h in homes])
+    return result.Ok({Db: env.Db, Tenant: missing})
+  end
+  tenant = dict.Get("Tenant", user)
+  if value.IsMissing(tenant)
+    if list.Any([h == "tenant" for h in homes])
+      return result.Err({Kind: "api", Status: 403, Message: "Choose a tenant first."})
+    end
+    return result.Ok({Db: env.Db, Tenant: missing})
+  end
+  e = screenHeld(tenant, env)?
+  result.Ok({Db: e.Db, Tenant: tenant})
+end
+
+defn ending(left, stop, ended, key, env, tenant = missing)
   (** Closes the screen's own Ended once the page left or the guard stopped it, and gives its place back: the screen no
-      longer counts among those open (Screens). *)
+      longer counts among those open (Screens), nor among its tenant's holders. *)
   _ = fiber.Select([left, stop])
   fiber.Close(ended)
   Give(key, env.State)
   screenShut(env.State)
+  screenLeft(tenant, env)
 end
 
 defn guarding(req, user, roles, stop, ended, env)

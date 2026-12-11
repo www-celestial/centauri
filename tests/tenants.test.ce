@@ -4,10 +4,12 @@
     whatever the fibers that ask, closed when idle and opened again, never under a request that holds it; a tenant
     being prepared or moved refused with a 503; every tenant visited a few at a time; and own refused on SQL. *)
 use src/app/data
+use src/api
 use src/app
 use src/apptest
 use src/auth
 use std/bug
+use std/check
 use std/dict
 use std/fiber
 use std/list
@@ -224,4 +226,84 @@ defn isMakeAndDropTenantDb()
   app.DropTenantDb(a, env)?
   bug.Assert(value.Len(app.OpenTenants(env)) == 0, "its entry closed")
   value.Equal(texts(app.TenantDb(a, env)?), [])
+end
+
+AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id(), Text: check.Text()}), role = "member")
+ListNotes = api.Get("/notes", out = check.List(check.Record({Text: check.Text()})), role = "member")
+CountNotes = api.Get("/notes/count", out = check.Record({Count: check.Int()}))
+PublicNotes = api.Get("/public/:tenant/notes", out = check.List(check.Record({Text: check.Text()})), role = api.Public)
+
+defn addNote(r, x)
+  id = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  {Id: id, Text: x.Text}
+end
+
+listNotes(r) = [{Text: x} for x in texts(r.Db)]   (* The notes of the tenant of who asks. *)
+
+countNotes(r) = {Count: value.Len(texts(r.Db))}   (* How many notes, for whoever is signed in. *)
+
+defn publicNotes(r)
+  (** The notes of the tenant the path names, for anyone: the request has no tenant, ForTenant gives it. *)
+  bug.Assert(r.Env.Settings.TenantDatabases != "own" or value.IsMissing(r.Db), "no tenant, no database: $(r.Db)")
+  [{Text: x} for x in texts(app.ForTenant(app.IdOf(r.Params.tenant), r)?.Db)]
+end
+
+Memo = app.Kind("memo", {Text: data.Text()})   (* A kind with no Tenant: in own, its tenant is its database. *)
+AddMemo = api.Post("/memos", body = check.Record({Text: check.Text(1, 100)}), out = check.Record({Id: check.Id()}), role = "member")
+GetMemo = api.Get("/memos/:id", out = check.Record({Text: check.Text()}), role = "member")
+
+addMemo(r, x) = {Id: data.Insert(Memo, {Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?}
+
+getMemo(r) = {Text: app.Own(Memo, r.Params.id, r)?.Text}
+
+Served = app.Of([auth.Module(), app.Module("notes", kinds = [Note, Memo], serve = [app.Serve(AddNote, addNote), app.Serve(ListNotes, listNotes),
+  app.Serve(CountNotes, countNotes), app.Serve(PublicNotes, publicNotes), app.Serve(AddMemo, addMemo), app.Serve(GetMemo, getMemo)])],
+  name = "notes")
+
+ownApp() = apptest.Start(Served, settings = {TenantDatabases: "own"})   (* The app of notes served, a database for each tenant. *)
+
+defn isRequestUsesTenantDb()
+  (** A route of the app writes in the database of the tenant of who asks, and only there; the accounts' routes
+      answer from the platform's. *)
+  t = ownApp()?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  bo = t.SignUp({Email: "bo@example.com", Password: "correct horse 12", Name: "Bo"})?
+  ana.Call(AddNote, {Text: "milk"})?
+  bug.Assert(value.Equal(texts(app.TenantDb(ana.Tenant, t.Env)?), ["milk"]), "in ana's tenant's database")
+  bug.Assert(value.Equal(texts(app.TenantDb(bo.Tenant, t.Env)?), []), "none in bo's")
+  bug.Assert(value.Equal(ana.Call(ListNotes)?, [{Text: "milk"}]) and value.Equal(bo.Call(ListNotes)?, []), "each lists its own")
+  mine = ana.Call(api.MyTenants)?
+  value.Len(mine) == 1 and mine[1].Tenant == ana.Tenant
+end
+
+defn isNoTenantGetsNoDb()
+  (** A super-admin of no tenant at a route of the tenants: told to choose one, never given the platform's database. *)
+  t = ownApp()?
+  boss = t.Super()?
+  got = boss.Call(CountNotes)
+  bug.Assert(result.IsErr(got) and got.Error.Status == 403 and got.Error.Message == "Choose a tenant first.", "$got")
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  ana.Call(CountNotes)?.Count == 0
+end
+
+defn isForTenantOnPublicRoute()
+  (** A public route knows its tenant by its path: ForTenant gives the request that tenant's database. *)
+  t = ownApp()?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  ana.Call(AddNote, {Text: "open to all"})?
+  value.Equal(t.Anyone().Call(PublicNotes, {tenant: ana.Tenant})?, [{Text: "open to all"}])
+end
+
+defn isOwnWithoutTenantField()
+  (** A kind with no field Tenant, when each tenant has its own database: app.Own reads it as a plain Get, its tenant
+      being its database; a thing of no database, or of another tenant's, is a 404. *)
+  t = ownApp()?
+  ana = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  bo = t.SignUp({Email: "bo@example.com", Password: "correct horse 12", Name: "Bo"})?
+  made = ana.Call(AddMemo, {Text: "call the bank"})?
+  bug.Assert(value.Equal(ana.Call(GetMemo, {id: made.Id})?, {Text: "call the bank"}), "hers, read")
+  none = ana.Call(GetMemo, {id: 999999})
+  bug.Assert(result.IsErr(none) and none.Error.Status == 404, "none: $none")
+  other = bo.Call(GetMemo, {id: made.Id})
+  result.IsErr(other) and other.Error.Status == 404
 end

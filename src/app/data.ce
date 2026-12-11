@@ -116,14 +116,17 @@ defn Own(kind, id, r)
       no such thing or it is another tenant's: a 404 and not a 403, so that nobody learns that it exists. The kind has a
       field Tenant, a link, which the handler writes from r.User.Tenant, never from the request. id may be a text, as
       a parameter of the path. This is the second wall of the rights (OWASP A01, the insecure direct object
-      reference): the handler reads each thing named from outside through it, and apptest.Isolated proves the rest. *)
-  bug.Assert(dict.Has("Tenant", kind), "app.Own reads a kind with a field Tenant.")
+      reference): the handler reads each thing named from outside through it, and apptest.Isolated proves the rest.
+      When each tenant has its own database, r.Db is the tenant's: a kind with no field Tenant is read there as it is,
+      a kind with one is checked as with one database for all. *)
+  own = value.IsDict(dict.Get("Env", r)) and ownsDatabases(r.Env)
+  bug.Assert(own or dict.Has("Tenant", kind), "app.Own reads a kind with a field Tenant.")
   n = IdOf(id)
-  if value.IsMissing(n) or value.IsMissing(r.User)
+  if value.IsMissing(n) or value.IsMissing(r.User) or value.IsMissing(r.Db)
     return Missing()
   end
   t = data.Get(kind, n, r.Db)?
-  if value.IsMissing(t) or not value.Equal(dict.Get("Tenant", t), r.User.Tenant)
+  if value.IsMissing(t) or (dict.Has("Tenant", kind) and not value.Equal(dict.Get("Tenant", t), r.User.Tenant))
     return Missing()
   end
   t.Id = n

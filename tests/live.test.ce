@@ -141,3 +141,62 @@ defn isEndedBySignOut()
   closed = fiber.Receive(c.Messages, timeout = 3)
   result.IsErr(closed) and sys.Now() - started < 4
 end
+
+defn servedOwn(idle = 600.0)
+  (** The app served on a free port, a database for each tenant (forks in memory): {Port, Env}. *)
+  l = net.Listen(0)!
+  s = app.Read(App.Fields, {Profile: "test", Origin: "http://localhost:$(net.Port(l))", Pow: "off", SessionCache: 0, TenantDatabases: "own",
+    TenantIdle: idle}, defaults = App.Defaults)!
+  env = app.Start(App, s, data.Fork(data.Empty, app.KindsOf(App, "platform"))!)!
+  fiber.Spawn(() -> http.Serve(app.App(env), listener = l, timeout = 5))
+  {Port: net.Port(l), Env: env}
+end
+
+defn account(port, email, name)
+  (** A new account: {Cookie, User, Tenant}. *)
+  out = post(port, "/auth/signup", {Email: email, Password: "correct horse 12", Name: name})
+  got = json.Parse(out.Body)!
+  {Cookie: text.Split(";", http.HeaderValue("set-cookie", out.Headers))[1], User: got.User, Tenant: got.Tenant}
+end
+
+defn isSwitchEndsOldScreens()
+  (** Ana's screen shows her first tenant's notes; she switches to Bo's tenant: the screen ends, and no write of either
+      tenant reaches it after. *)
+  one = servedOwn()
+  ana = account(one.Port, "ana@example.com", "Ana")
+  bo = account(one.Port, "bo@example.com", "Bo")
+  auth.Join(ana.User, bo.Tenant, ["member"], 0, "test", one.Env.Db, one.Env.Now())!
+  c = open(one.Port, ana.Cookie, [{Show: "notes.mine", Args: {}}])?
+  first = heard(c)
+  bug.Assert(dict.Has("Show", first[1]) and value.Len(first[1].Rows) == 0, "the answer first: $first")
+  post(one.Port, "/notes", {Text: "in a"}, cookie = ana.Cookie)
+  added = heard(c)
+  bug.Assert(added[1].Added[1].Text == "in a", "a write of her tenant: $added")
+  switched = post(one.Port, "/auth/tenant", {Tenant: bo.Tenant}, cookie = ana.Cookie)
+  bug.Assert(switched.Status == 201, "switched: $(switched.Status) $(switched.Body)")
+  now = text.Split(";", http.HeaderValue("set-cookie", switched.Headers))[1]
+  ended = heard(c)
+  bug.Assert(not value.IsMissing(ended) and dict.Has("Error", ended[1]), "the screen is told: $ended")
+  post(one.Port, "/notes", {Text: "in b"}, cookie = now)
+  data.Insert(Note, {Tenant: ana.Tenant, Text: "in a, after"}, app.TenantDb(ana.Tenant, one.Env)!)!
+  value.IsMissing(heard(c, seconds = 0.5))
+end
+
+defn isLiveScreenHoldsEntry()
+  (** An open screen keeps its tenant's database from closing, idle as it is; once it ends, the closer takes it. *)
+  one = servedOwn(idle = 0.0)
+  ana = account(one.Port, "ana@example.com", "Ana")
+  c = open(one.Port, ana.Cookie, [{Show: "notes.mine", Args: {}}])?
+  heard(c)
+  app.CloseIdleTenants(one.Env)
+  bug.Assert(ana.Tenant in app.OpenTenants(one.Env), "held by its screen: $(app.OpenTenants(one.Env))")
+  ws.Close(c)
+  for k in 1..100
+    app.CloseIdleTenants(one.Env)
+    if not (ana.Tenant in app.OpenTenants(one.Env))
+      return true
+    end
+    sys.Sleep(0.02)
+  end
+  false
+end

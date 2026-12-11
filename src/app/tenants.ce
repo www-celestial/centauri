@@ -93,18 +93,65 @@ end
 
 defn ReleaseTenant(tenant, env)
   (** A hold of HoldTenant let go: a use of the tenant, from which its idle time counts. *)
-  if not ownsDatabases(env)
+  letGo(tenant, "Running", env)
+end
+
+screenHeld(tenant, env) = entered(tenant, env, 0, screens = 1)   (* A tenant held by a live screen until screenLeft. *)
+
+screenLeft(tenant, env) = letGo(tenant, "Screens", env)   (* A live screen of a tenant ended. *)
+
+defn letGo(tenant, field, env)
+  (** A hold of a tenant let go, of a request or a job (Running) or of a live screen (Screens): a use of the tenant,
+      from which its idle time counts. *)
+  if not ownsDatabases(env) or value.IsMissing(tenant)
     return missing
   end
   key = "$(idOf(tenant))"
   pool = poolOf(env)
   e = dict.GetOr(key, missing, pool)
   if value.IsDict(e) and not dict.Has("Opening", e)
-    e.Running = list.Max([0, e.Running - 1])
+    e = dict.Put(field, list.Max([0, dict.Get(field, e) - 1]), e)
     e.Used = env.Now()
     poolKept(dict.Put(key, e, pool), env)
   end
   missing
+end
+
+defn tenantReadDb(tenant, db, env)
+  (** The connection of the token that only reads to a tenant's database (GetDb = "read"), or db without a server. *)
+  e = dict.GetOr("$(idOf(tenant))", missing, poolOf(env))
+  if value.IsDict(e) and value.IsSome(dict.Get("ReadDb", e)) e.ReadDb else db end
+end
+
+defn tenantRoleDb(tenant, role, env)
+  (** The connection of a role of rights to its tenant's database, with the role's token (APP_ROLE_TOKENS): opened at
+      its first use and kept with the tenant's, closed with it; missing without a server or a token, or when it can't
+      be opened (logged): the rights are then Centauri's check alone. *)
+  s = env.Settings
+  tokens = RoleTokensOf(s)
+  key = "$(idOf(tenant))"
+  e = dict.GetOr(key, missing, poolOf(env))
+  if value.IsMissing(platformUrl(s)) or not dict.Has(role, tokens) or not value.IsDict(e) or dict.Has("Opening", e) or value.IsMissing(e.Url)
+    return missing
+  end
+  if dict.Has(role, e.Roles)
+    return e.Roles[role]
+  end
+  opened = data.Open(e.Url, KindsOf(env.App, "tenant"), token = tokens[role], ca = dict.Get("CepheusCa", s), outside = true)
+  if result.IsErr(opened)
+    log.Error("tenants: the connection of a role failed", {Tenant: key, Role: role, Error: dict.GetOr("Message", "", opened.Error)})
+    return missing
+  end
+  (* the open waited: read the pool again, as another may have opened it, or the tenant closed meanwhile *)
+  pool = poolOf(env)
+  now = dict.GetOr(key, missing, pool)
+  if not value.IsDict(now) or dict.Has("Opening", now) or dict.Has(role, now.Roles)
+    data.Close(opened.Value)
+    return if value.IsDict(now) and not dict.Has("Opening", now) and dict.Has(role, now.Roles) now.Roles[role] else missing end
+  end
+  now.Roles = dict.Put(role, opened.Value, now.Roles)
+  poolKept(dict.Put(key, now, pool), env)
+  opened.Value
 end
 
 defn ForTenant(tenant, r)
@@ -113,9 +160,9 @@ defn ForTenant(tenant, r)
   result.Ok(dict.Put("Db", db, r))
 end
 
-defn entered(tenant, env, hold)
-  (** The pool's entry of a tenant, opened when it was not, its Used now and its Running up by hold: one open whatever
-      the fibers that ask at once, the others waiting for its outcome, an Err included. *)
+defn entered(tenant, env, hold, screens = 0)
+  (** The pool's entry of a tenant, opened when it was not, its Used now, its Running up by hold and its Screens by
+      screens: one open whatever the fibers that ask at once, the others waiting for its outcome, an Err included. *)
   key = "$(idOf(tenant))"
   while true
     pool = poolOf(env)
@@ -145,6 +192,7 @@ defn entered(tenant, env, hold)
     else
       e.Used = env.Now()
       e.Running = e.Running + hold
+      e.Screens = e.Screens + screens
       poolKept(dict.Put(key, e, pool), env)
       return result.Ok(e)
     end
@@ -164,13 +212,14 @@ defn tenantOpened(tenant, env)
   end
   a = env.App
   s = env.Settings
-  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0}
+  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing}
   platform = platformUrl(s)
   if value.IsMissing(platform)
     entry.Db = forkOf(t.Id, env)?
     return result.Ok(entry)
   end
   url = if value.IsText(dict.Get("Database", t)) t.Database else TenantUrl(platform, t.Id) end
+  entry.Url = url
   entry.Db = data.Open(url, KindsOf(a, "tenant"), token = dict.Get("CepheusToken", s), ca = dict.Get("CepheusCa", s),
     migrations = ChangesOf(a, "tenant"), outside = true)?
   if dict.Get("GetDb", s) == "read"
@@ -207,6 +256,9 @@ defn closed(e, env)
     data.Close(e.Db)
     if value.IsSome(e.ReadDb)
       data.Close(e.ReadDb)
+    end
+    for role in dict.Values(e.Roles)
+      data.Close(role)
     end
   end
   missing
