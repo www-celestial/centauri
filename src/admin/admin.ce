@@ -167,21 +167,24 @@ defn jobCounts(env)
   if value.IsMissing(job)
     return out
   end
-  (* when each tenant has its own database: the platform's and the open tenants' (a closed one is never opened here) *)
-  dbs = [env.Db]
-  for tenant in app.OpenTenants(env)
-    got = app.TenantDb(tenant, env)
+  (* when each tenant has its own database: the platform's and the open tenants', read without using them, so that
+     the count keeps none open (a closed one is never opened here) *)
+  out = jobsCounted(job, env.Db, out)
+  for got in app.EachOpenTenant(env, (tenant, db) -> jobsCounted(job, db, {Ready: 0, Running: 0, Dead: 0}))
     if result.IsOk(got)
-      dbs = list.Append(got.Value, dbs)
+      out = {Ready: out.Ready + got.Value.Ready, Running: out.Running + got.Value.Running, Dead: out.Dead + got.Value.Dead}
     end
   end
-  for db in dbs
-    for state in ["ready", "running", "dead"]
-      got = data.Find(1, j -> {Where: [[j, job.State, state]], Give: {N: data.Count()}}, db)
-      if result.IsOk(got) and value.Len(got.Value) > 0
-        name = {ready: "Ready", running: "Running", dead: "Dead"}[state]
-        out[name] = out[name] + got.Value[1].N
-      end
+  out
+end
+
+defn jobsCounted(job, db, out)
+  (** out with the jobs of db added, ready, running and dead. *)
+  for state in ["ready", "running", "dead"]
+    got = data.Find(1, j -> {Where: [[j, job.State, state]], Give: {N: data.Count()}}, db)
+    if result.IsOk(got) and value.Len(got.Value) > 0
+      name = {ready: "Ready", running: "Running", dead: "Dead"}[state]
+      out[name] = out[name] + got.Value[1].N
     end
   end
   out

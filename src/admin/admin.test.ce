@@ -315,3 +315,15 @@ defn isJobCountsOfOpenTenants()
   readyJob(t, db)?
   jobCounts(t.Env).Ready == before + 3
 end
+
+defn isIdleTenantClosedThoughCounted()
+  (** The dashboard's count of the jobs reads each open tenant's database without using it: a tenant unused past
+      TenantIdle closes, though the count read it meanwhile. *)
+  t = apptest.Start(app.Of([auth.Module()], name = "counted"), settings = {TenantDatabases: "own", TenantIdle: 0.1})?
+  one = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  _ = app.TenantDb(one.Tenant, t.Env)?
+  t.Advance(1)
+  _ = jobCounts(t.Env)
+  bug.Assert(value.Len(app.OpenTenants(t.Env)) == 1, "still open after the count: $(app.OpenTenants(t.Env))")
+  app.CloseIdleTenants(t.Env) == 1
+end

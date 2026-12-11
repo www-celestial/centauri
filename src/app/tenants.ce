@@ -101,9 +101,9 @@ screenHeld(tenant, env) = entered(tenant, env, 0, screens = 1)   (* A tenant hel
 
 screenLeft(tenant, env) = letGo(tenant, "Screens", env)   (* A live screen of a tenant ended. *)
 
-defn letGo(tenant, field, env)
+defn letGo(tenant, field, env, used = true)
   (** A hold of a tenant let go, of a request or a job (Running) or of a live screen (Screens): a use of the tenant,
-      from which its idle time counts. *)
+      from which its idle time counts (unless not used: a read that watches it, EachOpenTenant). *)
   if not ownsDatabases(env) or value.IsMissing(tenant)
     return missing
   end
@@ -112,7 +112,9 @@ defn letGo(tenant, field, env)
   e = dict.GetOr(key, missing, pool)
   if value.IsDict(e) and not dict.Has("Opening", e)
     e = dict.Put(field, list.Max([0, dict.Get(field, e) - 1]), e)
-    e.Used = env.Now()
+    if used
+      e.Used = env.Now()
+    end
     poolKept(dict.Put(key, e, pool), env)
   end
   missing
@@ -336,6 +338,27 @@ defn OpenTenants(env)
     return []
   end
   list.Sort([e.Id for e in dict.Values(poolOf(env)) if not dict.Has("Opening", e)])
+end
+
+defn EachOpenTenant(env, fn)
+  (** fn(tenant, db) for each tenant whose database is open in this process, in the order of their ids, held while fn
+      runs and its idle time untouched: what watches the tenants without using them, as the dashboard's count of the
+      jobs, never keeps one open. For each, an Ok of fn's value, or the Err of a bug it stopped on; none with one
+      database for all. *)
+  out = []
+  for id in OpenTenants(env)
+    key = "$id"
+    pool = poolOf(env)
+    e = dict.GetOr(key, missing, pool)
+    if value.IsDict(e) and not dict.Has("Opening", e) and dict.Get("Moving", e) != true
+      (* no wait between the Recall and the Remember: the closer can't take it meanwhile *)
+      poolKept(dict.Put(key, dict.Put("Running", e.Running + 1, e), pool), env)
+      ran = fiber.Wait(fiber.Spawn(() -> fn(id, e.Db)))
+      letGo(id, "Running", env, used = false)
+      out = list.Append(ran, out)
+    end
+  end
+  out
 end
 
 defn CloseIdleTenants(env)
