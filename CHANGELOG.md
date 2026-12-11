@@ -18,14 +18,16 @@
   `app.TenantDb`, `app.HoldTenant`, `app.ForTenant` (a public route that knows its tenant by its URL).
 - The sign-up in two steps when each tenant has its own: the account and the tenant written with a job that finishes
   it, then the tenant's database made and the app's facts written there once; its requests get 503 meanwhile. The
-  export and the erasure of a person read and write every tenant's database.
+  export and the erasure of a person read and write every tenant's database, those they left too. The address of an
+  image names its tenant (`?Tenant=`). `own` wants `APP_JOB_WORKERS` above 0.
 - Each tenant runs its jobs while open, under the same `APP_JOB_WORKERS`; a closed one keeps the time of its next job
   (`WakeAt`), and the waker opens it then. The tenants' migrations run in each database at its open (its `Schema`
   says the last); a new key reseals the secrets of every database.
 - The admin: the page « Databases » (each tenant's database, its state, open or closed, its last use, size and last
   backup as Cepheus gives them; open, close and move it now), the tenant in the address of the pages of the jobs, the
   files and the data (`?tenant=`), the database and the state on a tenant's page. A move copies every thing with its
-  number (`data.Copy`), the fields that rules give left to the rules. `api.Post` and `api.Delete` take a `query`, and
+  number (`data.Copy`), the fields that rules give left to the rules; each process follows it at its closer's pass
+  (`app.FollowMoves`), and it fails rather than close a database that a request still holds. `api.Post` and `api.Delete` take a `query`, and
   an admin route of an app reads a tenant's database through `app.AdminIn`.
 - `apptest.Start(App, settings = {TenantDatabases: "own"})`, `t.TenantDb(u)`, `t.Make` and `t.Snapshot` in each
   kind's home, and `apptest.Isolated(App, modes = ["shared", "own"])`; `examples/tenants`, five tenants on a server of

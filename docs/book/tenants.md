@@ -100,12 +100,17 @@ person (`auth.Module(person = ...)`) is of home `"platform"`: its profile is the
   defines its rules, runs the tenants' migrations it did not run (its `Schema` says the last), then serves.
 - **Nobody uses it.** `APP_TENANT_IDLE` seconds after its last request, job or live screen, the closer closes its
   connection; the next request opens it again.
-- **A job comes due.** Each open tenant runs its jobs as the platform runs its own, under the same `APP_JOB_WORKERS`. A
-  tenant closed keeps the time of its next job (`WakeAt`, on the platform's tenant); the waker opens it then. A
-  schedule (`jobs.Every`) runs on the platform's database: `app.EachTenant(env, (tenant, db) -> ...)` goes through the
-  tenants, `APP_TENANTS_AT_ONCE` at a time.
+- **A job comes due.** Each open tenant runs its jobs as the platform runs its own, under the same `APP_JOB_WORKERS`,
+  which `own` wants above 0: a tenant's jobs run in the processes that have it open. A tenant closed keeps the time of
+  its next job (`WakeAt`, on the platform's tenant); the waker opens it then. A schedule (`jobs.Every`) runs on the
+  platform's database: `app.EachTenant(env, (tenant, db) -> ...)` goes through the tenants, `APP_TENANTS_AT_ONCE` at a
+  time.
 - **A public page of a tenant** (a link sent by mail, a webhook of a partner) knows its tenant by its URL:
-  `app.ForTenant(tenant, r)` gives `r` with that tenant's `Db`.
+  `app.ForTenant(tenant, r)` gives `r` with that tenant's `Db`. The address of an image names its tenant
+  (`?Tenant=65537`), which its signature covers.
+- **The end of an account** erases what is the person's in every tenant's database, those they left too, and their
+  export gives a section for each tenant they belong to or where something is theirs: every tenant's database is
+  read, `APP_TENANTS_AT_ONCE` at a time for an erasure.
 
 ## 6. The page « Databases »
 
@@ -119,8 +124,12 @@ Moving a tenant to another server of Cepheus: give the URL of a database of that
 (`cepheus://10.0.4.12:7400/platform`); its path becomes `t-<id>`. The tenant is `moving` at once (its requests get 503),
 a job of the platform copies every thing with its number, so the links of the platform's things to it and its own to
 theirs stay true (`data.Copy`; the fields that rules give are given again there), its `Database` becomes the new URL,
-and the old database is dropped; a copy that fails throws the new one away and leaves the tenant where it was. Run one
-process of the app during a move: the others are not told, and serve the old database until their connection closes.
+and the old database is dropped; a copy that fails throws the new one away and leaves the tenant where it was. With
+several processes, each follows the moves at its closer's pass: a tenant `moving`, or whose database is no longer
+where it opened it, takes no new request there and closes once nothing holds it. On a server, the job first waits two
+of these passes (a minute): a request or a job of another process that still writes to the tenant after them may be
+lost. A tenant that a request or a job of the job's own process still holds after a pass is not moved: the job fails,
+the tenant ready where it was.
 
 The admin's pages of the jobs, the files and the data take the tenant in their address (`?tenant=65537`), and read
 the platform's without one. An app's own admin route does the same: its endpoint takes a `Tenant` in its query, and

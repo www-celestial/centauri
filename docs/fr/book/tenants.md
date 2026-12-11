@@ -106,11 +106,16 @@ prenez `data.Link()` sans `to`. Le kind d'une personne d'une app (`auth.Module(p
 - **Personne ne s'en sert.** `APP_TENANT_IDLE` secondes après sa dernière requête, son dernier job ou son dernier écran
   en direct, le fermeur ferme sa connexion ; la requête suivante la rouvre.
 - **Un job arrive à son heure.** Chaque tenant ouvert lance ses jobs comme la plateforme les siens, sous le même
-  `APP_JOB_WORKERS`. Un tenant fermé garde l'heure de son prochain job (`WakeAt`, sur le tenant de la plateforme) ; le
-  réveil l'ouvre alors. Une planification (`jobs.Every`) tourne sur la base de la plateforme : `app.EachTenant(env,
-  (tenant, db) -> ...)` passe par les tenants, `APP_TENANTS_AT_ONCE` à la fois.
+  `APP_JOB_WORKERS`, que `own` veut au-dessus de 0 : les jobs d'un tenant tournent dans les processus qui l'ont ouvert.
+  Un tenant fermé garde l'heure de son prochain job (`WakeAt`, sur le tenant de la plateforme) ; le réveil l'ouvre
+  alors. Une planification (`jobs.Every`) tourne sur la base de la plateforme : `app.EachTenant(env, (tenant, db) ->
+  ...)` passe par les tenants, `APP_TENANTS_AT_ONCE` à la fois.
 - **Une page publique d'un tenant** (un lien envoyé par mail, le webhook d'un partenaire) connaît son tenant par son
-  URL : `app.ForTenant(tenant, r)` donne `r` avec le `Db` de ce tenant.
+  URL : `app.ForTenant(tenant, r)` donne `r` avec le `Db` de ce tenant. L'adresse d'une image nomme son tenant
+  (`?Tenant=65537`), que couvre sa signature.
+- **La fin d'un compte** efface ce qui est à la personne dans la base de chaque tenant, ceux qu'elle a quittés aussi,
+  et son export donne une section par tenant dont elle est membre ou où quelque chose est à elle : la base de chaque
+  tenant est lue, `APP_TENANTS_AT_ONCE` à la fois pour un effacement.
 
 ## 6. La page « Bases de données »
 
@@ -126,8 +131,12 @@ Déplacer un tenant sur un autre serveur de Cepheus : donnez l'URL d'une base de
 reçoivent 503), un job de la plateforme copie chaque chose avec son numéro, si bien que les liens des choses de la
 plateforme vers lui et les siens vers elles restent justes (`data.Copy` ; les champs que donnent des règles y sont
 redonnés par elles), son `Database` devient la nouvelle URL, et l'ancienne base est supprimée ; une copie qui échoue
-jette la nouvelle et laisse le tenant où il était. Faites tourner un seul processus de l'app pendant un déplacement :
-les autres ne sont pas prévenus, et servent l'ancienne base jusqu'à ce que leur connexion se ferme.
+jette la nouvelle et laisse le tenant où il était. Avec plusieurs processus, chacun suit les déplacements à chaque
+passage de son fermeur : un tenant `moving`, ou dont la base n'est plus là où il l'a ouverte, n'y prend plus de
+requête et se ferme dès que rien ne le tient. Sur un serveur, le job attend d'abord deux de ces passages (une minute) :
+une requête ou un job d'un autre processus qui écrit encore dans le tenant après eux peut être perdu. Un tenant qu'une
+requête ou un job du processus du job tient encore après un passage n'est pas déplacé : le job échoue, le tenant prêt
+là où il était.
 
 Les pages de l'admin des jobs, des fichiers et des données prennent le tenant dans leur adresse (`?tenant=65537`), et
 lisent celle de la plateforme sans lui. Une route d'admin de l'app fait de même : son endpoint prend un `Tenant` dans
