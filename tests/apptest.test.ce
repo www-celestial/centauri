@@ -91,3 +91,55 @@ defn isSurfaceKept()
   bug.Assert(text.Contains("the field .Text of its answer was taken away", fewer.Error.Message), "a field taken away: $fewer")
   text.Contains("the field .Color of its body is now required", asks.Error.Message)
 end
+
+(* A note kept in the platform's database, as a kind of home "platform" is when each tenant has its own: there app.Own
+   alone still guards it. *)
+Kept = app.Kind("kept", {Tenant: data.Link(), Text: data.Text(), Rank: data.Int()}, home = "platform")
+AddKept = api.Post("/kept", body = check.Record({Text: check.Text(1, 100), Rank: check.Int(0, 10)}), out = NoteOut, role = "member")
+OneKept = api.Get("/kept/:id", out = NoteOut, role = "member")
+RenameKept = api.Put("/kept/:id", body = check.Record({Text: check.Text(1, 100)}), out = NoteOut, role = "member")
+
+defn addKept(r, x)
+  made = data.Insert(Kept, {Tenant: r.User.Tenant, Text: x.Text, Rank: x.Rank}, r.Db, by = r.User.Id, why = r.Why)?
+  app.Own(Kept, made, r)
+end
+
+(* Wrong on purpose, as leaky and careless, on the platform's kind. *)
+defn leakyKept(r)
+  t = data.Get(Kept, app.IdOf(r.Params.id), r.Db)?
+  if value.IsMissing(t) app.Missing() else dict.Put("Id", app.IdOf(r.Params.id), t) end
+end
+
+defn carelessKept(r, x)
+  data.Update(Kept, app.IdOf(r.Params.id), {Text: x.Text}, r.Db)?
+  {Id: app.IdOf(r.Params.id), Text: x.Text}
+end
+
+kept(serve) = app.Of([auth.Module(), app.Module("kept", kinds = [Kept], serve = serve, home = "platform")], name = "kept")
+
+defn isRightAppIsolatedInBothModes()
+  apptest.Isolated(Right, modes = ["shared", "own"])?
+end
+
+defn isLeakCaughtInOwn()
+  (** When each tenant has its own database, a route that reads a tenant's thing by its id alone reads the caller's
+      database, where no other tenant's thing is. A kind of the platform's database that a tenant owns has app.Own
+      alone to guard it: Isolated still catches the routes that forget it. *)
+  own = ["own"]
+  byId = apptest.Isolated(notes([app.Serve(AddNote, add), app.Serve(OneNote, leaky), app.Serve(Rename, careless)]), modes = own)
+  bug.Assert(result.IsOk(byId), "a tenant's database holds its own things only: $byId")
+  read = apptest.Isolated(kept([app.Serve(AddKept, addKept), app.Serve(OneKept, leakyKept)]), modes = own)
+  changed = apptest.Isolated(kept([app.Serve(AddKept, addKept), app.Serve(RenameKept, carelessKept)]), modes = own)
+  bug.Assert(result.IsErr(read) and text.Contains("GET /kept/:id: an answer to tenant B holds data of tenant A", read.Error.Message), "the read: $read")
+  result.IsErr(changed) and text.Contains("was changed by tenant B", changed.Error.Message)
+end
+
+defn isStartedWithADatabaseEachInOwn()
+  (** In own, t.Db is the platform's database, with the platform's kinds only; t.TenantDb(u) is the database of u's
+      tenant, where t.Make writes a thing of the tenants' kinds. *)
+  t = apptest.Start(Right, settings = {TenantDatabases: "own"})?
+  u = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  id = t.Make(u, "note", {Text: "hers", Rank: 1})?
+  bug.Assert(data.Get(Note, id, t.TenantDb(u)?)?.Text == "hers", "made in the tenant's database")
+  result.IsErr(data.Insert(Note, {Text: "nowhere", Rank: 1}, t.Db))
+end

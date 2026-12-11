@@ -247,7 +247,8 @@ defn isPlatformMigrationOnlyOnPlatform()
   t = apptest.Start(Owned, settings = {TenantDatabases: "own"})?
   a = t.SignUp(ana)?
   db = app.TenantDb(a.Tenant, t.Env)?
-  bug.Assert(value.Equal(tallies(t.Db), [{N: 1}]) and value.Equal(runs(t.Db), []), "the platform's: $(tallies(t.Db)) $(runs(t.Db))")
+  bug.Assert(value.Equal(tallies(t.Db), [{N: 1}]), "the platform's: $(tallies(t.Db))")
+  bug.Assert(result.IsErr(data.Insert(Counter, {Key: "here", Count: 1}, t.Db)), "the tenants' kind is not even declared on the platform")
   value.Equal(runNames(db), [InEach.Name]) and not (InEach.Name in runNames(t.Db)) and OnPlatform.Name in runNames(t.Db)
 end
 

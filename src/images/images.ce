@@ -653,10 +653,10 @@ end
 
 (* Serving the variants *)
 
-defn imageOf(id, db, env)
-  (** The image of an id among the kinds of images of the app: an Ok of {Kind, Image}, or of missing (none, or
-      deleted). *)
-  for k in imageKinds(env)
+defn imageOf(id, db, env, kinds = missing)
+  (** The image of an id among the kinds of images of the app (or kinds, those db holds): an Ok of {Kind, Image}, or
+      of missing (none, or deleted). *)
+  for k in (if value.IsMissing(kinds) imageKinds(env) else kinds end)
     t = data.Get(k, id, db)?
     if value.IsSome(t) and value.IsText(dict.Get("Hash", t))
       t.Id = id
@@ -772,10 +772,10 @@ defn adminImages(r, q)
 end
 
 defn imagesPage(r, q)
-  (** adminImages' rows, r.Db the database they are in. *)
+  (** adminImages' rows, r.Db the database they are in (of the kinds it holds, app.InDb). *)
   out = []
   for k in imageKinds(r.Env)
-    if value.IsMissing(q.Kind) or dict.Get("name", k) == q.Kind
+    if app.InDb(r, k) and (value.IsMissing(q.Kind) or dict.Get("name", k) == q.Kind)
       rows = data.Find(2, (i, st) -> {Where: if value.IsMissing(q.State) [[i, k.State, st]] else [[i, k.State, st], [i, k.State, q.State]] end,
         Give: {Id: i}, Sort: [data.Desc(i)], Limit: 200}, r.Db)?
       for one in rows
@@ -795,7 +795,7 @@ defn adminFound(r)
   if value.IsMissing(id)
     return app.Missing()
   end
-  found = imageOf(id, r.Db, r.Env)?
+  found = imageOf(id, r.Db, r.Env, kinds = [k for k in imageKinds(r.Env) if app.InDb(r, k)])?
   if value.IsMissing(found) app.Missing() else result.Ok(found) end
 end
 

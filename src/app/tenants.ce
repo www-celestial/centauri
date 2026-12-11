@@ -441,10 +441,22 @@ defn tenantsWaking(env)
   end
 end
 
+defn closerPeriod(s)
+  (** The seconds between two passes of the closer: 30, or TenantIdle when it is shorter (1 at least), so that a
+      connection unused for TenantIdle closes about then.
+
+        closerPeriod({TenantIdle: 600.0}) --> 30
+        closerPeriod({TenantIdle: 2.5}) --> 2.5
+        closerPeriod({TenantIdle: 0.0}) --> 1 *)
+  idle = dict.GetOr("TenantIdle", 600.0, s)
+  if idle >= 30 30 else if idle < 1 1 else idle end
+end
+
 defn tenantsClosing(env)
-  (** The closer of the process: a pass every 30 seconds; a bug of one is logged, and the next comes. *)
+  (** The closer of the process: a pass every 30 seconds, or every TenantIdle when it is shorter (closerPeriod); a bug
+      of one is logged, and the next comes. *)
   while true
-    sys.Sleep(30)
+    sys.Sleep(closerPeriod(env.Settings))
     done = fiber.Wait(fiber.Spawn(() -> CloseIdleTenants(env)))
     if result.IsErr(done)
       log.Error("tenants: the closer stopped on a bug", {Error: dict.GetOr("Message", "", done.Error)})

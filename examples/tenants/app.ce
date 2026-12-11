@@ -1,0 +1,26 @@
+(** A database for each tenant: the notes of each team, in a database of Cepheus of its own (t-<id>, made at its
+    sign-up), the accounts and the teams in the platform's. The routes are those of a shared database: r.Db is the
+    database of the caller's team, which the app opens at its first request and closes when it is unused. *)
+use deps/www-celestial/centauri/src/api
+use deps/www-celestial/centauri/src/app
+use deps/www-celestial/centauri/src/app/data
+use deps/www-celestial/centauri/src/auth
+use std/check
+
+Note = app.Kind("note", {Tenant: data.Link(), Text: data.Text()})
+NoteOut = check.Record({Id: check.Id(), Text: check.Text()})
+AddNote = api.Post("/notes", body = check.Record({Text: check.Text(1, 500)}), out = NoteOut, role = "member")
+Notes = api.Get("/notes", out = api.Page(NoteOut, 20), role = "member")
+
+defn add(r, x)
+  made = data.Insert(Note, {Tenant: r.User.Tenant, Text: x.Text}, r.Db, by = r.User.Id, why = r.Why)?
+  app.Own(Note, made, r)
+end
+
+listed(r) = data.Find(2, (n, t) -> {Where: [[n, Note.Tenant, r.User.Tenant], [n, Note.Text, t]], Give: {Id: n, Text: t}, Sort: [n], Limit: r.Limit, After: r.After}, r.Db)
+
+(* The accounts' module lives in the platform's database; the notes' in each team's (its home, tenant, by default). *)
+App = app.Of([auth.Module(), app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Serve(Notes, listed)])], name = "tenants",
+  defaults = {TenantDatabases: "own"})
+
+app.Run(App)

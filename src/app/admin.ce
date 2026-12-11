@@ -276,14 +276,24 @@ end
 defn AdminIn(r, tenant, fn)
   (** fn(r2) for an admin's page of a module (its jobs, its images), r2.Db the database it reads: with one database for
       all, the app's, every tenant's; when each tenant has its own, the database of tenant, held while fn runs, or the
-      platform's without one: adminJobs(r, q) = app.AdminIn(r, dict.Get("Tenant", q), r2 -> List(q.State, r2.Db)). *)
-  if not ownsDatabases(r.Env) or value.IsMissing(tenant)
+      platform's without one, r2.Home saying which (InDb tells the kinds it holds): adminJobs(r, q) = app.AdminIn(r, dict.Get("Tenant", q), r2 -> List(q.State, r2.Db)). *)
+  if not ownsDatabases(r.Env)
     return fn(dict.Put("Db", r.Env.Db, r))
   end
+  if value.IsMissing(tenant)
+    return fn(dict.Put("Home", "platform", dict.Put("Db", r.Env.Db, r)))
+  end
   db = HoldTenant(tenant, r.Env)?
-  out = fn(dict.Put("Db", db, r))
+  out = fn(dict.Put("Home", "tenant", dict.Put("Db", db, r)))
   ReleaseTenant(tenant, r.Env)
   out
+end
+
+defn InDb(r, k)
+  (** Does r.Db, the database AdminIn chose, hold kind k: always with one database for all; else when k's home is
+      that database's (r.Home, platform or tenant) or both. *)
+  home = dict.Get("Home", r)
+  value.IsMissing(home) or dict.GetOr(dict.Get("name", k), "tenant", r.Env.App.Homes) in [home, "both"]
 end
 
 defn dataPage(r, q, kind)

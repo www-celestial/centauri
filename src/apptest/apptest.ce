@@ -33,7 +33,8 @@ Epoch = 1794528000
 
 defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
   (** An app in memory: an Ok of its test t, with t.Db its fork, t.Env what its requests share, and t.SignUp(x),
-      t.SignIn(email, password), t.Anyone(), t.Super(), t.As(u, roles), t.Make(u, kind, fields), t.Advance(seconds),
+      t.SignIn(email, password), t.Anyone(), t.Super(), t.As(u, roles), t.Make(u, kind, fields), t.TenantDb(u) (an Ok of
+      the database of u's tenant: t.Db when one database holds every tenant), t.Advance(seconds),
       t.Raw(method, path), t.RunJobs() (the background jobs due on its clock, one after the other: an Ok of how many
       ran) and t.Jobs(state) (the jobs of a state, "dead" unless given), t.Mails() (the mails sent, the oldest first: {From, To,
       Subject, Text, Html, Id, Raw}), t.Code(email) (the code of the last link mailed to an address), t.SetUp(err) (a
@@ -43,8 +44,11 @@ defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
       mysql:// URL, runs the app on a database of the test's own there instead of a fork of Cepheus. provide, services
       by name that win over the app's, as fakes: apptest.Start(App, provide = {tell: (type, data, r) -> app.Fail(503, "The bus is down.")}).
       on, the test of another app (t): this one opens its database, as the same app started again (with a new
-      APP_SECRET) or a second server of it would, its own clock and process state apart. *)
+      APP_SECRET) or a second server of it would, its own clock and process state apart. With TenantDatabases "own",
+      t.Db is the platform's database, with the kinds of that home only, and each tenant's is a fork of its own that
+      the app's pool makes at its first request (t.TenantDb). *)
   url = dict.GetOr("DatabaseUrl", testDatabase, settings)
+  own = dict.GetOr("TenantDatabases", "shared", settings) == "own"
   base = {Profile: "test", Origin: "http://app.test", Pow: "off", LimitIp: 1000000, LimitUser: 1000000, LimitTenant: 1000000,
     SignInPerIp: 100000, SignUpPerIp: 100000, TenantsPerHour: 1000000}
   db = missing
@@ -55,9 +59,10 @@ defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
       base = dict.Merge(base, {DatabaseUrl: given.DatabaseUrl, FilesUrl: given.FilesUrl})
     end
   else if value.IsMissing(url)
-    db = data.Fork(data.Empty, a.Kinds)?
+    (* when each tenant has its own database, t.Db is the platform's, with its kinds; the pool forks each tenant's *)
+    db = if own data.Fork(data.Empty, app.KindsOf(a, "platform"), migrations = app.ChangesOf(a, "platform"))? else data.Fork(data.Empty, a.Kinds)? end
   else
-    fresh = freshDb(url, a)?
+    fresh = freshDb(url, a, own)?
     db = fresh.Db
     base = dict.Merge(base, {DatabaseUrl: fresh.Url, FilesUrl: fresh.Files})
   end
@@ -86,19 +91,22 @@ defn Start(a, settings = {}, now = Epoch, provide = {}, on = missing)
   made(t)
 end
 
-defn freshDb(url, a)
+defn freshDb(url, a, own = false)
   (** A database of a test's own on SQL: sqlite (a file in the test's folder), or postgres:// and mysql:// URLs, a
-      schema of its own in them; the bytes of its files in the test's folder. An Ok of {Db, Url, Files}. *)
+      schema of its own in them; the bytes of its files in the test's folder. An Ok of {Db, Url, Files}. own: the
+      platform's, with its kinds and their changes only, when each tenant has its own database. *)
+  kinds = if own app.KindsOf(a, "platform") else a.Kinds end
+  changes = if own app.ChangesOf(a, "platform") else dict.GetOr("Changes", [], a) end
   tag = encode.Hex(crypto.Random(4, crypto.Open()?))
   folder = test.Temp()
   files = "file:$folder/files-$tag"
   if url == "sqlite" or text.StartsWith("sqlite:", url)
     u = "sqlite:$folder/db-$tag.db"
-    return result.Ok({Db: data.Open(u, a.Kinds, files = files, migrations = dict.GetOr("Changes", [], a))?, Url: u, Files: files})
+    return result.Ok({Db: data.Open(u, kinds, files = files, migrations = changes)?, Url: u, Files: files})
   end
   (* t, the second it was made, and the tag: a tool drops those of the tests that ended, by their age *)
   ns = "t$(math.Div(math.Floor(sys.Now()), 1))_$tag"
-  result.Ok({Db: data.Open(url, a.Kinds, files = files, ns = ns, migrations = dict.GetOr("Changes", [], a))?, Url: url, Files: files})
+  result.Ok({Db: data.Open(url, kinds, files = files, ns = ns, migrations = changes)?, Url: url, Files: files})
 end
 
 defn made(t)
@@ -118,6 +126,7 @@ defn made(t)
   out.Code = email -> CodeOf(t, email)
   out.SetUp = failed -> SetUp(t, failed)
   out.Command = (name, args = []) -> app.RunCommand(t.Env, list.Concat([name], args))
+  out.TenantDb = u -> app.TenantDb(u.Tenant, t.Env)
   result.Ok(out)
 end
 
@@ -353,7 +362,16 @@ defn make(t, u, kind, fields)
   if value.IsMissing(k)
     return result.Err({Kind: "apptest", Message: "No kind $kind declared with app.Kind."})
   end
-  data.Insert(k, if dict.Has("Tenant", k) dict.Put("Tenant", u.Tenant, fields) else fields end, t.Db, by = u.User, why = "apptest")
+  data.Insert(k, if dict.Has("Tenant", k) dict.Put("Tenant", u.Tenant, fields) else fields end, dbOf(t, k, u.Tenant)?, by = u.User, why = "apptest")
+end
+
+defn dbOf(t, k, tenant)
+  (** An Ok of the database a thing of kind k of a tenant is in: the tenant's own when each tenant has its own
+      database and k lives there (its home is tenant or both), else t.Db. *)
+  if dict.GetOr("TenantDatabases", "shared", t.Env.Settings) == "own" and dict.GetOr(dict.Get("name", k), "tenant", t.App.Homes) != "platform"
+    return app.TenantDb(tenant, t.Env)
+  end
+  result.Ok(t.Db)
 end
 
 (* The endpoints that the generated tests leave alone: those that end or move the session that calls them (the end of
@@ -387,7 +405,7 @@ defn seed(t, u, mark, cases)
         fields[p.Key] = sampleOf(p.Value, n, ids, mark, now)
       end
       fields.Tenant = u.Tenant
-      made = data.Insert(k, fields, t.Db, why = "apptest seed")
+      made = data.Insert(k, fields, dbOf(t, k, u.Tenant)?, why = "apptest seed")
       if result.IsOk(made)
         ids = list.Append(made.Value, ids)
       end
@@ -410,9 +428,10 @@ defn seed(t, u, mark, cases)
   result.Ok(ids)
 end
 
-defn snapshot(t, ids)
-  (** The facts of every kind of the tenant of each id, as text, to compare after. *)
-  [json.Text([data.Get(k, id, t.Db) for k in ownKinds(t)]) for id in ids]
+defn snapshot(t, ids, tenant)
+  (** The facts of every kind of the tenant of each id, as text, to compare after: in that tenant's database when
+      each tenant has its own. *)
+  [json.Text([data.Get(k, id, dbOf(t, k, tenant)?) for k in ownKinds(t)]) for id in ids]
 end
 
 defn everyRole(t)
@@ -420,21 +439,38 @@ defn everyRole(t)
   dict.Keys(t.App.Roles)
 end
 
-defn Isolated(a, settings = {}, cases = 3)
+defn Isolated(a, settings = {}, cases = 3, modes = missing)
   (** The test that no tenant reads or changes another's data, on every endpoint of the app. Tenant A is filled with
       things marked "zqa.": of each kind of the app's modules that has a Tenant (written straight), and made by every
       POST and PUT. Then a user of tenant B, with every role of the app, calls every endpoint with the ids of A's
       things in the paths and in the inputs. An Ok of true when no answer holds a mark of A and A's things are as they
       were; else an Err of each endpoint that leaked or changed A's data. The mark ends with a dot, which no random
       token of an answer holds (hex, base64url), so that a ticket or a challenge never passes for a leak. This is a
-      property test (QuickCheck, Claessen and Hughes 2000) of the access control, OWASP's A01. *)
+      property test (QuickCheck, Claessen and Hughes 2000) of the access control, OWASP's A01. modes, the values of
+      TenantDatabases to run it in, each on an app of its own: ["shared", "own"] checks both; missing, the one of
+      settings (shared unless they say own). When each tenant has its own database, a route reads the caller's, where
+      no other tenant's thing is: the kinds of the platform's database that a tenant owns are what app.Own alone
+      guards there. *)
+  asked = if value.IsArray(modes) modes else [dict.GetOr("TenantDatabases", "shared", settings)] end
+  wrong = []
+  for mode in asked
+    got = isolatedIn(a, dict.Put("TenantDatabases", mode, settings), cases)
+    if result.IsErr(got)
+      wrong = list.Append(if value.Len(asked) > 1 "In $mode: $(got.Error.Message)" else got.Error.Message end, wrong)
+    end
+  end
+  if value.Len(wrong) == 0 result.Ok(true) else result.Err({Kind: "apptest", Message: text.Join(" ", wrong)}) end
+end
+
+defn isolatedIn(a, settings, cases)
+  (** Isolated in one mode, settings' TenantDatabases. *)
   t = Start(a, settings = dict.Merge(settings, {Tenancy: "multi"}))?
   ua = t.SignUp({Email: "zqa.owner@example.com", Password: "correct horse zqa", Name: "zqa.owner", Tenant: "zqa.tenant"})?
   ub = t.SignUp({Email: "b-owner@example.com", Password: "correct horse b", Name: "b owner", Tenant: "b tenant"})?
   t.As(ua, everyRole(t))?
   t.As(ub, everyRole(t))?
   ids = seed(t, ua, "zqa.", cases)?
-  before = snapshot(t, ids)
+  before = snapshot(t, ids, ua.Tenant)
   leaks = []
   for e in t.App.Endpoints
     if not (e.Name in skipped) and e.Role != api.Super
@@ -451,7 +487,7 @@ defn Isolated(a, settings = {}, cases = 3)
       end
     end
   end
-  after = snapshot(t, ids)
+  after = snapshot(t, ids, ua.Tenant)
   for k in 1..value.Len(ids)
     if before[k] != after[k]
       leaks = list.Append("A thing of tenant A, $(ids[k]), was changed by tenant B.", leaks)

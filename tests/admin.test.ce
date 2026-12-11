@@ -10,7 +10,10 @@ use src/app
 use src/apptest
 use src/auth
 use src/flags
+use src/hooks
+use src/images
 use src/jobs
+use src/mail
 use std/bug
 use std/check
 use std/dict
@@ -469,4 +472,13 @@ defn isAdminJobsOfTenant()
   bug.Assert(value.Equal([j.Id for j in theirs], [id]), "the tenant's: $theirs")
   boss.Call(api.AdminJobRetry, {id: id, Tenant: a.Tenant})?
   data.Get(jobs.Job, id, db)?.State == "ready"
+end
+
+defn isEveryModuleFuzzedInOwn()
+  (** When each tenant has its own database, no route of any module answers a 500, the administration's among them
+      (it reads the platform's database unless it is given a tenant): each reads the kinds of the database it is in. *)
+  built()
+  every = app.Of([auth.Module(), flags.Module([flags.Flag("beta")]), admin.Module(folder = folder), jobs.Module(), hooks.Module(), mail.Module(),
+    images.Module(kinds = [images.Kind("snap")]), app.Module("gadgets", kinds = [Thing, Memo])], name = "every")
+  apptest.Fuzz(every, settings = {TenantDatabases: "own"}, cases = 2)?
 end
