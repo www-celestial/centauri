@@ -315,3 +315,42 @@ defn isForgedCookieNobodyBesideAKeptOne()
   again = t.Anyone().Raw("GET", "/auth/me", headers = [{Name: "cookie", Value: forged}])
   first.Status == 401 and again.Status == 401 and result.IsOk(a.Call(api.Me))
 end
+
+defn isOwnerKeptByAnInvitation()
+  (* an invitation never lowers roles: an admin invites the owner's own address as a member, the owner takes it *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  code = a.Call(api.Invite, {Email: "bo@example.com", Roles: ["admin"]})?.Code
+  t.Anyone().Call(api.SignUp, dict.Put("Invite", code, bo))?
+  bc = t.SignIn("bo@example.com", "another long secret")?
+  mine = bc.Call(api.Invite, {Email: "ana@example.com", Roles: ["member"]})?.Code
+  a.Call(api.Join, {Invite: mine})?
+  ac = t.SignIn("ana@example.com", "correct horse 12")?
+  roles = ac.Call(api.Me)?.Roles
+  bug.Assert("owner" in roles and "admin" in roles and "member" in roles, "the owner keeps every role: $roles")
+  last = ac.Call(api.SetRoles, {id: a.User, Roles: ["admin"]})
+  last.Error.Status == 409
+end
+
+defn isMemberGainsRolesOfAnInvitation()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  code = a.Call(api.Invite, {Email: "bo@example.com", Roles: ["member"]})?.Code
+  b = t.Anyone().Call(api.SignUp, dict.Put("Invite", code, bo))?
+  more = a.Call(api.Invite, {Email: "bo@example.com", Roles: ["admin"]})?.Code
+  bc = t.SignIn("bo@example.com", "another long secret")?
+  bc.Call(api.Join, {Invite: more})?
+  roles = t.SignIn("bo@example.com", "another long secret")?.Call(api.Me)?.Roles
+  "member" in roles and "admin" in roles and not ("owner" in roles)
+end
+
+defn isLastOwnerKept()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  boss = t.Super()?
+  demote = boss.Call(api.AdminRoles, {id: a.Tenant, user: a.User, Roles: ["admin"]})
+  remove = boss.Call(api.AdminRoles, {id: a.Tenant, user: a.User, Roles: []})
+  own = a.Call(api.RemoveMember, {id: a.User})
+  bug.Assert(status(demote) == 409 and status(remove) == 409, "the administration leaves an owner: $demote $remove")
+  status(own) == 409 and result.IsOk(a.Call(api.Me))
+end

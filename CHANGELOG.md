@@ -281,6 +281,7 @@ breaks: each is a new setting or parameter whose default is as before, but the c
   per kind on every backend, a 403 past them); on Cepheus, `APP_ROLE_TOKENS` gives the role its own token, required in
   prod, the start naming the `cepheus token add` that makes it. On SQL the check is Centauri's (a database user per
   role with GRANTs is the counterpart, not made by Centauri).
+- An invitation never lowers a member: `POST /auth/join` by a member of the tenant keeps all their roles and adds those of the invitation they lack (it replaced them, so an invitation to the owner's address demoted them); the administration's role change refuses to leave a tenant without an owner, as the members' routes already did.
 
 ### Images
 

@@ -186,7 +186,10 @@ tous les rôles qu'ils incluent, et `Until`, l'heure où sa session finit si ell
 
 Un admin d'un tenant invite : `POST /auth/invites {Email, Roles}` donne un code une seule fois (seul son hash est
 gardé), pour cet e-mail seulement. S'inscrire avec ce code, ou faire `POST /auth/join` avec un compte, crée un membre
-avec ces rôles, une seule fois (`isByInvitationOnly`). L2 l'envoie par mail.
+avec ces rôles, une seule fois (`isByInvitationOnly`). Une invitation n'abaisse jamais les rôles : un membre qui en prend une garde tous ses rôles et
+gagne ceux qu'elle porte et qu'il n'a pas (`isOwnerKeptByAnInvitation`), et un tenant garde toujours un owner : le
+dernier ne peut être ni retiré ni rétrogradé, ni par les admins du tenant ni par l'administration (`isLastOwnerKept`,
+409). L2 l'envoie par mail.
 
 Personne ne donne ni ne retire un rôle qu'il n'a pas lui-même : un admin ne fait pas d'owner, et ne retire rien à un
 owner. Un tenant garde au moins un owner (`isNoRaiseOfOwnRoles`).

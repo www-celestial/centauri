@@ -154,7 +154,9 @@ every role they include, `Until` the time its session ends unless it is seen aga
 
 An admin of a tenant invites: `POST /auth/invites {Email, Roles}` gives a code once (only its hash is kept), for that
 e-mail only; signing up with it, or `POST /auth/join` with an account, makes a member with those roles, once
-(`isByInvitationOnly`). L2 sends it by mail.
+(`isByInvitationOnly`). An invitation never lowers roles: a member who takes one keeps all their roles and gains those it
+carries that they lack (`isOwnerKeptByAnInvitation`), and a tenant always keeps an owner: the last one can be neither
+removed nor demoted, by the tenant's admins or by the administration (`isLastOwnerKept`, 409). L2 sends it by mail.
 
 Nobody gives or takes a role he hasn't himself: an admin makes no owner, and takes nothing from one; a tenant keeps one
 owner at least (`isNoRaiseOfOwnRoles`).

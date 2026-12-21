@@ -205,8 +205,12 @@ defn adminRoles(r, x)
       return app.Fail(422, "Check the fields.", fields = {Roles: "$role is no role of this app."})
     end
   end
+  here = membershipOf(user, tenant, r.Db)?
+  if not value.IsMissing(here) and "owner" in here.Roles and not ("owner" in x.Roles) and owners(tenant, r.Db)? <= 1
+    return app.Fail(409, "A tenant keeps one owner at least: give the role owner to another member first.")
+  end
   if value.Len(x.Roles) == 0
-    m = membershipOf(user, tenant, r.Db)?
+    m = here
     if not value.IsMissing(m)
       data.Write(app.Gone(Member, m.Member, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
       EndSessions([s.Id for s in data.Find(1, s -> {Where: [[s, Session.Member, m.Member]], Give: {Id: s}}, r.Db)?], r.User.Id, r.Why, r.Db)?
