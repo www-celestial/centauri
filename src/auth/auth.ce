@@ -163,7 +163,8 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
     first = (email, password, keys, db) -> MakeSuper(email, password, keys, db),
     settings = dict.Merge(dict.Merge(dict.Merge(dict.Merge(Settings, AccountSettings), mail.Settings), OidcSettings), settingsOf(providers)), start = keep,
     jobs = list.Concat([checking, resetting, taken, inviting, mail.Job, makingTenant], own), verify = env -> verified(env, person),
-    sealed = [app.SealedField(Totp.Secret, "centauri totp"), app.HashedField(Recovery.Hash, "centauri recovery", Recovery.Created)], home = "platform")
+    sealed = [app.SealedField(Totp.Secret, "centauri totp"), app.HashedField(Recovery.Hash, "centauri recovery", Recovery.Created)], home = "platform",
+    migrations = [keysOfMembers])
   dict.Put("Runner", jobs.Module(), made) then dict.Put("Providers", providers)
 end
 
@@ -343,7 +344,7 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   (** POST /auth/signup, and the sign-ups of a passkey and of a provider: hash, the hash of the password, given as ""
       for an account without one (the password of x is then not read); handle, the handle of the user's passkey;
       checked, an address that the provider checked; extra(user, thing), the operations of more facts (a passkey, an
-      identity) with the user new and thing their first number in the group; pow, whether a proof of work may be
+      identity) of the new user, thing their first number in the group; pow, whether a proof of work may be
       asked; gated, whether this sign-up counts against SignUpPerIp (a passkey's counted at its options). When each
       tenant has its own database, two steps (a saga): the account, its tenant being prepared and the job that finishes
       it, in the platform's database; then the tenant's database made, the app's facts written there, the tenant
@@ -379,6 +380,11 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   end
   now = env.Now()
   neutral = s.SignUpAnswer == "neutral"
+  (* the ids of the user and of his new tenant first, for the Key of his membership, written with them; before the
+     address is looked up, so that a taken one takes the same time *)
+  made = value.IsMissing(x.Invite) and s.Tenancy != "single"
+  ids = reserved(if made 2 else 1 end, env)?
+  user = ids[1]
   if neutral and value.Len(data.Find(1, u -> {Where: [[u, User.Email, x.Email]], Give: {U: u}}, env.Db)?) > 0
     return takenAnswer(x, r, kinds)
   end
@@ -389,11 +395,9 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   if checked
     fields.Checked = now
   end
-  ops = app.Facts(User, data.New(1), fields)
-  next = 2
+  ops = app.Facts(User, user, fields)
   tenant = missing
   roles = []
-  made = false
   if not value.IsMissing(x.Invite)
     inv = invitation(x.Invite, x.Email, env)?
     tenant = inv.Tenant
@@ -404,36 +408,33 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     t = data.Get(Tenant, tenant, env.Db)?
     if value.IsMissing(t.Owner)
       roles = roleList(s.OwnerRoles)
-      ops = list.Concat(ops, [data.Expect(tenant, Tenant.Owner), data.Add(tenant, Tenant.Owner, data.New(1))])
+      ops = list.Concat(ops, [data.Expect(tenant, Tenant.Owner), data.Add(tenant, Tenant.Owner, user)])
     else
       roles = roleList(s.MemberRoles)
     end
   else
     gate("tenants", s.TenantsPerHour, 3600, r)?
     name = if value.IsMissing(x.Tenant) x.Name else x.Tenant end
-    tenant = data.New(next)
-    next += 1
-    made = true
+    tenant = ids[2]
     roles = roleList(s.OwnerRoles)
-    newTenant = {Name: name, Search: text.Lower(name), Created: now, Owner: data.New(1)}
+    newTenant = {Name: name, Search: text.Lower(name), Created: now, Owner: user}
     if own
       newTenant.State = "making"   (* its database comes at the second step: refused till then *)
     end
     ops = list.Concat(ops, app.Facts(Tenant, tenant, newTenant))
   end
-  member = next
-  ops = list.Concat(ops, app.Facts(Member, data.New(member), {User: data.New(1), Tenant: tenant, Roles: roles, Created: now}))
+  ops = list.Concat(ops, app.Facts(Member, data.New(1), memberFields(user, tenant, roles, now)))
   required = s.EmailCheck == "required" and not checked
   stepFirst = not required and s.TwoFactor != "off" and asked(app.Expand(roles, env.Roles), false, s)
-  session = NewSession(data.New(1), data.New(member), tenant, r, env, thing = member + 1)
+  session = NewSession(user, data.New(1), tenant, r, env, thing = 2)
   if not required and not stepFirst
     ops = list.Concat(ops, session.Ops)
   end
   if s.EmailCheck != "off" and not checked
-    ops = list.Concat(ops, jobs.Later(kinds.Check, {User: data.New(1)}, thing = member + 2))
+    ops = list.Concat(ops, jobs.Later(kinds.Check, {User: user}, thing = 3))
   end
   if not value.IsMissing(extra)
-    ops = list.Concat(ops, extra(data.New(1), member + 3))
+    ops = list.Concat(ops, extra(user, 4))
   end
   kept = missing
   jobKey = missing
@@ -442,9 +443,9 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
        if that step fails or the process stops before it (a transactional outbox) *)
     kept = keptOf(x, kinds.Kept)
     jobKey = "tenant-make:$(encode.Hex(crypto.Random(16, env.Keys)))"
-    ops = list.Concat(ops, jobs.Later(kinds.TenantMake, {Tenant: tenant, User: data.New(1), Body: json.Text(kept)}, at = now + 10, key = jobKey))
+    ops = list.Concat(ops, jobs.Later(kinds.TenantMake, {Tenant: tenant, User: user, Body: json.Text(kept)}, at = now + 10, key = jobKey))
   else if not value.IsMissing(facts)
-    ops = list.Concat(ops, facts(data.New(1), tenant, x))
+    ops = list.Concat(ops, facts(user, tenant, x))
   end
   done = data.Write(ops, env.Db, why = r.Why)
   if result.IsErr(done) and done.Error.Code == "unique"
@@ -457,26 +458,24 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     return app.Fail(409, "Someone signed up at the same moment: send again.")
   end
   things = done?.Things
-  user = things[1]
-  tenantId = if made things[2] else tenant end
   if own
-    step = fiber.Wait(fiber.Spawn(() -> tenantStep(user, tenantId, kept, facts, env)))
+    step = fiber.Wait(fiber.Spawn(() -> tenantStep(user, tenant, kept, facts, env)))
     ran = if result.IsOk(step) step.Value else step end
     if result.IsOk(ran)
       jobEnded(jobKey, env)
     else
-      log.Warn("sign-up: the tenant's step failed, its job finishes it", {User: user, Tenant: tenantId, Error: dict.GetOr("Message", "", ran.Error)})
+      log.Warn("sign-up: the tenant's step failed, its job finishes it", {User: user, Tenant: tenant, Error: dict.GetOr("Message", "", ran.Error)})
     end
   end
-  note(r, "signup", "Signed up.", user = user, tenant = tenantId, every = 0)
+  note(r, "signup", "Signed up.", user = user, tenant = tenant, every = 0)
   if required
     return waiting
   end
   if stepFirst
-    return stepped(user, {Member: things[member], Tenant: tenantId}, r, {Setup: true})
+    return stepped(user, {Member: things[1], Tenant: tenant}, r, {Setup: true})
   end
-  out = account(user, tenantId, roles, env.Db, env.Roles)?
-  app.Reply(out, headers = [Cookie(session.Value(things[member + 1]), env, s.SessionMax)])
+  out = account(user, tenant, roles, env.Db, env.Roles)?
+  app.Reply(out, headers = [Cookie(session.Value(things[2]), env, s.SessionMax)])
 end
 
 defn tenantStep(user, tenant, x, facts, env)

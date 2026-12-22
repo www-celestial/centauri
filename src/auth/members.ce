@@ -8,6 +8,7 @@ use std/crypto
 use std/dict
 use std/encode
 use std/list
+use std/log
 use std/math
 use std/result
 use std/value
@@ -85,12 +86,69 @@ defn inviteJob(job, env, texts)
   sent
 end
 
+defn memberFields(user, tenant, roles, now)
+  (** The fields of a new membership, its Key among them: every membership is made of these. The user and the tenant
+      are ids, not new things of the group: a Key is a text, which the database doesn't write for them (reserved). *)
+  {User: user, Tenant: tenant, Roles: roles, Key: memberKey(user, tenant), Created: now}
+end
+
+defn reserved(n, env)
+  (** The ids of n things to make next: an Ok of them. A group that takes n new things and writes no fact: the ids are
+      the group's for good, in the journal of Cepheus and the counter of SQL, and an id never used is only a gap. *)
+  result.Ok(data.Write([data.Retract(data.New(k), User.Name, "") for k in 1..n], env.Db, why = "ids of a sign-up")?.Things)
+end
+
+(* The migration that gives their Key to the memberships made without one, by the sign-ups of Centauri 0.5 and before. *)
+keysOfMembers = app.Migration("2026-12-22 every membership has its key", env -> keyMembers(env))
+
+defn keyMembers(env)
+  (** Gives its Key to each membership without one, the oldest first, 500 a group: an Ok of how many got it. *)
+  given = 0
+  last = missing
+  while true
+    rows = data.Find(4, (m, u, t, k) -> {Where: [[m, Member.User, u], [m, Member.Tenant, t], data.Not([m, Member.Key, k])], Give: {Id: m, User: u, Tenant: t},
+      Sort: [m], Limit: 500, After: last}, env.Db)?
+    given += keyedMembers(rows, env)?
+    if value.Len(rows) < 500
+      log.Info("migration: memberships given their key", {Members: given})
+      return result.Ok(given)
+    end
+    last = rows[500]
+  end
+end
+
+defn keyedMembers(rows, env)
+  (** Gives their Key to these memberships in one group, each only if it still lacks it and is still there; a group
+      refused is cut in two, down to the membership that refuses it: one whose Key another has already (the same user
+      twice in the same tenant) stays as it is, said in the log by its ids, and one changed meanwhile is left. *)
+  n = value.Len(rows)
+  if n == 0
+    return result.Ok(0)
+  end
+  done = data.Write(list.Flatten([[data.Expect(m.Id, Member.User, m.User), data.Expect(m.Id, Member.Key), data.Add(m.Id, Member.Key, memberKey(m.User, m.Tenant))] for m in rows]),
+    env.Db, why = "migration: the key of the memberships")
+  if result.IsOk(done)
+    return result.Ok(n)
+  end
+  if not (done.Error.Code in ["unique", "conflict"])
+    return done
+  end
+  if n == 1
+    if done.Error.Code == "unique"
+      log.Warn("a user is a member of a tenant twice: this membership keeps no key", {Member: rows[1].Id, User: rows[1].User, Tenant: rows[1].Tenant})
+    end
+    return result.Ok(0)
+  end
+  half = math.Div(n, 2)
+  result.Ok(keyedMembers(list.Take(half, rows), env)? + keyedMembers(list.Skip(half, rows), env)?)
+end
+
 defn Join(user, tenant, roles, by, why, db, now)
   (** A user becomes a member of a tenant with these roles, or a member already gets them: an Ok of the membership's
       id. Its Key, unique, keeps two joins at once from making two memberships. *)
   m = membershipOf(user, tenant, db)?
   if value.IsMissing(m)
-    return data.Insert(Member, {User: user, Tenant: tenant, Roles: roles, Key: "$user/$tenant", Created: now}, db, by = by, why = why)
+    return data.Insert(Member, memberFields(user, tenant, roles, now), db, by = by, why = why)
   end
   ops = list.Concat([data.Retract(m.Member, Member.Roles, ro) for ro in m.Roles if not (ro in roles)], [data.Add(m.Member, Member.Roles, ro) for ro in roles if not (ro in m.Roles)])
   if value.Len(ops) > 0

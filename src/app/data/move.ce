@@ -2,8 +2,9 @@
    then loaddata does it (django/core/management/commands, BSD), each thing read through this package and written
    through it: first the fields that are no links, then the files (their bytes read and sealed again with the keys of
    the target), then the links, once every thing they name is there. On SQL the things keep their ids; on Cepheus,
-   which gives its own, they get new ones, and the links follow. What moves is the state: the history (Cepheus's, or
-   the audit tables) stays with the old database, and the target's history begins with the move. *)
+   which gives its own, they get new ones, and the links follow, as do the fields a kind makes of ids (its keys, a map
+   of a field's name to the function of a thing's fields that gives it). What moves is the state: the history
+   (Cepheus's, or the audit tables) stays with the old database, and the target's history begins with the move. *)
 use std/dict
 use std/list
 use std/result
@@ -92,8 +93,10 @@ defn Move(from, to, kinds, why = "moved")
   map = dict.Dict()
   things = 0
   links = []
+  written = []   (* on Cepheus, the things with a field made of ids, written again at the end *)
   for k in plain
     fields = k["fields"]
+    keys = if keep {} else dict.GetOr("keys", {}, k) end
     batch = []
     for id in ids[k["name"]]
       t = Get(k, id, from)?
@@ -103,7 +106,11 @@ defn Move(from, to, kinds, why = "moved")
         ops = []
         for name in dict.Keys(fields)
           vs = valuesOf(dict.Get(name, t))
-          if isLink(fields[name])
+          if dict.Has(name, keys)
+            if value.Len(vs) > 0
+              written = list.Append({Kind: k, Field: name, From: id, Give: keys[name]}, written)
+            end
+          else if isLink(fields[name])
             links = list.Concat(links, [{Kind: k, Field: name, From: id, To: v} for v in vs])
           else
             ops = list.Concat(ops, [Add(target, k[name], v) for v in vs])
@@ -140,7 +147,15 @@ defn Move(from, to, kinds, why = "moved")
     end
   end
   linked = linksWritten(links, map, keep, to, why)?
-  result.Ok({Kinds: value.Len(kinds), Things: things, Files: files, Links: linked, Skipped: skipped, Seconds: sys.Now() - started})
+  for part in chunks(written, page)
+    ops = []
+    for w in part
+      id = linked.Map["$(w.From)"]
+      ops = list.Append(Add(id, w.Kind[w.Field], w.Give(Get(w.Kind, id, to)?)), ops)
+    end
+    Write(ops, to, why = why)?
+  end
+  result.Ok({Kinds: value.Len(kinds), Things: things, Files: files, Links: linked.N, Skipped: skipped, Seconds: sys.Now() - started})
 end
 
 defn flushed(batch, map, to, why)
@@ -161,7 +176,7 @@ end
 
 defn linksWritten(links, map, keep, to, why)
   (** The links, once every thing is there: each to the new id of the thing it names (the same on SQL, but for files).
-      A thing that has links alone gets its id here, on Cepheus. An Ok of how many. *)
+      A thing that has links alone gets its id here, on Cepheus. An Ok of {N, Map}: how many, and the ids with those. *)
   out = map
   n = 0
   pending = links
@@ -208,7 +223,7 @@ defn linksWritten(links, map, keep, to, why)
     end
     pending = left
   end
-  result.Ok(n)
+  result.Ok({N: n, Map: out})
 end
 
 defn chunks(xs, size)

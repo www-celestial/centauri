@@ -3,6 +3,7 @@
    id and a secret of which the database keeps the BLAKE2b hash only, so a copy of the database opens no session. *)
 use src/app/data
 use src/app
+use std/dict
 
 (** A user: his e-mail (unique), his name, the Argon2id hash of his password ("" for none: he signs in with a passkey
     or a provider), Super for an administrator of the whole platform, Disabled for one who may no longer sign in, when
@@ -19,9 +20,13 @@ User = app.Kind("centauri_user", {Email: data.Text(unique = true), Name: data.Te
 Tenant = app.Kind("centauri_tenant", {Name: data.Text(), Search: data.Text(), Created: data.Date(), Owner: data.Link(),
   Key: data.Text(unique = true), Database: data.Text(), State: data.Text(), Schema: data.Text(), WakeAt: data.Date()})
 
-(** A user in a tenant, with his roles there; Key, unique, is "user/tenant", so a user is a member of a tenant once. *)
+(* The Key of the membership of a user in a tenant. *)
+memberKey(user, tenant) = "$user/$tenant"
+
+(** A user in a tenant, with his roles there; Key, unique, is "user/tenant", so a user is a member of a tenant once
+    (members.ce writes it; data.Move writes it again when the ids change). *)
 Member = app.Kind("centauri_member", {User: data.Link(), Tenant: data.Link(), Roles: data.Text(many = true),
-  Key: data.Text(unique = true), Created: data.Date()})
+  Key: data.Text(unique = true), Created: data.Date()}) then dict.Put("keys", {Key: m -> memberKey(m.User, m.Tenant)})
 
 (** A session: its user, his membership and its tenant (none for a super-admin who is a member of none), the hash of its
     secret, when it started, when it was last seen, when it ends at the latest, and the address and browser it began

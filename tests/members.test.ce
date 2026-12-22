@@ -1,0 +1,117 @@
+(** The memberships and their Key, "user/tenant", unique: every way a membership is made writes it (a sign-up with its
+    tenant, by an invitation, in the app of a single tenant, a join), a question by Key finds them all, the memberships
+    made before without one get it once, whatever the processes that start together, and a move to a database that gives
+    new ids writes it again. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/fiber
+use std/list
+use std/result
+use std/value
+
+App = app.Of([auth.Module()], name = "members")
+ana = {Email: "ana@example.com", Password: "correct horse battery", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "another long secret", Name: "Bo"}
+
+defn byKey(user, tenant, db)
+  (** The memberships that a question by Key gives for a user in a tenant. *)
+  [x.M for x in data.Find(1, m -> {Where: [[m, auth.Member.Key, "$user/$tenant"], [m, auth.Member.User, user], [m, auth.Member.Tenant, tenant]], Give: {M: m}}, db)!]
+end
+
+defn members(db)
+  (** Every membership of a database: {Id, User, Tenant, Key}, Key missing for one without, by their ids. *)
+  rows = data.Find(3, (m, u, t) -> {Where: [[m, auth.Member.User, u], [m, auth.Member.Tenant, t]], Give: {Id: m, User: u, Tenant: t}, Sort: [m]}, db)!
+  [{Id: x.Id, User: x.User, Tenant: x.Tenant, Key: data.Get(auth.Member, x.Id, db)!.Key} for x in rows]
+end
+
+keyed(db) = list.All([m.Key == "$(m.User)/$(m.Tenant)" for m in members(db)])   (* Has every membership its Key? *)
+
+defn isKeyWrittenBySignUpInviteAndJoin()
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  invite = email -> a.Call(api.Invite, {Email: email, Roles: ["member"]})!.Code
+  b = t.SignUp({Email: bo.Email, Password: bo.Password, Name: bo.Name, Invite: invite(bo.Email)})?
+  c = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy"})?
+  c.Call(api.Join, {Invite: invite("cy@example.com")})?
+  bug.Assert(value.Len(members(t.Db)) == 4 and keyed(t.Db), "ana, bo, cy twice: $(members(t.Db))")
+  bug.Assert(value.Len(byKey(a.User, a.Tenant, t.Db)) == 1 and value.Len(byKey(b.User, a.Tenant, t.Db)) == 1 and value.Len(byKey(c.User, a.Tenant, t.Db)) == 1, "found by Key")
+  twice = data.Insert(auth.Member, {User: a.User, Tenant: a.Tenant, Roles: ["member"], Key: "$(a.User)/$(a.Tenant)", Created: 0}, t.Db)
+  bug.Assert(result.IsErr(twice) and twice.Error.Code == "unique", "a second membership of the same is refused: $twice")
+  taken = t.SignUp(ana)
+  taken.Error.Status == 409 and value.Len(members(t.Db)) == 4
+end
+
+defn isKeyWrittenInASingleTenant()
+  t = apptest.Start(App, settings = {Tenancy: "single"})?
+  t.SignUp(ana)?
+  t.SignUp(bo)?
+  value.Len(members(t.Db)) == 2 and keyed(t.Db)
+end
+
+defn isKeyWrittenWithADatabaseForEach()
+  t = apptest.Start(App, settings = {TenantDatabases: "own"})?
+  t.SignUp(ana)?
+  t.SignUp(bo)?
+  value.Len(members(t.Db)) == 2 and keyed(t.Db)
+end
+
+defn envOf(db)
+  s = app.Read(App.Fields, {Profile: "test", Origin: "http://app.test", Pow: "off"}, defaults = App.Defaults)!
+  app.Start(App, s, db)!
+end
+
+defn before(n, db)
+  (** The database of a version before: n users in one tenant, their memberships without a Key, but the last, whose
+      Key a join wrote; the first user a member twice, and the last too. An Ok of {Users, Tenant}. *)
+  tenant = data.Insert(auth.Tenant, {Name: "t", Search: "t", Created: 0}, db)?
+  users = []
+  for part in 1..(n / 100)
+    made = data.Write(list.Flatten([app.Facts(auth.User, data.New(k), {Email: "u$part-$k@example.com", Name: "u", Hash: "", Created: 0}) for k in 1..100]), db)?
+    users = list.Concat(users, made.Things)
+  end
+  last = users[value.Len(users)]
+  one = (user, more) -> list.Concat(app.Facts(auth.Member, data.New(1), {User: user, Tenant: tenant, Roles: ["member"], Created: 0}), more)
+  data.Write(one(last, []), db)?
+  for u in users
+    data.Write(one(u, if u == last [data.Add(data.New(1), auth.Member.Key, "$u/$tenant")] else [] end), db)?
+  end
+  data.Write(one(users[1], []), db)?
+  result.Ok({Users: users, Tenant: tenant})
+end
+
+defn isRepairedOnceByAll()
+  (** Four processes start at once on a database of before: each membership gets its Key, in one run; of two memberships
+      of the same, one has it (the one that had it, else the oldest), both stay, and nothing stops. *)
+  db = data.Fork(data.Empty, App.Kinds)?
+  old = before(1200, db)?
+  was = members(db)
+  tasks = [fiber.Spawn(() -> app.Migrate(App, envOf(db), wait = 0.01)) for k in 1..4]
+  outcomes = [fiber.Wait(t).Value for t in tasks]
+  bug.Assert(list.All([result.IsOk(o) for o in outcomes]), "every start goes on: $outcomes")
+  bug.Assert(value.Len([o for o in outcomes if value.Len(o.Value) > 0]) == 1, "run by one: $outcomes")
+  now = members(db)
+  bug.Assert(value.Equal([[m.Id, m.User, m.Tenant] for m in now], [[m.Id, m.User, m.Tenant] for m in was]), "every row stays")
+  without = [m for m in now if value.IsMissing(m.Key)]
+  last = old.Users[value.Len(old.Users)]
+  bug.Assert(value.Len(now) == 1202 and value.Len(without) == 2 and list.All([m.Key == "$(m.User)/$(m.Tenant)" for m in now if not value.IsMissing(m.Key)]), "all but the two in double: $without")
+  bug.Assert(value.Equal([m.Id for m in without], [was[1].Id, was[1202].Id]) and without[1].User == last, "the joined one and the oldest have it: $without")
+  bug.Assert(value.Len(byKey(old.Users[1], old.Tenant, db)) == 1, "found by Key")
+  value.Len(app.Migrate(App, envOf(db))?) == 0
+end
+
+defn isKeyFollowingAMove()
+  (** Moved to Cepheus, which gives new ids, a membership's Key names them; one without a Key stays without. *)
+  from = data.Open("sqlite::memory:", App.Kinds)?
+  gone = data.Insert(auth.Tenant, {Name: "gone", Search: "gone", Created: 0}, from)?   (* takes an id: the next ones move *)
+  data.Delete(auth.Tenant, gone, from)?
+  old = before(100, from)?
+  to = data.Fork(data.Empty, App.Kinds)?
+  data.Move(from, to, App.Kinds)?
+  had = [m for m in members(to) if not value.IsMissing(m.Key)]
+  bug.Assert(value.Len(members(to)) == 102 and value.IsMissing(list.IndexOf(old.Tenant, [m.Tenant for m in members(to)])), "new ids: $(old.Tenant) $(had)")
+  value.Len(had) == 1 and value.Len(byKey(had[1].User, had[1].Tenant, to)) == 1
+end

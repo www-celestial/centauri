@@ -51,7 +51,7 @@ defn isOnceAcrossProcesses()
   tasks = [fiber.Spawn(() -> app.Migrate(App, envOf(db), wait = 0.01)) for k in 1..4]
   outcomes = [fiber.Wait(t).Value for t in tasks]
   bug.Assert(list.All([result.IsOk(o) for o in outcomes]), "every start goes on: $outcomes")
-  bug.Assert(value.Len(list.Flatten([o.Value for o in outcomes])) == 2, "two migrations, each run by one: $outcomes")
+  bug.Assert(value.Len(list.Flatten([o.Value for o in outcomes])) == 3, "three migrations, the accounts' and the two of the clients, each run by one: $outcomes")
   again = app.Migrate(App, envOf(db))?
   value.Equal(runs(db), [{N: 1}]) and value.Len(again) == 0
 end

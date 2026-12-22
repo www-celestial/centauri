@@ -40,6 +40,18 @@
   kind's home, and `apptest.Isolated(App, modes = ["shared", "own"])`; `examples/tenants`, five tenants on a server of
   Cepheus, each written, closed and read again.
 
+### Fixes
+
+- Every membership has its `Key`, `user/tenant`, unique: a sign-up (with its tenant, by an invitation, in a single
+  tenant, by a passkey or a provider) wrote none, so that a question by `auth.Member.Key` missed those and only the
+  joins were guarded. A sign-up now takes the ids of the user and of his tenant in a first group, then writes everything
+  in one as before; `facts(user, tenant, x)` gets those ids, whatever `APP_TENANT_DATABASES`.
+- The memberships of an existing database get their `Key` at the next start, by a migration of the module of the
+  accounts, run once whatever the processes (500 a group). A user who is a member of a tenant twice keeps both rows: the
+  one that had the `Key`, else the oldest, has it, and the log names the other by its ids. Stop the processes of the
+  version before first: a sign-up they make after the migration has no `Key`.
+- `data.Move` to Cepheus, which gives new ids, writes the `Key` of the memberships again with them.
+
 ## 0.5.1 (2026-12-10)
 
 ### Book
