@@ -212,15 +212,15 @@ sends it:
 $ curl -s localhost:8080/me
 {"type":"about:blank","title":"Unauthorized","status":401,"detail":"Sign in first.","instance":"urn:request:017a30-7309512375"}
 $ curl -s -c ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "ana@example.com", "Password": "correct horse 12", "Name": "Ana"}' localhost:8080/auth/signup
-{"User":65538,"Email":"ana@example.com","Name":"Ana","Tenant":65537,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
+{"User":65539,"Email":"ana@example.com","Name":"Ana","Tenant":65538,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
 $ curl -s -c ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "ana@example.com", "Password": "correct horse 12"}' localhost:8080/auth/signin
-{"User":65538,"Email":"ana@example.com","Name":"Ana","Tenant":65537,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
+{"User":65539,"Email":"ana@example.com","Name":"Ana","Tenant":65538,"TenantName":"","Roles":["owner","admin","member"],"Super":false,"Checked":false}
 $ curl -s -b ana localhost:8080/me
-{"Id":65538,"Roles":["owner","admin","member"]}
+{"Id":65539,"Roles":["owner","admin","member"]}
 $ curl -s -c bo -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Email": "bo@example.com", "Password": "correct horse 34", "Name": "Bo"}' localhost:8080/auth/signup
-{"User":65544,"Email":"bo@example.com","Name":"Bo","Tenant":65537,"TenantName":"","Roles":["member"],"Super":false,"Checked":false}
+{"User":65545,"Email":"bo@example.com","Name":"Bo","Tenant":65538,"TenantName":"","Roles":["member"],"Super":false,"Checked":false}
 $ curl -s -b bo localhost:8080/me
-{"Id":65544,"Roles":["member"]}
+{"Id":65545,"Roles":["member"]}
 ```
 
 Ana came first: she is the owner, so an admin and a member too. Bo is a member. A request that changes something
@@ -264,13 +264,13 @@ it lacks at the start: no migration to write.
 
 ```text
 $ curl -s -b ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Name": "Zoé", "Email": "zoe@example.com"}' localhost:8080/contacts
-{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}
+{"Id":65549,"Name":"Zoé","Email":"zoe@example.com"}
 $ curl -s -b ana -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' -d '{"Name": "Max", "Email": "max@example.com"}' localhost:8080/contacts
-{"Id":65549,"Name":"Max","Email":"max@example.com"}
+{"Id":65550,"Name":"Max","Email":"max@example.com"}
 $ curl -s -b ana localhost:8080/contacts
-{"Rows":[{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"},{"Id":65549,"Name":"Max","Email":"max@example.com"}]}
-$ curl -s -b bo localhost:8080/contacts/65548
-{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}
+{"Rows":[{"Id":65549,"Name":"Zoé","Email":"zoe@example.com"},{"Id":65550,"Name":"Max","Email":"max@example.com"}]}
+$ curl -s -b bo localhost:8080/contacts/65549
+{"Id":65549,"Name":"Zoé","Email":"zoe@example.com"}
 $ curl -s -b ana localhost:8080/contacts/99
 {"type":"about:blank","title":"Not Found","status":404,"detail":"There is no such thing.","instance":"urn:request:017a30-7309815076"}
 ```
@@ -293,12 +293,12 @@ end
 ```
 
 ```text
-$ curl -s -b bo -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65549
+$ curl -s -b bo -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65550
 {"type":"about:blank","title":"Forbidden","status":403,"detail":"This is for the role admin.","instance":"urn:request:017a30-7309821026"}
-$ curl -s -o /dev/null -w '%{http_code}\n' -b ana -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65549
+$ curl -s -o /dev/null -w '%{http_code}\n' -b ana -H 'Origin: http://localhost:8080' -X DELETE localhost:8080/contacts/65550
 204
 $ curl -s -b ana localhost:8080/contacts
-{"Rows":[{"Id":65548,"Name":"Zoé","Email":"zoe@example.com"}]}
+{"Rows":[{"Id":65549,"Name":"Zoé","Email":"zoe@example.com"}]}
 ```
 
 Centauri checks the role before the handler runs: no session is a `401`, a session without the role a `403`. The roles

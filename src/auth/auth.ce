@@ -382,7 +382,8 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   neutral = s.SignUpAnswer == "neutral"
   (* the ids of the user and of his new tenant first, for the Key of his membership, written with them; before the
      address is looked up, so that a taken one takes the same time *)
-  made = value.IsMissing(x.Invite) and s.Tenancy != "single"
+  only = if value.IsMissing(x.Invite) and s.Tenancy == "single" single(env)? else missing end
+  made = value.IsMissing(x.Invite) and value.IsMissing(only)
   ids = reserved(if made 2 else 1 end, env)?
   user = ids[1]
   if neutral and value.Len(data.Find(1, u -> {Where: [[u, User.Email, x.Email]], Give: {U: u}}, env.Db)?) > 0
@@ -403,8 +404,8 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     tenant = inv.Tenant
     roles = inv.Roles
     ops = list.Concat(ops, inv.Gone)
-  else if s.Tenancy == "single"
-    tenant = single(env)?
+  else if not made
+    tenant = only
     t = data.Get(Tenant, tenant, env.Db)?
     if value.IsMissing(t.Owner)
       roles = roleList(s.OwnerRoles)
