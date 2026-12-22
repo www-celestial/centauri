@@ -281,3 +281,55 @@ defn isIdempotencyKeyRequiredAndChecked()
   bad = keyed(a, "a key with spaces", 1)
   bare.Status == 400 and bad.Status == 400 and keyed(a, "k-1", 1).Status == 201 and a.Call(api.Me).Value.Email == ana.Email
 end
+
+Step = api.Post("/steps", body = check.Record({N: check.Int(1, 10)}), out = check.Record({N: check.Int(), Said: check.Text()}), role = "member", idempotent = true)
+Drop = api.Delete("/steps/:id", role = "member", idempotent = true)
+
+defn step(r, x)
+  (** POST /steps: idempotent by itself, a step of a number already there makes nothing more. *)
+  ops = if value.Len(data.Find(1, c -> {Where: [[c, Counted.Tenant, r.User.Tenant], [c, Counted.N, x.N]], Give: {Id: c}}, r.Db)?) > 0 [] else app.Facts(Counted, data.New(1), {Tenant: r.User.Tenant, N: x.N}) end
+  if value.Len(ops) > 0
+    data.Write(ops, r.Db)?
+  end
+  {N: x.N, Said: "private text"}
+end
+
+@app.Post("/labelled", Body = check.Record({N: check.Int(1, 10)}), Out = check.Record({N: check.Int()}), Role = "member", Idempotent = true)
+labelled(r, x) = {N: x.N}
+
+Stepping = app.Of([auth.Module(), app.Module("count", kinds = [Counted], serve = [app.Serve(Count, (r, x) -> {Id: 1, N: x.N}), app.Serve(Step, step),
+  app.Serve(Drop, r -> result.Ok(missing))], from = ["tests/calls.test"])], name = "steps")
+
+defn isIdempotentEndpointKeepingNothing()
+  (** An endpoint that handles repeats itself: its Idempotency-Key accepted and ignored, whatever it is, and nothing of
+      its answers kept; the other endpoints of the app keep theirs. *)
+  t = apptest.Start(Stepping)?
+  a = t.SignUp(ana)?
+  sent = (method, path, n, key) -> a.Raw(method, path, body = if n == 0 "" else json.Text({N: n}) end, headers = [{Name: "idempotency-key", Value: key}])
+  one = sent("POST", "/steps", 1, "k-1")
+  two = sent("POST", "/steps", 1, "k-1")
+  other = sent("POST", "/steps", 2, "k-1")
+  odd = sent("POST", "/steps", 2, "a key with spaces")
+  bug.Assert(value.Equal([x.Status for x in [one, two, other, odd]], [201, 201, 201, 201]), "each runs: $([x.Status for x in [one, two, other, odd]])")
+  bug.Assert(value.IsMissing(http.HeaderValue("idempotent-replayed", two.Headers)), "an answer made anew")
+  bug.Assert(sent("POST", "/labelled", 1, "k-1").Status == 201 and sent("DELETE", "/steps/1", 0, "k-1").Status == 204, "a label's, a DELETE's")
+  kept = () -> value.Len(data.Find(2, (o, k) -> {Where: [[o, app.Once.Key, k]], Give: {O: o}}, t.Db)!)
+  bug.Assert(kept() == 0, "nothing kept: $(kept())")
+  bug.Assert(sent("POST", "/count", 1, "k-1").Status == 201 and sent("POST", "/count", 2, "k-1").Status == 422, "the others as before")
+  kept() == 1
+end
+
+defn isIdempotentEndpointWithoutKeyWhenRequired()
+  (** With IdempotencyKey "required", an endpoint that handles repeats itself needs none; the others do. *)
+  t = apptest.Start(Stepping, settings = {IdempotencyKey: "required"})?
+  a = t.SignUp(ana)?
+  bare = path -> a.Raw("POST", path, body = json.Text({N: 1})).Status
+  value.Equal([bare("/steps"), bare("/count")], [201, 400])
+end
+
+defn isIdempotentSaidByOpenApi()
+  (** The description says which endpoints handle repeats themselves, and nothing of the others. *)
+  doc = api.OpenApi([Step, Drop, Count, api.Put("/p", idempotent = true), api.Patch("/q", idempotent = true)])
+  said = (path, method) -> dict.Get("x-idempotent", dict.Get(method, doc.paths[path]))
+  value.Equal([said("/steps", "post"), said("/steps/{id}", "delete"), said("/p", "put"), said("/q", "patch")], [true, true, true, true]) and value.IsMissing(said("/count", "post"))
+end

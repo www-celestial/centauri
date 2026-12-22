@@ -134,4 +134,17 @@ retry must not get again (a `5xx`, a `401`, a `409`, a `429`) lets the key go. K
 (a day); `APP_IDEMPOTENCY_KEY` is `honored` (the default), `required` (a request that changes something without one is
 a `400`) or `ignored` (`isIdempotencyKeyRunOnce`, `isIdempotencyKeyRequiredAndChecked`).
 
+An answer kept is a copy of what the endpoint said, for a day. An endpoint that handles repeats itself (its request
+names what it makes by an id of the client's, or the version it changes) needs no copy, and says so with `idempotent`:
+
+```cesia norun
+AddStep = api.Post("/pages/:id/steps", body = check.Record({Version: check.Int(0), Steps: check.Text(1, 65536)}),
+  out = check.Record({Version: check.Int(0)}), role = "member", idempotent = true)
+```
+
+Its `Idempotency-Key` is accepted and ignored: the handler runs at each request, nothing is kept, and `required` asks
+it for no key. `api.Put`, `api.Patch` and `api.Delete` take it too, the labels as `Idempotent = true`, and the OpenAPI
+document says `x-idempotent: true` (`isIdempotentEndpointKeepingNothing`, `isIdempotentSaidByOpenApi`). Leave it out of
+an endpoint that pays or sends: a request sent twice would do it twice.
+
 Next: [Change the schema without a stop](schema.md).

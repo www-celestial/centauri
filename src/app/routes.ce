@@ -52,9 +52,11 @@ annotation Post on [defn] many
   Limit = missing
   About = missing
   Page = missing
+  Idempotent = false
 
   defn Collect(label, f, at)
-    {Endpoint: api.Post(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+    {Endpoint: api.Post(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About,
+      idempotent = label.Idempotent),
       Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
@@ -69,9 +71,11 @@ annotation Put on [defn] many
   Limit = missing
   About = missing
   Page = missing
+  Idempotent = false
 
   defn Collect(label, f, at)
-    {Endpoint: api.Put(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+    {Endpoint: api.Put(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About,
+      idempotent = label.Idempotent),
       Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
@@ -86,9 +90,11 @@ annotation Patch on [defn] many
   Limit = missing
   About = missing
   Page = missing
+  Idempotent = false
 
   defn Collect(label, f, at)
-    {Endpoint: api.Patch(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+    {Endpoint: api.Patch(label.Path, body = label.Body, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About,
+      idempotent = label.Idempotent),
       Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end
@@ -102,9 +108,11 @@ annotation Delete on [defn] many
   Limit = missing
   About = missing
   Page = missing
+  Idempotent = false
 
   defn Collect(label, f, at)
-    {Endpoint: api.Delete(label.Path, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About),
+    {Endpoint: api.Delete(label.Path, out = label.Out, role = label.Role, name = label.Name, limit = label.Limit, about = label.About,
+      idempotent = label.Idempotent),
       Handler: f, Page: label.Page, Package: at.Package, File: at.File, Line: at.Line}
   end
 end

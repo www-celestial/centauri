@@ -400,10 +400,11 @@ defn answerIn(b, req, env)
 end
 
 defn answer(b, req, env)
-  (** A request at its route, its Idempotency-Key honored. *)
+  (** A request at its route, its Idempotency-Key honored, unless the endpoint is idempotent by itself (its option
+      idempotent): the header is then ignored, and nothing kept. *)
   e = b.Endpoint
   rid = dict.GetOr("Id", "-", req)
-  keyed = not b.Upload or value.IsText(http.HeaderValue("idempotency-key", req.Headers))
+  keyed = dict.Get("Idempotent", e) != true and (not b.Upload or value.IsText(http.HeaderValue("idempotency-key", req.Headers)))
   claim = if e.Method != "GET" and req.Method != "HEAD" and env.Settings.IdempotencyKey != "ignored" and keyed claimed(b, req, env, rid) else missing end
   if not value.IsMissing(claim) and dict.Has("Out", claim)
     return claim.Out

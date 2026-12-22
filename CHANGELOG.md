@@ -2,6 +2,13 @@
 
 ## 0.6.0 (not released)
 
+### An endpoint that handles repeats itself
+
+- `idempotent = true` on `api.Post`, `api.Put`, `api.Patch` and `api.Delete` (`Idempotent = true` on their labels): the
+  `Idempotency-Key` of its requests is accepted and ignored, nothing of its answers is kept in the database, and
+  `APP_IDEMPOTENCY_KEY=required` asks it for no key. The OpenAPI document says it, `x-idempotent: true`. Without it, an
+  endpoint keeps its answers for a retry as before ([Sent twice, done once](docs/book/partner.md)).
+
 ### A database for each tenant
 
 - `APP_TENANT_DATABASES=own`, on Cepheus: each tenant in a database of its own, `t-<id>` on the platform's server,

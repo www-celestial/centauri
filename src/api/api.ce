@@ -39,26 +39,33 @@ end
       Get("/invoices/:id").Method --> "GET" *)
 Get(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("GET", path, missing, query, out, role, name, limit, about)
 
+(* What idempotent adds to the record of an endpoint: nothing when it isn't said. *)
+repeats(idempotent) = if idempotent {Idempotent: true} else {} end
+
 (** A POST endpoint: body, the shape of its JSON body; query, of its query string, as Get's. It answers 201 when it has
-    a body, else 200.
+    a body, else 200. idempotent = true says that its handler bears being run twice for one request (it finds its own
+    work done, by an id the client made or a version): the header Idempotency-Key is then accepted and ignored, so
+    nothing of its requests nor of its answers is kept, and IdempotencyKey "required" asks it for none.
 
-      Post("/invoices", role = "member").Role --> "member" *)
-Post(path, body = missing, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("POST", path, body, query, out, role, name, limit, about)
+      Post("/invoices", role = "member").Role --> "member"
+      Post("/pages/:id/steps", idempotent = true).Idempotent --> true *)
+Post(path, body = missing, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing, idempotent = false) = endpoint("POST", path, body, query, out, role, name, limit, about, more = repeats(idempotent))
 
-(** A PUT endpoint: body replaces what the path names.
+(** A PUT endpoint: body replaces what the path names; idempotent, as Post's.
 
       Put("/notes/:id").Name --> "PUT /notes/:id" *)
-Put(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("PUT", path, body, missing, out, role, name, limit, about)
+Put(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing, idempotent = false) = endpoint("PUT", path, body, missing, out, role, name, limit, about, more = repeats(idempotent))
 
-(** A PATCH endpoint: body is a Record whose fields are all optional, as a change of some fields.
+(** A PATCH endpoint: body is a Record whose fields are all optional, as a change of some fields;
+    idempotent, as Post's.
 
       Patch("/notes/:id").Method --> "PATCH" *)
-Patch(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("PATCH", path, body, missing, out, role, name, limit, about)
+Patch(path, body = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing, idempotent = false) = endpoint("PATCH", path, body, missing, out, role, name, limit, about, more = repeats(idempotent))
 
-(** A DELETE endpoint: query, the shape of its query string, as Get's.
+(** A DELETE endpoint: query, the shape of its query string, as Get's; idempotent, as Post's.
 
       Delete("/notes/:id").Method --> "DELETE" *)
-Delete(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("DELETE", path, missing, query, out, role, name, limit, about)
+Delete(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing, idempotent = false) = endpoint("DELETE", path, missing, query, out, role, name, limit, about, more = repeats(idempotent))
 
 (** A POST endpoint that takes a file as its body, of one of these media types and at most most bytes, its name in the
     query (?name=scan.pdf). Centauri reads the body in pieces as it comes, never whole, checks its type by its first
@@ -147,6 +154,9 @@ defn operation(e)
   op.security = if e.Role == Public [] else if e.Role == Super or dict.Get("NoKey", e) == true [{session: []}] else [{session: []}, {key: []}] end
   if e.Role != Public and e.Role != Signed
     op["x-role"] = e.Role
+  end
+  if dict.Get("Idempotent", e) == true
+    op["x-idempotent"] = true   (* a client may send it again without an Idempotency-Key *)
   end
   op
 end

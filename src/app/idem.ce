@@ -6,7 +6,8 @@
    IdempotencyScope "session"; his address without one) and its endpoint; it is kept IdempotencyTime seconds. An upload
    holds a key too: its hash is its length and type, the body comes in pieces, and a cut lets the key go, its parts
    kept for the rest (files.ce). A key a stopped server left running is refused (409) until IdempotencyTime, or let go
-   after IdempotencyLease seconds when the setting gives some. *)
+   after IdempotencyLease seconds when the setting gives some. An endpoint idempotent by itself (api.Post's idempotent)
+   never comes here: its header is ignored and nothing of it is kept. *)
 use src/app/data
 use std/crypto
 use std/dict

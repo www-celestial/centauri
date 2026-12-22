@@ -147,4 +147,19 @@ clés sont gardées `APP_IDEMPOTENCY_TIME` (un jour). `APP_IDEMPOTENCY_KEY` vaut
 requête qui change quelque chose sans clé reçoit un `400`) ou `ignored` (`isIdempotencyKeyRunOnce`,
 `isIdempotencyKeyRequiredAndChecked`).
 
+Une réponse gardée est une copie, pour un jour, de ce que l'endpoint a dit. Un endpoint qui gère lui-même les
+répétitions (sa requête nomme ce qu'elle crée par un id choisi par le client, ou la version qu'elle change) n'a pas
+besoin de cette copie, et le dit avec `idempotent` :
+
+```cesia norun
+AddStep = api.Post("/pages/:id/steps", body = check.Record({Version: check.Int(0), Steps: check.Text(1, 65536)}),
+  out = check.Record({Version: check.Int(0)}), role = "member", idempotent = true)
+```
+
+Son `Idempotency-Key` est accepté et ignoré : le handler tourne à chaque requête, rien n'est gardé, et `required` ne
+lui demande pas de clé. `api.Put`, `api.Patch` et `api.Delete` le prennent aussi, les labels sous la forme
+`Idempotent = true`, et le document OpenAPI dit `x-idempotent: true` (`isIdempotentEndpointKeepingNothing`,
+`isIdempotentSaidByOpenApi`). Ne le mettez pas sur un endpoint qui paie ou qui envoie : une requête envoyée deux fois
+le ferait deux fois.
+
 Suite : [Changer le schéma sans rien arrêter](schema.md).
