@@ -13,8 +13,16 @@ use std/math
 use std/result
 use std/value
 
-defn members(r)
+defn sameTenant(x, r)
+  (** An Ok when what the page asks, x, names no tenant, or the session's; else a 409, before anything is read or done:
+      the page is open on another tenant than the one the session is in now. *)
+  other = value.IsDict(x) and value.IsSome(dict.Get("Tenant", x)) and x.Tenant != r.User.Tenant
+  if other app.Fail(409, "This page is open on another tenant than your session.", fields = {Code: "tenant"}) else result.Ok(true) end
+end
+
+defn members(r, x)
   (** GET /auth/members: a page of the members of the tenant of the session, by their e-mail. *)
+  sameTenant(x, r)?
   rows = data.Find(4, (m, u, e, n) -> {Where: [[m, Member.Tenant, r.User.Tenant], [m, Member.User, u], [u, User.Email, e], [u, User.Name, n]],
     Give: {Member: m, User: u, Email: e, Name: n}, Sort: [e, m], Limit: r.Limit, After: r.After}, r.Db)?
   result.Ok([dict.Put("Roles", data.Get(Member, x.Member, r.Db)?.Roles, x) for x in rows])
@@ -41,6 +49,7 @@ end
 
 defn invite(r, x, kinds)
   (** POST /auth/invites: a code, shown once, for this e-mail and these roles; with Mail, the job of its mail. *)
+  sameTenant(x, r)?
   grantable(x.Roles, r)?
   if x.Mail == true
     data.Write(jobs.Later(kinds.Invite, {Tenant: r.User.Tenant, Email: x.Email, Roles: x.Roles, By: r.User.Id}), r.Db, by = r.User.Id, why = r.Why)?
@@ -148,11 +157,12 @@ defn Join(user, tenant, roles, by, why, db, now)
       id. Its Key, unique, keeps two joins at once from making two memberships. *)
   m = membershipOf(user, tenant, db)?
   if value.IsMissing(m)
-    return data.Insert(Member, memberFields(user, tenant, roles, now), db, by = by, why = why)
+    made = list.Append(changedMembers(tenant), app.Facts(Member, data.New(1), memberFields(user, tenant, roles, now)))
+    return result.Ok(data.Write(made, db, by = by, why = why)?.Things[1])
   end
   ops = list.Concat([data.Retract(m.Member, Member.Roles, ro) for ro in m.Roles if not (ro in roles)], [data.Add(m.Member, Member.Roles, ro) for ro in roles if not (ro in m.Roles)])
   if value.Len(ops) > 0
-    data.Write(ops, db, by = by, why = why)?
+    data.Write(list.Append(changedMembers(tenant), ops), db, by = by, why = why)?
   end
   result.Ok(m.Member)
 end
@@ -186,6 +196,7 @@ end
 
 defn setRoles(r, x)
   (** PUT /auth/members/:id/roles: only the roles that change need the giver to have them. *)
+  sameTenant(x, r)?
   m = memberIn(r)?
   changed = list.Concat([ro for ro in m.Roles if not (ro in x.Roles)], [ro for ro in x.Roles if not (ro in m.Roles)])
   grantable(changed, r)?
@@ -198,14 +209,15 @@ defn setRoles(r, x)
   {User: m.User, Email: u.Email, Name: dict.GetOr("Name", "", u), Roles: x.Roles}
 end
 
-defn removeMember(r)
+defn removeMember(r, x)
   (** DELETE /auth/members/:id: the membership ends, and the sessions of that user in this tenant. *)
+  sameTenant(x, r)?
   m = memberIn(r)?
   grantable(m.Roles, r)?
   if "owner" in m.Roles and owners(r.User.Tenant, r.Db)? <= 1
     return app.Fail(409, "A tenant keeps one owner at least.")
   end
-  data.Write(app.Gone(Member, m.Member, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+  data.Write(list.Append(changedMembers(r.User.Tenant), app.Gone(Member, m.Member, r.Db)?), r.Db, by = r.User.Id, why = r.Why)?
   ended = data.Find(1, s -> {Where: [[s, Session.Member, m.Member]], Give: {Id: s}}, r.Db)?
   EndSessions([s.Id for s in ended], r.User.Id, r.Why, r.Db)?
   note(r, "removed", "$(m.User) left the tenant.", user = r.User.Id, tenant = r.User.Tenant, every = 0)

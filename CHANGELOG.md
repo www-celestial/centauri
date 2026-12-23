@@ -2,6 +2,18 @@
 
 ## 0.6.0 (not released)
 
+### A tab left on another tenant
+
+- Several tabs of a browser share one session: once it enters another tenant, a tab still open on the first one no
+  longer acts in the second. The tag a live screen stamps its actions with (`Who`) and the check of a screen that comes
+  back count the tenant beside the account: an action asked in one tenant is refused (403) in another, and a screen of
+  one is never resumed in the other. An app of a single tenant, or without tenants, keeps the tags it had. In an app of
+  several, the actions a page still had waiting while this version was installed are refused once, to be asked again.
+- `api.Members`, `api.Invite`, `api.SetRoles` and `api.RemoveMember` take the `Tenant` the page is open on, optional: a
+  409 (`Code` `tenant`) when the session is in another one, before anything is read or done. Without it, as before.
+- `auth.Tenant.Round` counts the changes of the memberships of a tenant and of their roles, for who keeps something made
+  of its members.
+
 ### An endpoint that handles repeats itself
 
 - `idempotent = true` on `api.Post`, `api.Put`, `api.Patch` and `api.Delete` (`Idempotent = true` on their labels): the

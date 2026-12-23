@@ -212,7 +212,7 @@ defn adminRoles(r, x)
   if value.Len(x.Roles) == 0
     m = here
     if not value.IsMissing(m)
-      data.Write(app.Gone(Member, m.Member, r.Db)?, r.Db, by = r.User.Id, why = r.Why)?
+      data.Write(list.Append(changedMembers(tenant), app.Gone(Member, m.Member, r.Db)?), r.Db, by = r.User.Id, why = r.Why)?
       EndSessions([s.Id for s in data.Find(1, s -> {Where: [[s, Session.Member, m.Member]], Give: {Id: s}}, r.Db)?], r.User.Id, r.Why, r.Db)?
     end
   else

@@ -45,6 +45,51 @@ defn isKeyWrittenBySignUpInviteAndJoin()
   taken.Error.Status == 409 and value.Len(members(t.Db)) == 4
 end
 
+defn isChangeOfMembersCounted()
+  (** Each change of the members of a tenant, or of their roles, counts one in its Round: a sign-up by an invitation, a
+      join, roles, one taken out; what changes nothing, or another tenant, doesn't. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  round = () -> list.Sum([n for n in [data.Get(auth.Tenant, a.Tenant, t.Db)!.Round] if value.IsSome(n)])
+  bug.Assert(round() == 0, "its first member: $(round())")
+  code = email -> a.Call(api.Invite, {Email: email, Roles: ["member"]})!.Code
+  b = t.SignUp({Email: bo.Email, Password: bo.Password, Name: bo.Name, Invite: code(bo.Email)})?
+  bug.Assert(round() == 1, "a sign-up by an invitation: $(round())")
+  c = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy"})?
+  bug.Assert(round() == 1, "a tenant of his own: $(round())")
+  c.Call(api.Join, {Invite: code("cy@example.com")})?
+  bug.Assert(round() == 2, "a join: $(round())")
+  a.Call(api.SetRoles, {id: b.User, Roles: ["admin"]})?
+  a.Call(api.SetRoles, {id: b.User, Roles: ["admin"]})?
+  bug.Assert(round() == 3, "roles, then the same: $(round())")
+  a.Call(api.RemoveMember, {id: b.User})?
+  round() == 4
+end
+
+defn isTenantNamedHeld()
+  (** Ana is in two tenants, Cy in both: a page of the first, sent with a session in the second, names its tenant in
+      what it asks of the members: refused (409), nothing done nor told. Without a tenant named, all goes on as before. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  cy = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy"})?
+  for tenant in [a.Tenant, b.Tenant]
+    auth.Join(cy.User, tenant, ["member"], 0, "test", t.Db, 0)!
+  end
+  there = value.Len(b.Call(api.Members, {})?.Rows)
+  held = got -> result.IsErr(got) and got.Error.Status == 409 and got.Error.Fields.Code == "tenant"
+  bug.Assert(held(b.Call(api.Members, {Tenant: a.Tenant})), "the list")
+  bug.Assert(held(b.Call(api.Invite, {Email: "di@example.com", Roles: ["member"], Tenant: a.Tenant})), "an invitation")
+  bug.Assert(held(b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Tenant: a.Tenant})), "roles")
+  bug.Assert(held(b.Call(api.RemoveMember, {id: cy.User, Tenant: a.Tenant})), "one taken out")
+  bug.Assert(value.Len(b.Call(api.Members, {Tenant: b.Tenant})?.Rows) == there and there == 2, "nobody left")
+  b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Tenant: b.Tenant})?
+  b.Call(api.Invite, {Email: "di@example.com", Roles: ["member"]})?
+  b.Call(api.RemoveMember, {id: cy.User})?
+  bug.Assert(t.Raw("GET", "/auth/members?Other=1", headers = [{Name: "cookie", Value: b.Cookie}]).Status == 200, "a query of before")
+  value.Len(b.Call(api.Members, {})?.Rows) == 1
+end
+
 defn isKeyWrittenInASingleTenant()
   t = apptest.Start(App, settings = {Tenancy: "single"})?
   t.SignUp(ana)?

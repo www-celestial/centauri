@@ -425,6 +425,9 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     ops = list.Concat(ops, app.Facts(Tenant, tenant, newTenant))
   end
   ops = list.Concat(ops, app.Facts(Member, data.New(1), memberFields(user, tenant, roles, now)))
+  if not made
+    ops = list.Append(changedMembers(tenant), ops)
+  end
   required = s.EmailCheck == "required" and not checked
   stepFirst = not required and s.TwoFactor != "off" and asked(app.Expand(roles, env.Roles), false, s)
   session = NewSession(user, data.New(1), tenant, r, env, thing = 2)

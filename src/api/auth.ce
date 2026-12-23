@@ -66,21 +66,26 @@ Challenge = Get("/auth/challenge", out = check.Record({Challenge: check.Text(0, 
 (** A member of a tenant: the user and his roles there. *)
 MemberRow = check.Record({User: check.Id(), Email: check.Email(), Name: check.Text(0, 120), Roles: check.List(check.Text(1, 40), 0, 40)})
 
-(** The members of the tenant of the session, for its admins. *)
-Members = Get("/auth/members", out = Page(MemberRow, 50), role = "admin", about = "The members of this tenant.")
+(* The tenant a page asks for, on the four endpoints of its members: another tab may have moved the session into another
+   one since the page opened. When it is given and isn't the session's, a 409 (Code "tenant"), and nothing is done. *)
+named = {Tenant: check.Id(optional = true)}
+
+(** The members of the tenant of the session, for its admins; Tenant, the one the page is open on, refused when the
+    session left it. *)
+Members = Get("/auth/members", query = check.Record(named), out = Page(MemberRow, 50), role = "admin", about = "The members of this tenant.")
 
 (** An invitation to the tenant of the session, with roles: its code comes back once (only its hash is kept), and
     lasts the setting InviteTime. With Mail, a job makes the code and mails its link (InvitePage) instead, and the
-    answer is a 202 without a code: the code is then in no answer and in no database. *)
-Invite = Post("/auth/invites", body = check.Record({Email: check.Email(), Roles: check.List(check.Text(1, 40), 1, 20), Mail: check.Bool(optional = true, default = false)}),
-  out = check.Record({Code: check.Text(1, 200, optional = true), Ends: check.Time(optional = true)}), role = "admin", about = "Invites someone to this tenant.")
+    answer is a 202 without a code: the code is then in no answer and in no database. Tenant as in Members. *)
+Invite = Post("/auth/invites", body = check.Record({Email: check.Email(), Roles: check.List(check.Text(1, 40), 1, 20), Mail: check.Bool(optional = true, default = false),
+  Tenant: check.Id(optional = true)}), out = check.Record({Code: check.Text(1, 200, optional = true), Ends: check.Time(optional = true)}), role = "admin", about = "Invites someone to this tenant.")
 
-(** The roles of a member of the tenant of the session; only an owner gives or takes the role owner. *)
-SetRoles = Put("/auth/members/:id/roles", body = check.Record({Roles: check.List(check.Text(1, 40), 0, 20)}), out = MemberRow,
+(** The roles of a member of the tenant of the session; only an owner gives or takes the role owner. Tenant as in Members. *)
+SetRoles = Put("/auth/members/:id/roles", body = check.Record({Roles: check.List(check.Text(1, 40), 0, 20), Tenant: check.Id(optional = true)}), out = MemberRow,
   role = "admin", about = "Sets the roles of a member of this tenant.")
 
-(** A member leaves the tenant of the session: his membership and its sessions end. *)
-RemoveMember = Delete("/auth/members/:id", role = "admin", about = "Takes a member out of this tenant.")
+(** A member leaves the tenant of the session: his membership and its sessions end. Tenant as in Members. *)
+RemoveMember = Delete("/auth/members/:id", query = check.Record(named), role = "admin", about = "Takes a member out of this tenant.")
 
 (** An invitation taken by a user who has an account already: he becomes a member of its tenant, with its roles, and
     his session enters it. *)

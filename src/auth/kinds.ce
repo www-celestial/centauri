@@ -16,9 +16,13 @@ User = app.Kind("centauri_user", {Email: data.Text(unique = true), Name: data.Te
     Key, unique, for the one tenant of a single-tenant app ("single"). When each tenant has its own database
     (APP_TENANT_DATABASES=own): Database, the URL of its own; State, making (its database being made), ready or moving;
     Schema, the name of the last of the tenants' migrations its database ran; and WakeAt, when its first job is due while its
-    database is closed. *)
+    database is closed. Round counts the changes of its memberships and of their roles, one more in the group of each
+    (missing before the first): who keeps something made of the members reads this number, and not them all, to know
+    that they are the same (the erasure of an account counts none: its id never comes back). *)
 Tenant = app.Kind("centauri_tenant", {Name: data.Text(), Search: data.Text(), Created: data.Date(), Owner: data.Link(),
-  Key: data.Text(unique = true), Database: data.Text(), State: data.Text(), Schema: data.Text(), WakeAt: data.Date()})
+  Key: data.Text(unique = true), Database: data.Text(), State: data.Text(), Schema: data.Text(), WakeAt: data.Date(), Round: data.Int()})
+
+changedMembers(tenant) = data.Incr(tenant, Tenant.Round)   (* The operation of every group that changes the memberships of a tenant. *)
 
 (* The Key of the membership of a user in a tenant. *)
 memberKey(user, tenant) = "$user/$tenant"

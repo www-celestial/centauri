@@ -106,9 +106,10 @@ its key, which runs it once whatever happened before:
 ## 4. The same account, from any address
 
 A phone that goes from wifi to 4G comes back from another address: the screen is the page's all the same, since the
-app checks the account and the shows, not the address (`isResumedFromANewAddress`). The other way round, a token is no
+app checks the account, its tenant and the shows, not the address (`isResumedFromANewAddress`). The other way round, a token is no
 key: the token of another account's screen, or of another list of shows, gets a screen of its own, and the screen of
-the token goes on (`isScreenOfAnotherAccountNotResumed`).
+the token goes on (`isScreenOfAnotherAccountNotResumed`). So does the token of a screen of another tenant of the
+same account (`isScreenOfAnotherTenantNotResumed`).
 
 The key of an action is the **account's**, not the session's (`APP_IDEMPOTENCY_SCOPE=account`): when the session
 ended during the break and the accountant signs in again, a payment whose answer the break lost gets its first answer,
@@ -121,9 +122,11 @@ go = () -> signingIn(email, password, said, step, done = done)
 ```
 
 And the next person at the same browser never sends the first one's actions: each screen tells its page a tag of its
-account (`Who`, a BLAKE2b of the account under the app's keys, which names no one); the page stamps each action with
-it, drops those of another account when it comes back signed in as someone else, and the app refuses an action whose
-tag isn't its screen's, a 403 (`isScreenOfAnotherAccountNotResumed`).
+account and of the tenant it is in (`Who`, a BLAKE2b under the app's keys, which names no one); the page stamps each action with
+it, drops those of another account when it comes back signed in as someone else or in another tenant,
+and the app refuses an action whose tag isn't its screen's, a 403 (`isScreenOfAnotherAccountNotResumed`,
+`isScreenOfAnotherTenantNotResumed`). An app of a single tenant (`APP_TENANCY=single`) has the account alone in the tag.
+A page that sends again by itself what it kept should name the tenant in the request too, and its endpoint check it.
 
 ## 5. A change over a change
 

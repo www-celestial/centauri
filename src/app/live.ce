@@ -7,11 +7,11 @@
    transports). A sign-out, a session that ends, a role taken away end the screens of the session.
 
    A break of the connection is no end (std/live's version 2): the screen is kept ResumeTime seconds and ResumeBytes
-   of frames, for the page that comes back with its token, the same account and the same shows, from any address; each
+   of frames, for the page that comes back with its token, the same account in the same tenant and the same shows, from any address; each
    action carries the key the page made when it was asked, the Idempotency-Key of its request, so that one sent again
    after a break runs once, and the values the page saw (Base, the header Centauri-Base) for app.Unchanged; an action
-   stamped with another account (Who) is refused, so that the next user of a browser never sends the actions of the
-   one before. The page gets its settings (the outbox, the delays) with its screen. *)
+   stamped with another account or another tenant (Who) is refused, so that the next user of a browser never sends the
+   actions of the one before, nor a tab what it wrote in one tenant into the next. The page gets its settings (the outbox, the delays) with its screen. *)
 use src/app/data
 use src/api
 use std/check
@@ -301,15 +301,20 @@ defn userOf(req, env)
 end
 
 defn sameScreen(old, new, env)
-  (** Is the page that comes back with a screen's token the screen's own: the same account, signed in still, and the
-      same shows? Its address may have changed (wifi to 4G), its cookie too. *)
+  (** Is the page that comes back with a screen's token the screen's own: the same account, signed in still, in the same
+      tenant, and the same shows? Its address may have changed (wifi to 4G), its cookie too. *)
   a = userOf(old, env)
   b = userOf(new, env)
-  value.IsSome(a) and value.IsSome(b) and a.Id == b.Id and value.Equal(dict.Get("shows", dict.GetOr("Query", {}, old)), dict.Get("shows", dict.GetOr("Query", {}, new)))
+  value.IsSome(a) and value.IsSome(b) and a.Id == b.Id and value.Equal(dict.Get("Tenant", a), dict.Get("Tenant", b)) and value.Equal(dict.Get("shows", dict.GetOr("Query", {}, old)), dict.Get("shows", dict.GetOr("Query", {}, new)))
 end
 
 defn whoOf(req, env)
-  (** The account of a screen, as its page stamps its actions: a tag that tells two accounts apart and names neither. *)
+  (** The account of a screen and the tenant it is in, as its page stamps its actions: a tag that tells two accounts, or
+      two tenants of one, apart and names none. Without a tenant, or in an app of a single one, the account alone. *)
   u = userOf(req, env)
-  if value.IsMissing(u) missing else text.ByteSlice(1, 32, encode.Hex(crypto.Blake2b("centauri who\n$(u.Id)", env.Keys))) end
+  if value.IsMissing(u)
+    return missing
+  end
+  tenant = if dict.Get("Tenancy", env.Settings) == "single" missing else dict.Get("Tenant", u) end
+  text.ByteSlice(1, 32, encode.Hex(crypto.Blake2b("centauri who\n$(u.Id)$(if value.IsSome(tenant) "\n$tenant" else "" end)", env.Keys)))
 end

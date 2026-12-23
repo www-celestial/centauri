@@ -200,6 +200,33 @@ defn isScreenOfAnotherAccountNotResumed()
   got[1].Err.Status == 403 and value.Len(notes(db)) == 0 and mine.Hello.Resumed == true
 end
 
+defn isScreenOfAnotherTenantNotResumed()
+  (** Ana is in two tenants, a tab open in the first; the browser's session is then one in the second (she signed in
+      there): the tab comes back with its token and gets a new screen, another who; an action stamped with the who of
+      before is refused (403), never run in the second. In an app of a single tenant the who is the one it always was. *)
+  db = data.Fork(data.Empty, App.Kinds)!
+  one = served(db)
+  ana = signUp(one.Port, "ana@example.com")
+  bo = signUp(one.Port, "bo@example.com")
+  me = c -> json.Parse(http.Fetch("http://localhost:$(one.Port)/auth/me", headers = [{Name: "host", Value: "localhost:$(one.Port)"}, {Name: "cookie", Value: c}])!.Body)!
+  there = me(bo).Tenant
+  auth.Join(me(ana).User, there, ["member"], 0, "test", one.Env.Db, one.Env.Now())!
+  s = screen(one.Port, ana)?
+  ws.Close(s.Conn)
+  entry = post(one.Port, "/auth/signin", {Email: "ana@example.com", Password: "correct horse 12", Tenant: there})
+  second = text.Split(";", http.HeaderValue("set-cookie", entry.Headers))[1]
+  bug.Assert(me(second).Tenant == there and me(ana).Tenant != there, "two sessions, two tenants")
+  back = screen(one.Port, second, token = s.Hello.Token)?
+  bug.Assert(back.Hello.Resumed == false and back.Hello.Who != s.Hello.Who, "a screen of the second tenant: $(back.Hello)")
+  act(back.Conn, 1, "POST /notes", {Text: "of the first"}, key = "k-a", who = s.Hello.Who)
+  got = acks(back.Conn, 1)
+  ws.Close(back.Conn)
+  bug.Assert(got[1].Err.Status == 403 and value.Len(notes(db)) == 0, "never run in the second: $got")
+  mine = screen(one.Port, ana, token = s.Hello.Token)?
+  ws.Close(mine.Conn)
+  mine.Hello.Resumed == true
+end
+
 defn isResumedFromANewAddress()
   (** The page's address changes between two connections (wifi to 4G, behind a proxy the app trusts): the same
       session, the same screen, resumed. *)
