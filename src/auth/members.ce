@@ -14,8 +14,9 @@ use std/result
 use std/value
 
 defn sameTenant(x, r)
-  (** An Ok when what the page asks, x, names no tenant, or the session's; else a 409, before anything is read or done:
-      the page is open on another tenant than the one the session is in now. *)
+  (** An Ok when what the page asks, x, names no tenant, or the session's, and no other user (sameUser); else a 409,
+      before anything is read or done: the page is open on another tenant than the one the session is in now. *)
+  sameUser(x, r)?
   other = value.IsDict(x) and value.IsSome(dict.Get("Tenant", x)) and x.Tenant != r.User.Tenant
   if other app.Fail(409, "This page is open on another tenant than your session.", fields = {Code: "tenant"}) else result.Ok(true) end
 end
@@ -180,6 +181,7 @@ end
 defn joining(r, x)
   (** POST /auth/join: the invitation of a code for the user's e-mail; his session enters its tenant. A member
       already there keeps every role they have and gains those of the invitation they lack. *)
+  sameUser(x, r)?
   inv = invitation(x.Invite, r.User.Email, r.Env)?
   Join(r.User.Id, inv.Tenant, keptWith(r.User.Id, inv.Tenant, inv.Roles, r.Env.Db)?, r.User.Id, r.Why, r.Env.Db, r.Now)?
   data.Write(inv.Gone, r.Env.Db, by = r.User.Id, why = r.Why)?

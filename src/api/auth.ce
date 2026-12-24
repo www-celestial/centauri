@@ -34,11 +34,16 @@ SignUp = SignUpOf({})
 SignIn = Post("/auth/signin", body = check.Record({Email: check.Email(), Password: check.Secret(1, 128), Tenant: check.Id(optional = true),
   Proof: check.Text(1, 400, optional = true)}), out = Account, role = Public, about = "Signs in: a session cookie comes back.")
 
-(** Signing out: the session of the cookie ends. *)
-SignOut = Post("/auth/signout", role = Signed, about = "Ends this session.")
+(* Who a page is open for, on what the signed-in user does to his own account or as himself: in another tab of the browser
+   somebody else may have signed in since. When User is given and isn't the session's, a 409 (Code "user"), and nothing is done;
+   without it, as before. *)
+by = {User: check.Id(optional = true)}
 
-(** Signing out everywhere: every session of the user ends, this one too. *)
-SignOutAll = Post("/auth/signout-all", role = Signed, about = "Ends every session of the user.")
+(** Signing out: the session of the cookie ends; User, whom the page is open for, refused when the session is another's. *)
+SignOut = Post("/auth/signout", query = check.Record(by), role = Signed, about = "Ends this session.")
+
+(** Signing out everywhere: every session of the user ends, this one too. User as in SignOut. *)
+SignOutAll = Post("/auth/signout-all", query = check.Record(by), role = Signed, about = "Ends every session of the user.")
 
 (** Who is signed in. *)
 Me = Get("/auth/me", out = Account, role = Signed, about = "The account of this session.")
@@ -53,8 +58,8 @@ Sessions = Get("/auth/sessions", out = check.List(SessionRow, 0, 1000), role = S
 (** Ends one of the user's sessions, by its id. *)
 EndSession = Delete("/auth/sessions/:id", role = Signed, about = "Ends one of the user's sessions.")
 
-(** A new password: the old one must be given, and every other session of the user ends. *)
-ChangePassword = Post("/auth/password", body = check.Record({Old: check.Secret(1, 128), New: Password}), role = Signed,
+(** A new password: the old one must be given, and every other session of the user ends. User as in SignOut. *)
+ChangePassword = Post("/auth/password", body = check.Record(dict.Merge(by, {Old: check.Secret(1, 128), New: Password})), role = Signed,
   about = "Changes the password; the user's other sessions end.")
 
 (** A challenge of proof of work, for signing up and in when the server is under attack: Bits 0 when none is asked.
@@ -68,36 +73,36 @@ MemberRow = check.Record({User: check.Id(), Email: check.Email(), Name: check.Te
 
 (* The tenant a page asks for, on the four endpoints of its members: another tab may have moved the session into another
    one since the page opened. When it is given and isn't the session's, a 409 (Code "tenant"), and nothing is done. *)
-named = {Tenant: check.Id(optional = true)}
+named = dict.Merge(by, {Tenant: check.Id(optional = true)})
 
 (** The members of the tenant of the session, for its admins; Tenant, the one the page is open on, refused when the
-    session left it. *)
+    session left it; User as in SignOut. *)
 Members = Get("/auth/members", query = check.Record(named), out = Page(MemberRow, 50), role = "admin", about = "The members of this tenant.")
 
 (** An invitation to the tenant of the session, with roles: its code comes back once (only its hash is kept), and
     lasts the setting InviteTime. With Mail, a job makes the code and mails its link (InvitePage) instead, and the
-    answer is a 202 without a code: the code is then in no answer and in no database. Tenant as in Members. *)
+    answer is a 202 without a code: the code is then in no answer and in no database. Tenant and User as in Members. *)
 Invite = Post("/auth/invites", body = check.Record({Email: check.Email(), Roles: check.List(check.Text(1, 40), 1, 20), Mail: check.Bool(optional = true, default = false),
-  Tenant: check.Id(optional = true)}), out = check.Record({Code: check.Text(1, 200, optional = true), Ends: check.Time(optional = true)}), role = "admin", about = "Invites someone to this tenant.")
+  Tenant: check.Id(optional = true), User: check.Id(optional = true)}), out = check.Record({Code: check.Text(1, 200, optional = true), Ends: check.Time(optional = true)}), role = "admin", about = "Invites someone to this tenant.")
 
-(** The roles of a member of the tenant of the session; only an owner gives or takes the role owner. Tenant as in Members. *)
-SetRoles = Put("/auth/members/:id/roles", body = check.Record({Roles: check.List(check.Text(1, 40), 0, 20), Tenant: check.Id(optional = true)}), out = MemberRow,
+(** The roles of a member of the tenant of the session; only an owner gives or takes the role owner. Tenant and User as in Members. *)
+SetRoles = Put("/auth/members/:id/roles", body = check.Record({Roles: check.List(check.Text(1, 40), 0, 20), Tenant: check.Id(optional = true), User: check.Id(optional = true)}), out = MemberRow,
   role = "admin", about = "Sets the roles of a member of this tenant.")
 
-(** A member leaves the tenant of the session: his membership and its sessions end. Tenant as in Members. *)
+(** A member leaves the tenant of the session: his membership and its sessions end. Tenant and User as in Members. *)
 RemoveMember = Delete("/auth/members/:id", query = check.Record(named), role = "admin", about = "Takes a member out of this tenant.")
 
 (** An invitation taken by a user who has an account already: he becomes a member of its tenant, with its roles, and
-    his session enters it. *)
-Join = Post("/auth/join", body = check.Record({Invite: check.Text(1, 200)}), out = Account, role = Signed,
+    his session enters it. User as in SignOut. *)
+Join = Post("/auth/join", body = check.Record(dict.Merge(by, {Invite: check.Text(1, 200)})), out = Account, role = Signed,
   about = "Takes an invitation: the user joins its tenant.")
 
 (** The tenants of the user, with his roles in each. *)
 MyTenants = Get("/auth/tenants", out = check.List(check.Record({Tenant: check.Id(), Name: check.Text(0, 120),
   Roles: check.List(check.Text(1, 40), 0, 40)}), 0, 1000), role = Signed, about = "The tenants of the user.")
 
-(** Moves the session into another tenant of the user: its secret changes, as at signing in. *)
-SwitchTenant = Post("/auth/tenant", body = check.Record({Tenant: check.Id()}), out = Account, role = Signed,
+(** Moves the session into another tenant of the user: its secret changes, as at signing in. User as in SignOut. *)
+SwitchTenant = Post("/auth/tenant", body = check.Record(dict.Merge(by, {Tenant: check.Id()})), out = Account, role = Signed,
   about = "Enters another tenant of the user.")
 
 (** The check of an e-mail address: the code of the link of the mail sent at sign-up (the setting EmailCheck), which
@@ -120,8 +125,8 @@ Reset = Post("/auth/reset", body = check.Record({Code: check.Text(1, 200), Passw
   about = "Sets a new password by the code of its mail, ends every session, and signs in.")
 
 (** The language of the user: one of the app's (the setting Langs), which his mails, the errors of the server and
-    the pages then speak; "" goes back to his browser's. *)
-SetLang = Put("/auth/lang", body = check.Record({Lang: check.Text(0, 35)}), out = Account, role = Signed,
+    the pages then speak; "" goes back to his browser's. User as in SignOut. *)
+SetLang = Put("/auth/lang", body = check.Record(dict.Merge(by, {Lang: check.Text(0, 35)})), out = Account, role = Signed,
   about = "Sets the language of the user.")
 
 (** The endpoints of the accounts, in their order. *)

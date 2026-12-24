@@ -86,6 +86,7 @@ Centauri = Catalog("fr", [
   ["The tenant is being made: try again.", "L’espace est en cours de création : réessayez."],
   ["This invitation is not yours, or it has ended.", "Cette invitation n’est pas la vôtre, ou elle a expiré."],
   ["This page is open on another tenant than your session.", "Cette page est ouverte sur un autre espace que celui de votre session."],
+  ["This page is open for another user than the one signed in.", "Cette page est ouverte pour un autre compte que celui qui est connecté."],
   ["You are no member of this tenant.", "Vous n’êtes pas membre de cet espace."],
   ["Check your e-mail address first: open the link of the mail we sent you.", "Vérifiez d’abord votre adresse e-mail : ouvrez le lien du message que nous vous avons envoyé."],
   ["This link is not valid, or it has ended: ask for a new one.", "Ce lien n’est pas valide, ou il a expiré : demandez-en un nouveau."],

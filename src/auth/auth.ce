@@ -287,6 +287,7 @@ end
 
 defn setLang(r, x)
   (** PUT /auth/lang: one of the app's languages, or "" for none (the browser's). *)
+  sameUser(x, r)?
   if x.Lang != "" and not (x.Lang in r.Env.Words.Langs)
     return app.Fail(422, "Check the fields.", fields = {Lang: "One of: $(text.Join(", ", r.Env.Words.Langs))."})
   end
@@ -650,14 +651,16 @@ defn opened(user, m, r, kind)
   app.Reply(out, headers = [Cookie(session.Value(done.Things[1]), env, r.Settings.SessionMax)])
 end
 
-defn signingOut(r)
+defn signingOut(r, x)
   (** POST /auth/signout: the session ends, and its cookie. *)
+  sameUser(x, r)?
   EndSessions([r.User.Session], r.User.Id, r.Why, r.Env.Db)?
   app.Reply(missing, headers = [Cookie("", r.Env, 0)])
 end
 
-defn signingOutAll(r)
+defn signingOutAll(r, x)
   (** POST /auth/signout-all: every session of the user ends. *)
+  sameUser(x, r)?
   EndSessions([x.Id for x in SessionsOf(r.User.Id, r.Env.Db)?], r.User.Id, r.Why, r.Env.Db)?
   note(r, "signout-all", "Every session ended.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
   app.Reply(missing, headers = [Cookie("", r.Env, 0)])
@@ -692,6 +695,7 @@ end
 defn changePassword(r, x)
   (** POST /auth/password: the old password checked, the new one checked against the leaked ones and hashed, the
       user's other sessions ended, and the notice of the change mailed to him. *)
+  sameUser(x, r)?
   env = r.Env
   if r.Settings.Passwords == "off"
     return app.Fail(403, "Signing in with a password is off: use a passkey or a provider.")
@@ -726,6 +730,7 @@ end
 
 defn switchTenant(r, x)
   (** POST /auth/tenant: a new session in another tenant of the user; this one ends. *)
+  sameUser(x, r)?
   m = membershipOf(r.User.Id, x.Tenant, r.Db)?
   if value.IsMissing(m)
     return app.Fail(403, "You are no member of this tenant.")

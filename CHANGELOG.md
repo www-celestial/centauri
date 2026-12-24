@@ -11,6 +11,10 @@
   several, the actions a page still had waiting while this version was installed are refused once, to be asked again.
 - `api.Members`, `api.Invite`, `api.SetRoles` and `api.RemoveMember` take the `Tenant` the page is open on, optional: a
   409 (`Code` `tenant`) when the session is in another one, before anything is read or done. Without it, as before.
+- What the signed-in user does to his account, or as himself, takes the `User` the page is open for, optional:
+  `api.EditProfile` (and `EditProfileOf`), `ChangePassword`, `SetLang`, `SwitchTenant`, `Join`, the four endpoints of the members
+  above, and in their query `SignOut` and `SignOutAll`. A 409 (`Code` `user`) when somebody else signed in in the same browser
+  meanwhile, before anything is read or done. Without it, as before.
 - `auth.Tenant.Round` counts the changes of the memberships of a tenant and of their roles, for who keeps something made
   of its members.
 

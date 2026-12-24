@@ -126,7 +126,7 @@ account and of the tenant it is in (`Who`, a BLAKE2b under the app's keys, which
 it, drops those of another account when it comes back signed in as someone else or in another tenant,
 and the app refuses an action whose tag isn't its screen's, a 403 (`isScreenOfAnotherAccountNotResumed`,
 `isScreenOfAnotherTenantNotResumed`). An app of a single tenant (`APP_TENANCY=single`) has the account alone in the tag.
-A page that sends again by itself what it kept should name the tenant in the request too, and its endpoint check it.
+A page that sends again by itself what it kept should name the user and the tenant in the request too, and its endpoint check them.
 
 ## 5. A change over a change
 

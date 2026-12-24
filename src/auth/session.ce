@@ -40,6 +40,13 @@ defn parts(raw)
   if value.IsMissing(id) missing else {Id: id, Secret: cut[2]} end
 end
 
+defn sameUser(x, r)
+  (** An Ok when what the page asks, x, names no User, or the session's; else a 409, before anything is read or done: the page is
+      open for another user than the one signed in now. *)
+  other = value.IsDict(x) and value.IsSome(dict.Get("User", x)) and x.User != r.User.Id
+  if other app.Fail(409, "This page is open for another user than the one signed in.", fields = {Code: "user"}) else result.Ok(true) end
+end
+
 defn NewSession(user, member, tenant, req, env, thing = 1)
   (** A new session: {Ops, Value}, the operations that make it, its thing New(thing) of the group, and the value of
       its cookie as a function of the session's id once the group wrote it. *)

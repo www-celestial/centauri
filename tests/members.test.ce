@@ -8,6 +8,7 @@ use src/app
 use src/apptest
 use src/auth
 use std/bug
+use std/check
 use std/dict
 use std/fiber
 use std/list
@@ -102,6 +103,32 @@ defn isTenantNamedHeld()
   value.Len(b.Call(api.Members, {})?.Rows) == 1
 end
 
+defn isUserNamedHeld()
+  (** Ana's page, sent with the session of Bo, who signed in in the same browser: what names Ana is refused (409, Code "user"),
+      and nothing of Bo's changes: his name, his language, his password, his sessions, his tenant, those he runs. With his own name, or
+      without any, all goes on as before. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  cy = t.SignUp({Email: "cy@example.com", Password: "a third long secret", Name: "Cy"})?
+  auth.Join(cy.User, b.Tenant, ["member"], 0, "test", t.Db, 0)!
+  auth.Join(b.User, a.Tenant, ["member"], 0, "test", t.Db, 0)!
+  code = a.Call(api.Invite, {Email: bo.Email, Roles: ["admin"]})!.Code
+  asks = [[api.EditProfile, {Name: "Ana Martin"}], [api.SetLang, {Lang: ""}], [api.ChangePassword, {Old: bo.Password, New: "another long secret 9"}], [api.Members, {}],
+    [api.Invite, {Email: "di@example.com", Roles: ["member"]}], [api.SetRoles, {id: cy.User, Roles: ["admin"]}], [api.RemoveMember, {id: cy.User}], [api.Join, {Invite: code}],
+    [api.SwitchTenant, {Tenant: a.Tenant}], [api.SignOut, {}], [api.SignOutAll, {}]]
+  before = [data.Get(auth.User, b.User, t.Db)!, b.Call(api.Members, {})!.Rows, b.Call(api.MyTenants)!]
+  for x in asks
+    got = b.Call(x[1], dict.Put("User", a.User, x[2]))
+    bug.Assert(result.IsErr(got) and got.Error.Status == 409 and got.Error.Fields.Code == "user", "$(x[1].Name): $got")
+  end
+  bug.Assert(value.Equal([data.Get(auth.User, b.User, t.Db)!, b.Call(api.Members, {})!.Rows, b.Call(api.MyTenants)!], before), "nothing of his changed")
+  bug.Assert(b.Call(api.EditProfile, {Name: "Bo B", User: b.User})!.Name == "Bo B" and b.Call(api.EditProfile, {Name: "Bo C"})!.Name == "Bo C")
+  b.Call(api.ChangePassword, {Old: bo.Password, New: "another long secret 9", User: b.User})!
+  b.Call(api.SignOutAll, {User: b.User})!
+  result.IsErr(b.Call(api.Me))
+end
+
 defn isKeyWrittenInASingleTenant()
   t = apptest.Start(App, settings = {Tenancy: "single"})?
   t.SignUp(ana)?
@@ -171,4 +198,16 @@ defn isKeyFollowingAMove()
   had = [m for m in members(to) if not value.IsMissing(m.Key)]
   bug.Assert(value.Len(members(to)) == 102 and value.IsMissing(list.IndexOf(old.Tenant, [m.Tenant for m in members(to)])), "new ids: $(old.Tenant) $(had)")
   value.Len(had) == 1 and value.Len(byKey(had[1].User, had[1].Tenant, to)) == 1
+end
+
+Person = app.Kind("person", {User: data.Text()})
+Owned = app.Of([auth.Module(person = Person, profile = api.ProfileOf({User: check.Text(0, 40, optional = true)}), editProfile = api.EditProfileOf({User: check.Text(0, 40, optional = true)})),
+  app.Module("person", kinds = [Person])], name = "owned")
+
+defn isFieldNamedUserKept()
+  (** An app whose people have a field of its own named User goes on changing it: it names nobody there. *)
+  t = apptest.Start(Owned)?
+  a = t.SignUp(ana)?
+  got = a.Call(api.EditProfileOf({User: check.Text(0, 40, optional = true)}), {User: "ana.m"})?
+  got.User == "ana.m"
 end
