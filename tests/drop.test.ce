@@ -14,6 +14,7 @@ use src/client
 use std/bug
 use std/check
 use std/dict
+use std/crypto
 use std/encode
 use std/fiber
 use std/http
@@ -224,7 +225,13 @@ defn isScreenOfAnotherTenantNotResumed()
   bug.Assert(got[1].Err.Status == 403 and value.Len(notes(db)) == 0, "never run in the second: $got")
   mine = screen(one.Port, ana, token = s.Hello.Token)?
   ws.Close(mine.Conn)
-  mine.Hello.Resumed == true
+  bug.Assert(mine.Hello.Resumed == true)
+  alone = served(data.Fork(data.Empty, App.Kinds)!, given = {Tenancy: "single"})
+  di = signUp(alone.Port, "di@example.com")
+  who = json.Parse(http.Fetch("http://localhost:$(alone.Port)/auth/me", headers = [{Name: "host", Value: "localhost:$(alone.Port)"}, {Name: "cookie", Value: di}])!.Body)!.User
+  hers = screen(alone.Port, di)?
+  ws.Close(hers.Conn)
+  hers.Hello.Who == text.ByteSlice(1, 32, encode.Hex(crypto.Blake2b("centauri who\n$who", alone.Env.Keys)))   (* the account alone, as always *)
 end
 
 defn isResumedFromANewAddress()

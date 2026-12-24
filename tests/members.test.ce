@@ -8,6 +8,7 @@ use src/app
 use src/apptest
 use src/auth
 use std/bug
+use std/dict
 use std/fiber
 use std/list
 use std/result
@@ -63,7 +64,18 @@ defn isChangeOfMembersCounted()
   a.Call(api.SetRoles, {id: b.User, Roles: ["admin"]})?
   bug.Assert(round() == 3, "roles, then the same: $(round())")
   a.Call(api.RemoveMember, {id: b.User})?
-  round() == 4
+  bug.Assert(round() == 4, "one taken out: $(round())")
+  boss = t.Super()?
+  boss.Call(api.AdminRoles, {id: a.Tenant, user: c.User, Roles: ["admin"]})?
+  bug.Assert(round() == 5, "roles by the administration: $(round())")
+  boss.Call(api.AdminRoles, {id: a.Tenant, user: c.User, Roles: []})?
+  bug.Assert(round() == 6, "one taken out by the administration: $(round())")
+  one = apptest.Start(App, settings = {Tenancy: "single"})?
+  first = one.SignUp(ana)?
+  one.SignUp(bo)?
+  among = data.Get(auth.Tenant, first.Tenant, one.Db)!.Round
+  bug.Assert(among == 2, "a sign-up in an app of a single tenant: $among")
+  round() == 6
 end
 
 defn isTenantNamedHeld()
