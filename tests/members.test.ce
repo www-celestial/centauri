@@ -11,8 +11,10 @@ use std/bug
 use std/check
 use std/dict
 use std/fiber
+use std/json
 use std/list
 use std/result
+use std/text
 use std/value
 
 App = app.Of([auth.Module()], name = "members")
@@ -91,12 +93,12 @@ defn isTenantNamedHeld()
   end
   there = value.Len(b.Call(api.Members, {})?.Rows)
   held = got -> result.IsErr(got) and got.Error.Status == 409 and got.Error.Fields.Code == "tenant"
-  bug.Assert(held(b.Call(api.Members, {Tenant: a.Tenant})), "the list")
-  bug.Assert(held(b.Call(api.Invite, {Email: "di@example.com", Roles: ["member"], Tenant: a.Tenant})), "an invitation")
-  bug.Assert(held(b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Tenant: a.Tenant})), "roles")
-  bug.Assert(held(b.Call(api.RemoveMember, {id: cy.User, Tenant: a.Tenant})), "one taken out")
-  bug.Assert(value.Len(b.Call(api.Members, {Tenant: b.Tenant})?.Rows) == there and there == 2, "nobody left")
-  b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Tenant: b.Tenant})?
+  bug.Assert(held(b.Call(api.Members, {Space: a.Tenant})), "the list")
+  bug.Assert(held(b.Call(api.Invite, {Email: "di@example.com", Roles: ["member"], Space: a.Tenant})), "an invitation")
+  bug.Assert(held(b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Space: a.Tenant})), "roles")
+  bug.Assert(held(b.Call(api.RemoveMember, {id: cy.User, Space: a.Tenant})), "one taken out")
+  bug.Assert(value.Len(b.Call(api.Members, {Space: b.Tenant})?.Rows) == there and there == 2, "nobody left")
+  b.Call(api.SetRoles, {id: cy.User, Roles: ["admin"], Space: b.Tenant})?
   b.Call(api.Invite, {Email: "di@example.com", Roles: ["member"]})?
   b.Call(api.RemoveMember, {id: cy.User})?
   bug.Assert(t.Raw("GET", "/auth/members?Other=1", headers = [{Name: "cookie", Value: b.Cookie}]).Status == 200, "a query of before")
@@ -119,13 +121,13 @@ defn isUserNamedHeld()
     [api.SwitchTenant, {Tenant: a.Tenant}], [api.SignOut, {}], [api.SignOutAll, {}]]
   before = [data.Get(auth.User, b.User, t.Db)!, b.Call(api.Members, {})!.Rows, b.Call(api.MyTenants)!]
   for x in asks
-    got = b.Call(x[1], dict.Put("User", a.User, x[2]))
+    got = b.Call(x[1], dict.Put("Who", a.User, x[2]))
     bug.Assert(result.IsErr(got) and got.Error.Status == 409 and got.Error.Fields.Code == "user", "$(x[1].Name): $got")
   end
   bug.Assert(value.Equal([data.Get(auth.User, b.User, t.Db)!, b.Call(api.Members, {})!.Rows, b.Call(api.MyTenants)!], before), "nothing of his changed")
-  bug.Assert(b.Call(api.EditProfile, {Name: "Bo B", User: b.User})!.Name == "Bo B" and b.Call(api.EditProfile, {Name: "Bo C"})!.Name == "Bo C")
-  b.Call(api.ChangePassword, {Old: bo.Password, New: "another long secret 9", User: b.User})!
-  b.Call(api.SignOutAll, {User: b.User})!
+  bug.Assert(b.Call(api.EditProfile, {Name: "Bo B", Who: b.User})!.Name == "Bo B" and b.Call(api.EditProfile, {Name: "Bo C"})!.Name == "Bo C")
+  b.Call(api.ChangePassword, {Old: bo.Password, New: "another long secret 9", Who: b.User})!
+  b.Call(api.SignOutAll, {Who: b.User})!
   result.IsErr(b.Call(api.Me))
 end
 
@@ -200,14 +202,86 @@ defn isKeyFollowingAMove()
   value.Len(had) == 1 and value.Len(byKey(had[1].User, had[1].Tenant, to)) == 1
 end
 
-Person = app.Kind("person", {User: data.Text()})
-Owned = app.Of([auth.Module(person = Person, profile = api.ProfileOf({User: check.Text(0, 40, optional = true)}), editProfile = api.EditProfileOf({User: check.Text(0, 40, optional = true)})),
+Person = app.Kind("person", {Who: data.Text()})
+Owned = app.Of([auth.Module(person = Person, profile = api.ProfileOf({Who: check.Text(0, 40, optional = true)}), editProfile = api.EditProfileOf({Who: check.Text(0, 40, optional = true)})),
   app.Module("person", kinds = [Person])], name = "owned")
 
-defn isFieldNamedUserKept()
-  (** An app whose people have a field of its own named User goes on changing it: it names nobody there. *)
+defn isFieldNamedWhoKept()
+  (** An app whose people have a field of its own named Who goes on changing it: it names nobody there. *)
   t = apptest.Start(Owned)?
   a = t.SignUp(ana)?
-  got = a.Call(api.EditProfileOf({User: check.Text(0, 40, optional = true)}), {User: "ana.m"})?
-  got.User == "ana.m"
+  got = a.Call(api.EditProfileOf({Who: check.Text(0, 40, optional = true)}), {Who: "ana.m"})?
+  got.Who == "ana.m"
+end
+
+defn isRowSentBack()
+  (** What Centauri itself answers, sent back as an app of before does: a member's row with its new roles, the roles of a tenant's
+      row, an invitation or an account's change made of them. Those rows name another user (User) or another tenant (Tenant) than the
+      session's, and that never refused anything. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  b = t.SignUp(bo)?
+  auth.Join(b.User, a.Tenant, ["member"], 0, "test", t.Db, 0)!
+  auth.Join(a.User, b.Tenant, ["member"], 0, "test", t.Db, 0)!
+  member = list.FindFirst(m -> m.User == b.User, a.Call(api.Members, {})!.Rows)
+  there = list.FindFirst(m -> m.Tenant == b.Tenant, a.Call(api.MyTenants)!)
+  other = b.Call(api.Me)!
+  cookie = [{Name: "cookie", Value: a.Cookie}, {Name: "content-type", Value: "application/json"}, {Name: "origin", Value: "http://app.test"}]
+  raw = (method, path, x) -> t.Raw(method, path, body = json.Text(x), headers = cookie)
+  sent = [["PUT", "/auth/members/$(b.User)/roles", dict.Put("Roles", ["admin"], member)], ["PUT", "/auth/members/$(b.User)/roles", there],
+    ["POST", "/auth/invites", dict.Put("Email", "di@example.com", there)], ["POST", "/auth/invites", dict.Put("Email", "ed@example.com", member)],
+    ["PATCH", "/auth/profile", dict.Put("Name", "Ana M", member)], ["PATCH", "/auth/profile", dict.Put("Name", "Ana M", other)], ["PUT", "/auth/lang", dict.Put("Lang", "", other)],
+    ["POST", "/auth/password", dict.Merge(other, {Old: ana.Password, New: "another long secret 9"})]]
+  for x in sent
+    got = raw(x[1], x[2], x[3])
+    bug.Assert(got.Status < 300, "$(x[1]) $(x[2]) $(json.Text(x[3])): $(got.Status) $(got.Body)")
+  end
+  gone = raw("DELETE", "/auth/members/$(b.User)?User=$(b.User)&Tenant=$(b.Tenant)", {})
+  bug.Assert(gone.Status < 300, "taken out: $(gone.Status) $(gone.Body)")
+  out = t.Raw("POST", "/auth/signout?User=$(b.User)", headers = cookie)
+  bug.Assert(out.Status < 300, "signed out: $(out.Status) $(out.Body)")
+  true
+end
+
+defn isNameOfNoRow()
+  (** Over every endpoint that takes Who or Space: no record that Centauri answers anywhere carries one of these names in a shape the
+      endpoint would take back, that is with every field it requires and one at least of those it reads. *)
+  surface = apptest.SurfaceOf(App.Endpoints)
+  marks = ["Who", "Space"]
+  rows = list.Flatten([recordsOf(p.Key, p.Value.Out) for p in dict.Pairs(surface)])
+  asked = []
+  for p in dict.Pairs(surface)
+    body = {}
+    for f in dict.Pairs(p.Value.In)
+      if value.Len(text.Split(".", f.Key)) == 2 and not text.Contains("[]", f.Key)
+        body[text.Split(".", f.Key)[2]] = f.Value.Required
+      end
+    end
+    reads = dict.Merge(p.Value.Params, body)
+    if list.Any([m in reads for m in marks])
+      asked = list.Append(p.Key, asked)
+      needs = [k for k in dict.Keys(body) if body[k]]
+      for r in rows
+        carries = list.Any([m in r.Fields and m in reads for m in marks])
+        back = list.All([k in r.Fields for k in needs]) and list.Any([k in reads and not (k in marks) for k in r.Fields])
+        bug.Assert(not (carries and back), "$(p.Key) takes back a record of $(r.From): $(r.Fields)")
+      end
+    end
+  end
+  bug.Assert(value.Len(asked) == 11, "$asked")
+  bug.Assert(value.Len(rows) > 20, "$(value.Len(rows)) records")
+  true
+end
+
+defn recordsOf(name, out)
+  (** The records of an answer, as Surface flattens it, {From, Fields}: one for each path whose fields it names. *)
+  found = {}
+  for path in dict.Keys(out)
+    parts = text.Split(".", path)
+    if value.Len(parts) > 1
+      at = text.Join(".", [parts[k] for k in 1..value.Len(parts) - 1])
+      found[at] = list.Append(parts[value.Len(parts)], dict.GetOr(at, [], found))
+    end
+  end
+  [{From: "$name $(p.Key)", Fields: p.Value} for p in dict.Pairs(found)]
 end

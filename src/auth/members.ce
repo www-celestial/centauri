@@ -14,10 +14,10 @@ use std/result
 use std/value
 
 defn sameTenant(x, r)
-  (** An Ok when what the page asks, x, names no tenant, or the session's, and no other user (sameUser); else a 409,
+  (** An Ok when what the page asks, x, names no tenant (Space), or the session's, and no other user (sameUser); else a 409,
       before anything is read or done: the page is open on another tenant than the one the session is in now. *)
   sameUser(x, r)?
-  other = value.IsDict(x) and value.IsSome(dict.Get("Tenant", x)) and x.Tenant != r.User.Tenant
+  other = value.IsDict(x) and value.IsSome(dict.Get("Space", x)) and x.Space != r.User.Tenant
   if other app.Fail(409, "This page is open on another tenant than your session.", fields = {Code: "tenant"}) else result.Ok(true) end
 end
 

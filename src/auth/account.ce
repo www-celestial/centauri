@@ -183,7 +183,7 @@ end
 defn editingProfile(r, x, person, sensitive)
   (** PATCH /auth/profile: the fields given, Name and Lang on the user and the app's on its person, in one group, each
       Expected as it was (two edits at once: one is refused, 409); a field of sensitive asks a fresh session. *)
-  if value.IsMissing(person) or not dict.Has("User", person.fields)
+  if value.IsMissing(person) or not dict.Has("Who", person.fields)
     sameUser(x, r)?
   end
   given = [p for p in dict.Pairs(x) if not value.IsMissing(p.Value)]

@@ -41,9 +41,9 @@ defn parts(raw)
 end
 
 defn sameUser(x, r)
-  (** An Ok when what the page asks, x, names no User, or the session's; else a 409, before anything is read or done: the page is
+  (** An Ok when what the page asks, x, names no user (Who), or the session's; else a 409, before anything is read or done: the page is
       open for another user than the one signed in now. *)
-  other = value.IsDict(x) and value.IsSome(dict.Get("User", x)) and x.User != r.User.Id
+  other = value.IsDict(x) and value.IsSome(dict.Get("Who", x)) and x.Who != r.User.Id
   if other app.Fail(409, "This page is open for another user than the one signed in.", fields = {Code: "user"}) else result.Ok(true) end
 end
 

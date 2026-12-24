@@ -25,8 +25,8 @@ ProfileChanges = {Name: check.Text(1, 120, optional = true), Lang: check.Text(0,
 ProfileOf(extra) = Get("/auth/profile", out = check.Record(dict.Merge(ProfileFields, extra)), role = Signed, about = "The profile of the user.")
 
 (** The edit of a profile with the app's fields (ProfileOf): a field of the module's sensitive list asks a fresh
-    session (Reauthenticate); a text given empty takes its value away. User, whom the page is open for, refused (409, Code "user") when the
-    session is another's, as in SignOut; an app whose own field is named User keeps it, and has none of this. *)
+    session (Reauthenticate); a text given empty takes its value away. Who, whom the page is open for, refused (409, Code "user") when the
+    session is another's, as in SignOut; an app whose own field is named Who keeps it, and has none of this. *)
 EditProfileOf(extra) = Patch("/auth/profile", body = check.Record(dict.Merge(dict.Merge(by, ProfileChanges), extra)), out = check.Record(dict.Merge(ProfileFields, extra)),
   role = Signed, about = "Changes the profile of the user.")
 

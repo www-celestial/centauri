@@ -9,12 +9,13 @@
   back count the tenant beside the account: an action asked in one tenant is refused (403) in another, and a screen of
   one is never resumed in the other. An app of a single tenant, or without tenants, keeps the tags it had. In an app of
   several, the actions a page still had waiting while this version was installed are refused once, to be asked again.
-- `api.Members`, `api.Invite`, `api.SetRoles` and `api.RemoveMember` take the `Tenant` the page is open on, optional: a
+- `api.Members`, `api.Invite`, `api.SetRoles` and `api.RemoveMember` take `Space`, the id of the tenant the page is open on, optional: a
   409 (`Code` `tenant`) when the session is in another one, before anything is read or done. Without it, as before.
-- What the signed-in user does to his account, or as himself, takes the `User` the page is open for, optional:
+- What the signed-in user does to his account, or as himself, takes `Who`, the id of the user the page is open for, optional:
   `api.EditProfile` (and `EditProfileOf`), `ChangePassword`, `SetLang`, `SwitchTenant`, `Join`, the four endpoints of the members
   above, and in their query `SignOut` and `SignOutAll`. A 409 (`Code` `user`) when somebody else signed in in the same browser
-  meanwhile, before anything is read or done. Without it, as before.
+  meanwhile, before anything is read or done. Without it, as before. No row of Centauri carries these two names where an app could
+  send it back: a member's row (`User`) or a tenant's (`Tenant`) sent back is taken as it was.
 - `auth.Tenant.Round` counts the changes of the memberships of a tenant and of their roles, for who keeps something made
   of its members.
 
