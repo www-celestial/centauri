@@ -1,7 +1,8 @@
 (** The files of Centauri on a real server of Cepheus, which a fork in memory can't show: its vault refuses an owner
     that is no thing of the database, and a fork, which a GET reads in dev, holds no byte of a file. The same app with one
     database for all, then with one for each tenant, its profile "test" (a GET reads a fork, as in dev): files stored,
-    read whole and by ranges, by app.Download and app.Contents; one with an owner of its own; one of nobody; an upload cut
+    read whole and by ranges, by app.Download and app.Contents; one with an owner of its own; a user's, sealed under
+    a thing or under the key of the database; one of nobody; an upload cut
     short that goes on; an image and its variants, those of its job and one made at its first request. A line a check, and
     1 when one fails. Run by tools/files-on-cepheus.sh, which starts the server. *)
 use src/app/data
@@ -46,6 +47,19 @@ defn storedFor(r, file)
   {Id: id}
 end
 
+defn storedUnder(r, file)
+  (** A file of the user's own, sealed for a person of the same database, made here: the person in its name. *)
+  who = data.Insert(Person, {Tenant: r.User.Tenant, Name: "Cy"}, r.Db)?
+  id = app.Store(Scans, file, r, owner = r.User.Id, sealer = who)?
+  {Id: id}
+end
+
+defn storedInBase(r, file)
+  (** A file of the user's own, sealed with the key of the database. *)
+  id = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)?
+  {Id: id}
+end
+
 defn photo(r, file)
   id = images.Store(Photos, file, r)?
   {Id: id}
@@ -60,6 +74,7 @@ end
 made = check.Record({Id: check.Id()})
 Module = app.Module("scans", kinds = [Scans, Person, Photos], serve = [app.Serve(api.Upload("/scans", ["application/pdf"], out = made, role = "member"), stored),
   app.Serve(api.Upload("/persons", ["application/pdf"], out = made, role = "member"), storedFor), app.Serve(api.Upload("/drops/:to", ["application/pdf"], out = made, role = "public"), dropped),
+  app.Serve(api.Upload("/sealed", ["application/pdf"], out = made, role = "member"), storedUnder), app.Serve(api.Upload("/based", ["application/pdf"], out = made, role = "member"), storedInBase),
   app.Serve(api.Upload("/photos", ["image/png"], out = made, role = "member"), photo),
   app.Serve(api.Get("/photos/:id", out = check.Record({Src: check.Text()}), role = "member"), r -> images.Picture(images.Own(Photos, r.Params.id, r)?, r.Env)),
   app.Serve(api.Get("/scans/:id", out = api.File(), role = "member"), r -> app.Download(Scans, r.Params.id, r)),
@@ -119,6 +134,20 @@ defn tried(mode, name)
   out = sent(a, "/persons?name=b.pdf", body)
   got = a.Raw("GET", "/scans/$(idIn(out))")
   all = list.Append(said("$mode: a file of an owner of its own", out.Status == 201 and drained(got) == body, "$(out.Status) $(out.Body)"), all)
+  out = sent(a, "/based?name=d.pdf", body)
+  got = a.Raw("GET", "/scans/$(idIn(out))")
+  all = list.Append(said("$mode: a user's file under the key of the database", out.Status == 201 and drained(got) == body, "$(out.Status) $(out.Body)"), all)
+  out = sent(a, "/sealed?name=e.pdf", "$(body)e")
+  got = a.Raw("GET", "/scans/$(idIn(out))")
+  read = drained(got)
+  all = list.Append(said("$mode: a user's file sealed for a thing", out.Status == 201 and read == "$(body)e", "$(out.Status) $(out.Body)"), all)
+  if out.Status == 201
+    base = t.TenantDb(a)!
+    f = data.Get(Scans, idIn(out), base)!
+    data.Erase(f.Sealer, base, kind = Person)!
+    got = a.Raw("GET", "/scans/$(idIn(out))")
+    all = list.Append(said("$mode: his still, and read no more once the thing is erased", f.Owner == a.User and drained(got) != "$(body)e", "$f $(got.Status)"), all)
+  end
   out = sent(t.Anyone(), "/drops/$(if own a.Tenant else 0 end)?name=c.pdf", body)
   all = list.Append(said("$mode: a file of nobody", out.Status == 201, "$(out.Status) $(out.Body)"), all)
   out = cut(t, a, body, 150000, "k-$tag")

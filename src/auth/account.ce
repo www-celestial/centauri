@@ -412,6 +412,24 @@ defn linked(kind, field, id, db)
   result.Ok([one.Id for one in rows])
 end
 
+defn filesOf(kind, user, home, r)
+  (** The ids of the files of a kind of app's Files that are a user's in r.Db, a database of home ("platform" or
+      "tenant"): those whose Owner he is. In a tenant's own database, only those that have a Sealer: without one, an
+      Owner there is the thing whose key seals the bytes, a local one, whose number may be a user's by chance. *)
+  ids = linked(kind, "Owner", user, r.Db)?
+  if home == "platform" or not ownsDb(r.Env)
+    return result.Ok(ids)
+  end
+  out = []
+  for id in ids
+    f = data.Get(kind, id, r.Db)?
+    if value.IsDict(f) and value.IsSome(dict.Get("Sealer", f))
+      out = list.Append(id, out)
+    end
+  end
+  result.Ok(out)
+end
+
 defn shown(kind, id, db)
   (** A thing as an export gives it: its id and its fields, its secret fields left out; missing when it has none. *)
   t = data.Get(kind, id, db)?
@@ -597,7 +615,7 @@ defn hasOwned(user, mine, home, r)
     end
   end
   for k in r.Env.App.Kinds
-    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env) and value.Len(linked(k, "Owner", user, r.Db)?) > 0
+    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env) and value.Len(filesOf(k, user, home, r)?) > 0
       return result.Ok(true)
     end
   end
@@ -648,7 +666,7 @@ defn owned(user, mine, home, send, r)
   first = true
   for k in r.Env.App.Kinds
     if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env)
-      for id in linked(k, "Owner", user, r.Db)?
+      for id in filesOf(k, user, home, r)?
         f = data.Get(k, id, r.Db)?
         if value.IsDict(f)
           head = json.Text({Kind: fieldOr("name", "", k), Id: id, Name: fieldOr("Name", "", f), Size: fieldOr("Size", 0, f),
@@ -839,7 +857,7 @@ defn erasedIn(user, mine, home, r)
   end
   for k in r.Env.App.Kinds
     if isFiles(k) and homed(k, home, r.Env)
-      for id in linked(k, "Owner", user, r.Db)?
+      for id in filesOf(k, user, home, r)?
         app.EraseFile(k, id, r)?
       end
     end

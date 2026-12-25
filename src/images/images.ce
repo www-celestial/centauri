@@ -522,7 +522,12 @@ defn variant(kind, img, spec, made, r)
   bytes = encoded(spec.Format, one, r.Settings)?
   stem = text.Split(".", img.Name)[1]
   file = app.FileOf(bytes, name = "$stem-$(SpecText(dict.Put("Expires", missing, spec)))", type = image.Mime(spec.Format))
-  got = app.Store(Variant, file, r, owner = if value.Equal(img.Owner, img.Tenant) missing else img.Owner end, fields = {Image: img.Id, Key: key, Width: i.Width, Height: i.Height, Format: spec.Format},
+  (* sealed as its image, and whose it is *)
+  own = dict.Get("Owner", img)
+  sealer = dict.Get("Sealer", img)
+  sealer = if value.IsSome(sealer) and sealer == img.Id 0 else sealer end
+  whose = if value.IsMissing(sealer) and value.Equal(own, dict.Get("Tenant", img)) missing else own end
+  got = app.Store(Variant, file, r, owner = whose, sealer = sealer, fields = {Image: img.Id, Key: key, Width: i.Width, Height: i.Height, Format: spec.Format},
     ops = [data.Expect(img.Id, kind.Hash, img.Hash)])
   if result.IsErr(got) and value.IsDict(got.Error) and dict.Get("Code", got.Error) == "unique"
     again = findVariant(key, r.Db)?

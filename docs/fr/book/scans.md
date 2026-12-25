@@ -101,9 +101,28 @@ du fork, et le code est le même.
 
 Dans [une base à lui](tenants.md), un tenant n'est pas une chose (son numéro y est celui d'une autre, ou de personne) :
 ses fichiers le nomment toujours comme leur `Owner`, et sont scellés avec la clé de cette base, qui part tout entière
-avec lui ; il n'y a alors pas de clé du cabinet à effacer. Un `owner` que donne un handler (`app.Store(Scans, file, r,
-owner = patient)`) est une chose de cette même base, jamais le tenant ni un utilisateur, qui sont des choses de la
-plateforme : ne le donnez pas pour les fichiers du cabinet.
+avec lui ; il n'y a alors pas de clé du cabinet à effacer.
+
+Deux arguments en disent plus, et ce sont deux choses différentes :
+
+```cesia norun
+app.Store(Scans, file, r, sealer = patient)                       (* the office's file, sealed under the patient's key *)
+app.Store(Scans, file, r, owner = r.User.Id, sealer = patient)    (* the user's own file, sealed the same *)
+app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)          (* the user's own, sealed with the key of the database *)
+```
+
+- `sealer`, la chose dont la clé scelle les octets : n'importe quelle chose de `r.Db`, la base de la requête, ou 0 pour
+  la clé de la base elle-même. Le fichier la garde dans `Sealer` (lui-même, pour 0). Effacez cette chose (`data.Erase`),
+  et les octets de tous les fichiers scellés avec elle ne se lisent plus. C'est l'argument à donner quand la clé est
+  celle d'un patient, d'un dossier, d'une affaire.
+- `owner`, celui à qui est le fichier : un utilisateur ou un tenant, par son numéro sur la plateforme, quelle que soit la
+  base ; le tenant s'il n'est pas donné. L'export d'un compte contient les fichiers dont l'`Owner` est l'utilisateur, et
+  la fin de son compte les efface.
+
+`owner` sans `sealer` est l'ancienne forme : il nomme les deux à la fois, donc une chose de `r.Db`, et il convient aux
+fichiers d'un utilisateur quand une seule base sert à tous. Quand chaque tenant a sa base, un utilisateur n'en est pas une
+chose : donnez un `sealer`. Un fichier gardé là avec un `owner` seul est à une chose de cette base, et ni l'export ni la
+fin d'un compte ne le prend, même si un utilisateur a le même numéro.
 
 En dev sur un serveur de Cepheus, un GET lit un fork de la base, qui ne garde pas de fichier non plus : `app.Download`
 et `app.Contents` lisent les octets sur le serveur d'où il vient.

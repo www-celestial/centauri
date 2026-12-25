@@ -87,9 +87,26 @@ the database is a fork, which holds no file: the parts are then facts of the for
 
 In [a database of its own](tenants.md), a tenant is no thing (his number there is another thing's, or nobody's): his
 files still name him as their `Owner`, and are sealed with the key of that database, which goes whole with him; there
-is then no key of the office's to erase. An `owner` that a handler gives (`app.Store(Scans, file, r, owner = patient)`)
-is a thing of that same database, never the tenant nor a user, things of the platform's: leave it out for the office's
-files.
+is then no key of the office's to erase.
+
+Two arguments say more, and they are two things:
+
+```cesia norun
+app.Store(Scans, file, r, sealer = patient)                       (* the office's file, sealed under the patient's key *)
+app.Store(Scans, file, r, owner = r.User.Id, sealer = patient)    (* the user's own file, sealed the same *)
+app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)          (* the user's own, sealed with the key of the database *)
+```
+
+- `sealer`, the thing whose key seals the bytes: any thing of `r.Db`, the database of the request, or 0 for the key of
+  the database itself. The file keeps it as `Sealer` (itself, for 0). Erase that thing (`data.Erase`), and the bytes of
+  every file sealed under it are read no more. Use it whenever the key is that of a patient, a case, a folder.
+- `owner`, whose file it is: a user or a tenant, by his number on the platform, whatever the database; the tenant unless
+  given. The export of an account holds the files whose `Owner` is the user, and the end of his account erases them.
+
+`owner` without `sealer` is the older form: it names both at once, so it must be a thing of `r.Db`, and it is right for a
+user's own files with one database for all. When each tenant has its own database, a user is no thing of it: give a
+`sealer`. A file stored there with an `owner` alone belongs to a thing of that database, and no account's export or end
+takes it, even when a user has the same number.
 
 In dev on a server of Cepheus, a GET reads a fork of the database, which holds no file either: `app.Download` and
 `app.Contents` read the bytes on the server it was made from.

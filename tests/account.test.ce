@@ -266,3 +266,86 @@ defn isErasureGoingOnAfterACrash()
   bye = [m for m in mailsTo(t, ana.Email) if text.Contains("is deleted", m.Subject)]
   value.IsMissing(data.Get(auth.User, user, t.Db)?) and value.Len(data.Find(1, n -> {Where: [[n, Note.Author, user]], Give: {Id: n}}, t.Db)?) == 0 and value.Len(bye) == 1
 end
+
+(* The same without the app's person, which would be of the platform's: a database for each tenant. *)
+Local = app.Of([auth.Module(mine = [Note.Author]), app.Module("notes", kinds = [Note, Photo], serve = [app.Serve(AddNote, addNote), app.Serve(AddPhoto, addPhoto)])], name = "notes")
+
+defn collided()
+  (** A tenant in a database of its own, Ana's, with Bo in it, and a thing there whose number is Bo's: {T, A, B, Db, R},
+      R what a handler of Ana's has. *)
+  t = apptest.Start(Local, settings = {TenantDatabases: "own"})?
+  w = withBo(t)?
+  db = t.TenantDb(w.A)?
+  made = 0
+  while made < w.B.User
+    made = data.Insert(Note, {Text: "a folder"}, db)?
+  end
+  bug.Assert(made == w.B.User, "a local thing with the number of Bo: $made, $(w.B.User)")
+  r = {Env: t.Env, Db: db, User: {Id: w.A.User, Tenant: w.A.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
+  result.Ok({T: t, A: w.A, B: w.B, Db: db, R: r})
+end
+
+plans(content) = app.FileOf(content, name = "plans.txt", type = "text/plain")
+
+defn isLocalOwnerNeverTakenForAUser()
+  (** In a tenant's own database, a file whose owner is a thing there, with the number of a user of the platform's: it
+      is in no export of that user, and stays when his account is erased. *)
+  c = collided()?
+  id = app.Store(Photo, plans("the plans of the team"), c.R, owner = c.B.User)?
+  bug.Assert(data.Get(Photo, id, c.Db)?.Owner == c.B.User, "its owner as given")
+  c.B.Call(api.AskExport)?
+  c.T.RunJobs()?
+  x = json.Parse(apptest.Drained(c.B.Send(api.Export)))?
+  c.B.Call(api.DeleteAccount)?
+  c.T.RunJobs()?
+  bug.Assert(value.IsMissing(data.Get(auth.User, c.B.User, c.T.Db)?), "the account is gone")
+  files = list.Flatten([one.files for one in x.tenants])
+  stays = value.IsSome(data.Get(Photo, id, c.Db)?)
+  bug.Assert(value.Len(files) == 0 and stays, "exported: $files, there after the erasure: $stays")
+  true
+end
+
+defn sealedFor(r, user, thing)
+  (** Bytes sealed under a thing of the database, or its own key (0), the file of a user or of the tenant. *)
+  app.Store(Photo, plans("whose is it?"), r, owner = user, sealer = thing)
+end
+
+defn isOwnerApartFromTheSealer()
+  (** With a sealer, a file's Owner is a user or a tenant, whatever the local things' numbers: his export holds his
+      files and no other's, his erasure takes his and leaves the rest, in a tenant's database as in one for all. *)
+  c = collided()?
+  mine = sealedFor(c.R, c.B.User, 0)?
+  sealed = sealedFor(c.R, c.B.User, c.B.User - 1)?
+  team = sealedFor(c.R, missing, c.B.User)?
+  her = sealedFor(c.R, c.A.User, c.B.User)?
+  f = data.Get(Photo, team, c.Db)?
+  bug.Assert(f.Owner == c.A.Tenant and f.Sealer == c.B.User, "the tenant's, sealed under the thing: $f")
+  bug.Assert(data.Get(Photo, mine, c.Db)?.Sealer == mine, "the key of the database itself: the file names itself")
+  c.B.Call(api.AskExport)?
+  c.T.RunJobs()?
+  x = json.Parse(apptest.Drained(c.B.Send(api.Export)))?
+  c.B.Call(api.DeleteAccount)?
+  c.T.RunJobs()?
+  ids = [one.Id for one in list.Flatten([one.files for one in x.tenants])]
+  bug.Assert(value.Equal(ids, [mine, sealed]), "his files and no other's: $ids")
+  there = [value.IsSome(data.Get(Photo, id, c.Db)?) for id in [mine, sealed, team, her]]
+  bug.Assert(value.Equal(there, [false, false, true, true]), "his erased, the others there: $there")
+  true
+end
+
+defn isOwnerApartFromTheSealerInOne(s)
+  t = apptest.Start(App, settings = s)?
+  w = withBo(t)?
+  thing = data.Insert(Note, {Text: "a folder"}, t.Db)?
+  r = {Env: t.Env, Db: t.Db, User: {Id: w.A.User, Tenant: w.A.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
+  mine = sealedFor(r, w.B.User, thing)?
+  team = sealedFor(r, missing, thing)?
+  bug.Assert(app.Contents(dict.Merge(data.Get(Photo, mine, t.Db)?, {Id: mine}), r)? == "whose is it?", "read again")
+  w.B.Call(api.DeleteAccount)?
+  t.RunJobs()?
+  value.IsMissing(data.Get(Photo, mine, t.Db)?) and data.Get(Photo, team, t.Db)?.Sealer == thing
+end
+
+defn isOwnerApartFromTheSealerInOneOnBoth()
+  list.All([isOwnerApartFromTheSealerInOne(s) for s in backends])
+end

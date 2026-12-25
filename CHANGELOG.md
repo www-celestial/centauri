@@ -64,6 +64,11 @@
   another thing there, sealed the file under the key of that one. The bytes are sealed under the key of the database
   (`app.SealerOf`), and the file's `Owner` stays the tenant. A file of nobody (no tenant, no `owner`) is taken too: "no
   thing #0 to link to". The files stored before are read as they were.
+- `app.Store` takes `sealer`, the thing whose key seals the bytes, kept in the file as `Sealer`, apart from `owner`, whose
+  file it is, a user or a tenant ([In the vault, by parts](docs/book/scans.md#4-in-the-vault-by-parts)). `owner` alone
+  names both, as before. When each tenant has its own database, a file whose `owner` was a thing of that database went
+  in the export of the user who had the same number on the platform, and was erased with his account: a file there with no
+  `Sealer` is now in no account's.
 - When each tenant has its own database, an upload cut short goes on: what the app held of it was written in the
   tenant's database and looked for in the platform's, so that `HEAD` always said 0. Those that nobody goes on with are
   deleted in the open tenants' databases too.
