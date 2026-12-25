@@ -181,7 +181,9 @@ tail -c +2097153 scan.pdf | curl -X POST 'https://app.example/invoices/7/scan' -
 The first bytes are checked against the declared type when they come (offset 0); the file is made once, whatever the
 cuts, and its answer kept with its key: a retry after a lost answer gets the same file, not a second one. The parts of
 an upload cut short wait in the database of the request, the tenant's when [each has its own](tenants.md); those that
-nobody goes on with are deleted after `APP_IDEMPOTENCY_TIME`, in a tenant's database while a process has it open. At a
+nobody goes on with are deleted after `APP_IDEMPOTENCY_TIME`, in a tenant's database while a process has it open. When
+two requests go on with it at once, the first to end makes the file; the other gets a 400 with the offset held, 0 once
+the file is made. At a
 public route that finds its tenant itself (`app.ForTenant`), when each has its own, nothing is kept: `Upload-Offset` is
 0, and the upload begins again. In a program or a page, `client.Upload` does the asking and the resuming:
 

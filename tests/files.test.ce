@@ -40,7 +40,16 @@ defn dropped(r, file)
   {Id: id, Size: file.Size, Name: file.Name}
 end
 
-Module = app.Module("scans", kinds = [Scans], serve = [app.Serve(Scan, scan), app.Serve(Fetch, r -> app.Download(Scans, r.Params.id, r)), app.Serve(Drop, dropped)])
+Wrapped = api.Upload("/wrapped/:how", ["application/pdf"], out = check.Record({Id: check.Id()}), role = "member")
+
+defn wrapped(r, file)
+  (** A handler that gives Store an upload of its own making: the fields a file has, or the upload without its Resume. *)
+  mine = if r.Params.how == "fields" {Name: file.Name, Type: file.Type, Size: file.Size, Read: file.Read} else dict.Put("Read", () -> file.Read(), dict.Drop("Resume", file)) end
+  id = app.Store(Scans, mine, r)?
+  {Id: id}
+end
+
+Module = app.Module("scans", kinds = [Scans], serve = [app.Serve(Wrapped, wrapped), app.Serve(Scan, scan), app.Serve(Fetch, r -> app.Download(Scans, r.Params.id, r)), app.Serve(Drop, dropped)])
 App = app.Of([auth.Module(), Module], name = "scans")
 ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
 pdf(n) = "%PDF-1.7\n$(text.Repeat(n - 9, "x"))"   (* A file whose first bytes are those of a PDF, n bytes long. *)
@@ -247,6 +256,10 @@ defn isCutInItsFirstBytesSentAgain()
   body = pdf(50000)
   out = cutShort(t, "/scans", a.Cookie, body, 100, "k-1")
   bug.Assert(out.Status == 400 and heldOf(out) == "0", "cut: $(out.Status) $(heldOf(out))")
+  for k in 1..2
+    out = cutShort(t, "/scans", a.Cookie, body, 10000, "k-1")
+    bug.Assert(out.Status == 400 and heldOf(out) == "0" and text.Contains("the server holds 0", out.Body), "cut again, before a whole part: $(out.Status) $(out.Body)")
+  end
   apptest.Answer(cutShort(t, "/scans", a.Cookie, body, 50000, "k-1"))?.Size == 50000
 end
 
@@ -294,6 +307,117 @@ defn takenAway(db, t)
   for u in data.Find(1, u -> {Where: [[u, app.Uploading.Held, 131072]], Give: {Id: u}}, db)!
     data.Delete(app.Uploading, u.Id, db)!
   end
+end
+
+defn isCutOfAWrappedFileA400()
+  (** An upload cut short is a 400, whatever its handler made of the file before Store: never an error of the server. *)
+  t = apptest.Start(App, settings = {UploadPart: 65536})?
+  a = t.SignUp(ana)?
+  for how in ["fields", "dropped"]
+    out = cutShort(t, "/wrapped/$how", a.Cookie, pdf(200000), 150000, "k-$how")
+    bug.Assert(out.Status == 400 and heldOf(out) == "0" and partsIn(t.Db) == 0, "$how: $(out.Status) $(heldOf(out)) $(out.Body)")
+  end
+  true
+end
+
+defn resumed(t, cookie, body, from, key, meanwhile, came = missing)
+  (** The rest of an upload from its byte from, in two pieces with meanwhile() between them, cut once came bytes came if
+      given: its response. *)
+  size = text.ByteLength(body)
+  half = from + 70000
+  last = if value.IsMissing(came) size else from + came end
+  box = fiber.Table(1)
+  fiber.Remember("n", 0, 1e300, box)
+  read = defn ()
+    n = fiber.Recall("n", 0, box)
+    fiber.Remember("n", n + 1, 1e300, box)
+    if n == 1
+      meanwhile()
+    end
+    if n == 0 result.Ok(text.ByteSlice(from + 1, half, body)) else if n == 1 result.Ok(text.ByteSlice(half + 1, last, body))
+    else if last < size result.Err({Kind: "http", Message: "cut"}) else result.Ok("") end
+  end
+  t.Handle({Method: "POST", Path: "/scans", Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: size - from, Read: read, Headers: [{Name: "host", Value: "app.test"},
+    {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: cookie}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: key},
+    {Name: "upload-offset", Value: "$from"}, {Name: "upload-length", Value: "$size"}]})
+end
+
+defn isRivalUploadNeverUndone()
+  (** Two requests that go on with one upload at once, as a client does that asks again while the first still runs (a
+      short lease, or the keys ignored): one file, whole, whichever ends first, cut again or not, and no part besides
+      its own. *)
+  for mode in ["shared", "own"]
+    for more in [{IdempotencyLease: 60}, {IdempotencyKey: "ignored"}]
+      t = apptest.Start(App, settings = dict.Merge({UploadPart: 65536, TenantDatabases: mode}, more))?
+      a = t.SignUp(ana)?
+      db = t.TenantDb(a)?
+      body = pdf(400000)
+      seen = 0
+      for how in ["both whole", "the first cut", "the second cut", "both cut"]
+        what = "$mode, $(dict.Keys(more)), $how"
+        key = "k-$(text.Replace(" ", "-", how))"
+        bug.Assert(heldOf(cutShort(t, "/scans", a.Cookie, body, 150000, key)) == "131072", "$what: cut")
+        box = fiber.Table(1)
+        first = resumed(t, a.Cookie, body, 131072, key, defn ()
+          t.Advance(61)
+          fiber.Remember("out", resumed(t, a.Cookie, body, 131072, key, () -> missing, came = if how in ["the second cut", "both cut"] 80000 else missing end), 1e300, box)
+        end, came = if how in ["the first cut", "both cut"] 75000 else missing end)
+        second = fiber.Recall("out", 0, box)
+        said = "$(first.Status) $(heldOf(first)), then $(second.Status) $(heldOf(second))"
+        if how == "both cut"
+          bug.Assert(heldOf(second) == "196608" and heldOf(first) == "196608", "$what: $said")
+          first = resumed(t, a.Cookie, body, 196608, key, () -> missing)
+        end
+        done = [o for o in [first, second] if o.Status == 201]
+        bug.Assert(value.Len(done) == 1, "$what: one file: $said")
+        bug.Assert(how == "both cut" or how == "the second cut" or heldOf(first) == "0", "$what: the other begins again: $said")
+        bug.Assert(apptest.Drained(a.Raw("GET", "/scans/$(apptest.Answer(done[1])?.Id)")) == body, "$what: read whole")
+        seen += 7
+        bug.Assert(partsIn(db) == seen, "$what: its parts alone: $(partsIn(db)), not $seen")
+        asked = a.Raw("HEAD", "/scans?name=big.pdf", headers = [{Name: "idempotency-key", Value: key}])
+        bug.Assert(heldOf(asked) == "0", "$what: nothing held")
+      end
+    end
+  end
+  true
+end
+
+defn isRivalResealingHarmless()
+  (** Two requests of one upload that both put the parts held under the sealer: the parts that the file of one names stay,
+      whatever the other put or erased, and none is left besides. On SQL, whose vault seals. *)
+  for at in ["while its bytes come", "while its parts are sealed"]
+    t = apptest.Start(App, settings = {UploadPart: 65536, DatabaseUrl: "sqlite"})?
+    a = t.SignUp(ana)?
+    db = t.Db
+    r = {Db: db, Env: t.Env, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
+    who = data.Insert(auth.Tenant, {Name: "one", Created: 0.0}, db)?
+    body = pdf(200000)
+    first = [data.Put(app.Parts, "$k", text.ByteSlice((k - 1) * 65536 + 1, k * 65536, body), db, owner = a.Tenant)? for k in 1..2]
+    u = data.Insert(app.Uploading, {Key: "k", Parts: "$(first[1]) $(first[2])", Held: 131072, Length: 200000, Type: "application/pdf", Name: "big.pdf", PartSize: 65536, At: t.Env.Now()}, db)?
+    file = () -> dict.Merge(app.FileOf(text.ByteSlice(131073, 200000, body), name = "big.pdf", type = "application/pdf"), {Size: 200000, Resume: {Key: "k", Id: u, Ids: first, Held: 131072}})
+    box = fiber.Table(1)
+    rival = defn ()
+      if value.IsMissing(fiber.Recall("got", 0, box))
+        fiber.Remember("got", "asked", 1e300, box)
+        fiber.Remember("got", app.Store(Scans, file(), r, sealer = who), 1e300, box)
+      end
+    end
+    mine = file()
+    slow = if at == "while its bytes come" dict.Put("Read", defn ()
+      rival()
+      mine.Read()
+    end, mine) else mine end
+    r1 = if at == "while its bytes come" r else dict.Put("Env", dict.Put("Now", defn ()
+      rival()
+      t.Env.Now()
+    end, t.Env), r) end
+    lost = app.Store(Scans, slow, r1, sealer = who)
+    bug.Assert(result.IsErr(lost) and lost.Error.Status == 400, "$at: the other is told to begin again: $lost")
+    f = data.Get(Scans, fiber.Recall("got", 0, box)?, db)?
+    bug.Assert(app.Contents(f, r)? == body, "$at: whole")
+    bug.Assert(value.Equal(list.Sort([p.P for p in data.Find(2, (p, n) -> {Where: [[p, app.Parts.Name, n]], Give: {P: p}}, db)?]), list.Sort([text.Number(p) for p in text.Split(" ", f.Parts)])), "$at: its parts alone")
+  end
+  true
 end
 
 defn isEveryPartUnderTheSealer()

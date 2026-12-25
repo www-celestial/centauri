@@ -192,7 +192,8 @@ dans le fichier, en octets) ; le fichier est créé une fois, quelles que soient
 avec sa clé : un nouvel essai après une réponse perdue reçoit le même fichier, pas un second. Les parties d'un envoi
 coupé attendent dans la base de la requête, celle du tenant quand [chacun a la sienne](tenants.md) ; celles que
 personne ne reprend sont effacées après `APP_IDEMPOTENCY_TIME`, dans la base d'un tenant pendant qu'un processus l'a
-ouverte. Sur une route publique qui trouve elle-même son tenant (`app.ForTenant`), quand chacun a sa base, rien n'est
+ouverte. Quand deux requêtes le reprennent en même temps, la première qui finit crée le fichier ; l'autre reçoit un 400
+avec l'offset gardé, 0 une fois le fichier créé. Sur une route publique qui trouve elle-même son tenant (`app.ForTenant`), quand chacun a sa base, rien n'est
 gardé : `Upload-Offset` vaut 0, et l'envoi recommence. Dans un programme ou une page, `client.Upload` fait la demande et
 la reprise :
 
