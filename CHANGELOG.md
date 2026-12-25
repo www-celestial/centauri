@@ -74,8 +74,7 @@
   file stored before is the user's when the history of the database says he stored it himself. Another one, dated before
   his account, is not his, and isn't listed (check an app whose accounts were imported after their files). Any other
   whose `Owner` has a user's number is given to no one and erased for no one: the export lists it (`unsettled`), the log
-  and the event
-  `account-deleted` name it, and the page « Databases » settles it ([Files to
+  and the event `account-deleted` name it, and the page « Databases » settles it ([Files to
   settle](docs/book/tenants.md#6-the-page--databases-)).
   **To check in an app with a database for each tenant:** look for `owner =` in its calls of `app.Store` and give a
   `sealer` instead, or beside it for a user's file; open « Files to settle » for each tenant, before a tenant is moved
