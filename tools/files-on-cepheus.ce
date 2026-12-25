@@ -139,8 +139,9 @@ defn tried(mode, name)
   own = mode == "own"
   token = sys.Env("CEPHEUS_TOKEN")
   db = data.Open(url, if own app.KindsOf(App, "platform") else App.Kinds end, token = token)!
-  t = apptest.Start(App, settings = {TenantDatabases: mode, CepheusToken: token, CepheusAdminToken: sys.Env("CEPHEUS_ADMIN"), Tenancy: "multi", UploadPart: 65536, TenantIdle: 0.0},
+  started = more -> apptest.Start(App, settings = dict.Merge({TenantDatabases: mode, CepheusToken: token, CepheusAdminToken: sys.Env("CEPHEUS_ADMIN"), Tenancy: "multi", UploadPart: 65536, TenantIdle: 0.0}, more),
     on = {Db: db, Env: {Settings: {DatabaseUrl: url, FilesUrl: missing}}})!
+  t = started({})
   tag = math.Floor(sys.Now() * 1000)
   a = t.SignUp({Email: "ana$tag@example.com", Password: "correct horse 12", Name: "Ana"})!
   all = []
@@ -202,7 +203,48 @@ defn tried(mode, name)
     slow = slowly(a.Raw("GET", square), () -> app.CloseIdleTenants(t.Env))
     all = list.Append(said("$mode: and sent to a slow reader", value.IsSome(image.Type(slow)), slow), all)
   end
-  list.All(list.Concat(all, accounted(t, mode, "$tag")))
+  all = list.Concat(all, accounted(t, mode, "$tag"))
+  for more in [{IdempotencyLease: 60}, {IdempotencyKey: "ignored"}]
+    all = list.Concat(all, rivals(started(more), "$mode, $(dict.Keys(more)[1])", "$tag"))
+  end
+  list.All(all)
+end
+
+defn rivals(t, mode, tag)
+  (** Two requests that go on with one upload at once: the file of the one that ends first stays whole, its parts under
+      its sealer, whether the other ends too or is cut, and whether the parts held before had to be sealed again. *)
+  a = t.SignUp({Email: "eve$tag$(text.ByteLength(mode))@example.com", Password: "correct horse 12", Name: "Eve"})!
+  home = t.TenantDb(a)!
+  body = pdf(400000)
+  out = []
+  for how in ["whole", "cut"]
+    for path in ["scans", "people"]
+      who = data.Insert(Person, {Tenant: a.Tenant, Name: "one"}, home)!
+      to = if path == "scans" "/scans" else "/people/$who/store" end
+      key = "r-$how-$path"
+      _ = cut(t, a, body, 150000, key, path = if path == "scans" to else "/people/$(data.Insert(Person, {Tenant: a.Tenant, Name: "two"}, home)!)/store" end)
+      headers = [{Name: "idempotency-key", Value: key}, {Name: "upload-offset", Value: "131072"}, {Name: "upload-length", Value: "$(text.ByteLength(body))"}]
+      box = fiber.Table(1)
+      fiber.Remember("n", 0, 1e300, box)
+      won = fiber.Table(1)
+      read = defn ()
+        n = fiber.Recall("n", 0, box)
+        fiber.Remember("n", n + 1, 1e300, box)
+        if n == 1
+          t.Advance(61)
+          fiber.Remember("out", sent(a, "$to?name=big.pdf", text.ByteSlice(131073, text.ByteLength(body), body), headers = headers), 1e300, won)
+        end
+        if n == 0 result.Ok(text.ByteSlice(131073, 231072, body)) else if how == "cut" result.Err({Kind: "http", Message: "cut"})
+        else result.Ok(if n == 1 text.ByteSlice(231073, text.ByteLength(body), body) else "" end) end
+      end
+      first = t.Handle({Method: "POST", Path: to, Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(body) - 131072, Read: read, Headers: list.Concat(headers, [{Name: "host", Value: "app.test"},
+        {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: a.Cookie}, {Name: "content-type", Value: "application/pdf"}])})
+      second = fiber.Recall("out", 0, won)
+      ok = first.Status == 400 and offsetIn(first) == "0" and second.Status == 201 and drained(a.Raw("GET", "/scans/$(idIn(second))")) == body
+      out = list.Append(said("$mode: two requests of one upload, the late one $how, $(if path == "scans" "one sealer" else "sealed again" end): the file whole", ok, "$(first.Status) $(offsetIn(first)), $(second.Status) $(second.Body)"), out)
+    end
+  end
+  out
 end
 
 defn sealedWhole(t, a, mode, tag)
@@ -293,7 +335,7 @@ defn accounted(t, mode, tag)
   there = [value.IsSome(data.Get(Scans, id, home)!) for id in [mine, old, gone, doubt]]
   out = list.Append(said("$mode: his files erased with his account, the one nobody can tell left", value.IsMissing(data.Get(auth.User, b.User, t.Db)!) and value.Equal(there, [false, false, false, own]), "$there"), out)
   if own
-    rows = app.UnsettledFiles(r)!
+    rows = app.UnsettledFiles(r)!.Rows
     settled = app.SettleFile(Scans, doubt, true, r)
     out = list.Append(said("$mode: then settled by an administrator", value.Equal([f.Id for f in rows], [doubt]) and value.Equal(settled, result.Ok(true)) and value.IsMissing(data.Get(Scans, doubt, home)!), "$rows $settled"), out)
   end
