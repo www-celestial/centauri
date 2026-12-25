@@ -64,6 +64,11 @@
   another thing there, sealed the file under the key of that one. The bytes are sealed under the key of the database
   (`app.SealerOf`), and the file's `Owner` stays the tenant. A file of nobody (no tenant, no `owner`) is taken too: "no
   thing #0 to link to". The files stored before are read as they were.
+- When each tenant has its own database, an upload cut short goes on: what the app held of it was written in the
+  tenant's database and looked for in the platform's, so that `HEAD` always said 0. Those that nobody goes on with are
+  deleted in the open tenants' databases too.
+- An upload cut within its first bytes, or whose handler keeps nothing of it, answers `Upload-Offset: 0` and lets its
+  `Idempotency-Key` go: the same upload sent again got the 400 of the first for a day.
 - Every membership has its `Key`, `user/tenant`, unique: a sign-up (with its tenant, by an invitation, in a single
   tenant, by a passkey or a provider) wrote none, so that a question by `auth.Member.Key` missed those and only the
   joins were guarded. A sign-up now takes the ids of the user and of his tenant in a first group, then writes everything

@@ -14,6 +14,7 @@ use std/dict
 use std/encode
 use std/http
 use std/list
+use std/log
 use std/result
 use std/text
 use std/value
@@ -118,7 +119,8 @@ end
 
 defn ForgetKeys(env)
   (** The keys older than IdempotencyTime forgotten, 500 a round, and the uploads cut short that no client went on
-      with in that time, 100 a round, their parts deleted: an Ok of how many keys. *)
+      with in that time, 100 a round, their parts deleted: an Ok of how many keys. When each tenant has its own
+      database, which keeps the uploads cut short in it, those of the tenants open now too. *)
   old = env.Now() - env.Settings.IdempotencyTime
   rows = data.Find(2, (o, a) -> {Where: [[o, Once.At, a], data.Below(a, old)], Give: {Id: o}, Limit: 500}, env.Db)?
   ops = []
@@ -135,6 +137,14 @@ defn ForgetKeys(env)
     if value.IsSome(u)
       dropParts([text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", u)) if x != ""], r)
       forgetUpload({Id: row.Id}, r)
+    end
+  end
+  if ownsDatabases(env) and env.Db == env.State.Platform
+    for ran in EachOpenTenant(env, (tenant, db) -> ForgetKeys(dict.Put("Db", db, env)))
+      if result.IsErr(ran) or result.IsErr(ran.Value)
+        e = if result.IsErr(ran) ran.Error else ran.Value.Error end
+        log.Warn("a tenant's uploads cut short were not forgotten: to try again in a minute", {Error: if value.IsDict(e) dict.GetOr("Message", "", e) else value.Text(e) end})
+      end
     end
   end
   result.Ok(value.Len(rows))

@@ -500,13 +500,13 @@ defn served(b, e, req, env, rid)
     Limit: if value.IsMissing(pageSize) missing else pageSize + 1 end, After: after, Env: env}
   got = missing
   if b.Upload and req.Method == "HEAD"
-    got = Offset(e, req, env)
+    got = Offset(e, req, env, db = db)
   else if b.Upload
     if not Take("upload", s.UploadsAtOnce, env.State)
       ReleaseTenant(tenant, env)
       return failed({Kind: "api", Status: 503, Message: "Too many files are coming at once: send it again in a moment."}, rid, env, e)
     end
-    file = upload(e, req, env)
+    file = upload(e, req, env, db)
     h = if result.IsErr(file) {Got: file} else heldCall(tenant, () -> b.Handler(r, file.Value), env, req) end
     Give("upload", env.State)
     if dict.Has("Answer", h)

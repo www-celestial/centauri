@@ -170,24 +170,35 @@ defn uploadKey(e, req, env, given)
   encode.Hex(crypto.Blake2b("centauri upload\n$(keyScope(req, env))\n$(e.Name)\n$given", env.Keys))
 end
 
-defn uploading(key, env)
-  (** The upload of a key that went on so far, {Id, Parts, Held, Length, Type, Name, PartSize}, or missing. *)
-  rows = data.Find(1, u -> {Where: [[u, Uploading.Key, key]], Give: {Id: u}}, env.Db)?
+defn cutAt(held, message)
+  (** The Err of an upload cut short: a 400 whose Upload-Offset says the bytes held, 0 for none. By that header the
+      Idempotency-Key of the request is let go (idem.ce), so that the same upload sent again is taken. *)
+  result.Err({Kind: "api", Status: 400, Message: message, Offset: held})
+end
+
+defn uploading(key, db)
+  (** The upload of a key that went on so far, {Id, Parts, Held, Length, Type, Name, PartSize}, or missing; missing too
+      without a database. *)
+  if value.IsMissing(db)
+    return result.Ok(missing)
+  end
+  rows = data.Find(1, u -> {Where: [[u, Uploading.Key, key]], Give: {Id: u}}, db)?
   if value.Len(rows) == 0
     return result.Ok(missing)
   end
-  u = data.Get(Uploading, rows[1].Id, env.Db)?
+  u = data.Get(Uploading, rows[1].Id, db)?
   result.Ok(if value.IsMissing(u) missing else dict.Put("Id", rows[1].Id, u) end)
 end
 
-defn Offset(e, req, env)
+defn Offset(e, req, env, db = env.Db)
   (** The answer to HEAD of an upload endpoint with an Idempotency-Key: 204, Upload-Offset the bytes the server holds
-      of that upload (0 for none), Upload-Length its whole length when known. *)
+      of that upload (0 for none), Upload-Length its whole length when known. db is the database of the request, where
+      Store keeps what came: the tenant's, when each has its own. *)
   given = http.HeaderValue("idempotency-key", req.Headers)
   if not keyOk(given)
     return Fail(400, "HEAD of an upload asks with the Idempotency-Key of the upload.")
   end
-  u = uploading(uploadKey(e, req, env, given), env)?
+  u = uploading(uploadKey(e, req, env, given), db)?
   headers = [{Name: "upload-offset", Value: "$(if value.IsMissing(u) 0 else u.Held end)"}, {Name: "cache-control", Value: "no-store"}]
   if value.IsSome(u)
     headers = list.Append({Name: "upload-length", Value: "$(u.Length)"}, headers)
@@ -195,12 +206,14 @@ defn Offset(e, req, env)
   result.Ok(Raw({Status: 204, Body: "", Headers: headers}))
 end
 
-defn upload(e, req, env)
+defn upload(e, req, env, db)
   (** The file of a request to an upload endpoint, checked: an Ok of {Name, Type, Size, Read, Resume}, Read giving its
       bytes in pieces, or an Err: 415 for a type the endpoint doesn't take or that its first bytes contradict, 413 past
       its most, 400 for a body cut short. With an Idempotency-Key, Resume is what the server holds of it already: the
       body is the rest, from Upload-Offset (0 by default) to Upload-Length (its whole length); an offset that isn't the
-      bytes held gets a 409 with the right one, as tus says; the first bytes are checked when they come. *)
+      bytes held gets a 409 with the right one, as tus says; the first bytes are checked when they come. db is the
+      database of the request, as Offset's: missing for a public route when each tenant has its own (its handler alone
+      knows which, app.ForTenant), where an upload cut short begins again. *)
   sent = http.HeaderValue("content-type", req.Headers)
   if value.IsText(sent) and text.StartsWith("multipart/form-data", text.Lower(text.Trim(sent))) and not ("multipart/form-data" in e.Types)
     req = FormFile(e, req)?   (* a file of a plain HTML form (forms.ce) *)
@@ -228,7 +241,7 @@ defn upload(e, req, env)
   resume = missing
   if keyOk(given)
     key = uploadKey(e, req, env, given)
-    u = uploading(key, env)?
+    u = uploading(key, db)?
     held = if value.IsMissing(u) 0 else u.Held end
     if offset != held
       return result.Err({Kind: "api", Status: 409, Message: "The server holds $held bytes of this upload: go on from there.", Offset: held})
@@ -236,8 +249,8 @@ defn upload(e, req, env)
     if value.IsSome(u) and (u.Type != declared or u.Length != length)
       return Fail(422, "This upload began as $(u.Length) bytes of $(u.Type): go on with the same, or begin another with a new key.")
     end
-    resume = {Key: key, Id: if value.IsMissing(u) missing else u.Id end, Ids: if value.IsMissing(u) [] else [text.Number(x) for x in text.Split(" ", u.Parts) if x != ""] end,
-      Held: held, Name: if value.IsMissing(u) missing else u.Name end, At: if value.IsMissing(u) env.Now() else u.At end}
+    resume = if value.IsMissing(db) missing else {Key: key, Id: if value.IsMissing(u) missing else u.Id end, Ids: if value.IsMissing(u) [] else [text.Number(x) for x in text.Split(" ", u.Parts) if x != ""] end,
+      Held: held, Name: if value.IsMissing(u) missing else u.Name end, At: if value.IsMissing(u) env.Now() else u.At end} end
   else if offset > 0
     return Fail(400, "An upload that goes on from an Upload-Offset needs its Idempotency-Key.")
   end
@@ -246,7 +259,7 @@ defn upload(e, req, env)
   while offset == 0 and text.ByteLength(first) < 4096 and text.ByteLength(first) < size
     p = read()
     if result.IsErr(p)
-      return Fail(400, "The file was cut short.")
+      return cutAt(0, "The file was cut short.")
     end
     if p.Value == ""
       break
@@ -276,7 +289,7 @@ defn Gather(file, r)
       return Store(Bytes, dict.Put("Read", pieces(text.Join("", rest), () -> p), file), r)
     end
     if result.IsErr(p)
-      return Fail(400, "The file was cut short.")
+      return cutAt(0, "The file was cut short.")
     end
     if p.Value == ""
       break
@@ -294,7 +307,7 @@ defn Gather(file, r)
   end
   bytes = if value.Len(held) == 0 tail else "$(text.Join("", held))$tail" end
   if text.ByteLength(bytes) != file.Size
-    return Fail(400, "The file was cut short: $(text.ByteLength(bytes)) of its $(file.Size) bytes came.")
+    return cutAt(0, "The file was cut short: $(text.ByteLength(bytes)) of its $(file.Size) bytes came.")
   end
   result.Ok({Bytes: bytes, File: dict.Put("Read", whole(tail), file)})
 end
@@ -355,7 +368,7 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
   while value.IsMissing(failed)
     p = file.Read()
     if result.IsErr(p)
-      failed = Fail(400, "The file was cut short.")
+      failed = cutAt(0, "The file was cut short.")
       break
     end
     piece = p.Value
@@ -388,7 +401,7 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
     end
   end
   if value.IsMissing(failed) and value.IsSome(dict.Get("Size", file)) and total != file.Size
-    failed = Fail(400, "The file was cut short: $total of its $(file.Size) bytes came.")
+    failed = cutAt(0, "The file was cut short: $total of its $(file.Size) bytes came.")
   end
   if not value.IsMissing(failed) and value.IsSome(resume) and value.IsDict(failed.Error) and dict.Get("Status", failed.Error) == 400
     return heldOn(resume, ids, size, file, r)
@@ -427,7 +440,7 @@ defn heldOn(resume, ids, size, file, r)
     dropParts(ids, r)
     return wrote
   end
-  result.Err({Kind: "api", Status: 400, Message: "The file was cut short: the server holds $held of its $(file.Size) bytes, send the rest from there.", Offset: held})
+  cutAt(held, "The file was cut short: the server holds $held of its $(file.Size) bytes, send the rest from there.")
 end
 
 defn forgetUpload(resume, r)

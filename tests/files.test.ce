@@ -31,7 +31,16 @@ defn scan(r, file)
   {Id: id, Size: f.Size, Name: f.Name}
 end
 
-Module = app.Module("scans", kinds = [Scans], serve = [app.Serve(Scan, scan), app.Serve(Fetch, r -> app.Download(Scans, r.Params.id, r))])
+Drop = api.Upload("/drops/:to", ["application/pdf"], out = check.Record({Id: check.Id(), Size: check.Int(0), Name: check.Text()}), role = "public")
+
+defn dropped(r, file)
+  (** A file that somebody who isn't signed in leaves to a tenant. *)
+  r2 = app.ForTenant(app.IdOf(r.Params.to), r)?
+  id = app.Store(Scans, file, r2)?
+  {Id: id, Size: file.Size, Name: file.Name}
+end
+
+Module = app.Module("scans", kinds = [Scans], serve = [app.Serve(Scan, scan), app.Serve(Fetch, r -> app.Download(Scans, r.Params.id, r)), app.Serve(Drop, dropped)])
 App = app.Of([auth.Module(), Module], name = "scans")
 ana = {Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"}
 pdf(n) = "%PDF-1.7\n$(text.Repeat(n - 9, "x"))"   (* A file whose first bytes are those of a PDF, n bytes long. *)
@@ -167,4 +176,76 @@ defn isSealedByItsOwnDatabase()
     bug.Assert(data.Get(Scans, got.Id, db)?.Owner == a.Tenant, "$mode: the file names its tenant")
   end
   true
+end
+
+defn cutShort(t, path, cookie, body, came, key, from = 0)
+  (** An upload from its byte from, whose connection is cut once came bytes came: its response. *)
+  size = text.ByteLength(body)
+  left = fiber.Channel(size = 1)
+  fiber.Send(text.ByteSlice(from + 1, from + came, body), left)
+  fiber.Close(left)
+  read = defn ()
+    got = fiber.Receive(left, timeout = 0)
+    if result.IsOk(got) got else if from + came >= size result.Ok("") else result.Err({Kind: "http", Message: "cut"}) end
+  end
+  headers = [{Name: "host", Value: "app.test"}, {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: key},
+    {Name: "upload-offset", Value: "$from"}, {Name: "upload-length", Value: "$size"}]
+  t.Handle({Method: "POST", Path: path, Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: size - from, Read: read,
+    Headers: if value.IsMissing(cookie) headers else list.Append({Name: "cookie", Value: cookie}, headers) end})
+end
+
+heldOf(out) = http.HeaderValue("upload-offset", out.Headers)   (* The bytes held that a response says. *)
+partsIn(db) = value.Len(data.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)!)
+
+defn isCutUploadGoesOnInEachMode()
+  (** An upload cut short twice goes on from the parts held, whether the tenants share a database or each has its own;
+      one that nobody goes on with is forgotten there with its parts, by the keeper. *)
+  for mode in ["shared", "own"]
+    t = apptest.Start(App, settings = {UploadPart: 65536, TenantDatabases: mode})?
+    a = t.SignUp(ana)?
+    db = t.TenantDb(a)?
+    body = pdf(300000)
+    first = cutShort(t, "/scans", a.Cookie, body, 100000, "k-1")
+    asked = a.Raw("HEAD", "/scans?name=big.pdf", headers = [{Name: "idempotency-key", Value: "k-1"}])
+    bug.Assert(heldOf(first) == "65536" and heldOf(asked) == "65536", "$mode: held $(heldOf(first)), HEAD says $(heldOf(asked))")
+    second = cutShort(t, "/scans", a.Cookie, body, 150000, "k-1", from = 65536)
+    bug.Assert(second.Status == 400 and heldOf(second) == "196608", "$mode: cut again: $(second.Status) $(heldOf(second))")
+    done = apptest.Answer(cutShort(t, "/scans", a.Cookie, body, 300000 - 196608, "k-1", from = 196608))?
+    bug.Assert(apptest.Drained(a.Raw("GET", "/scans/$(done.Id)")) == body and partsIn(db) == 5, "$mode: the same bytes, in 5 parts: $(partsIn(db))")
+    _ = cutShort(t, "/scans", a.Cookie, body, 100000, "k-2")
+    bug.Assert(partsIn(db) == 6, "$mode: a part of the one left")
+    t.Advance(86401)
+    app.ForgetKeys(t.Env)?
+    rows = data.Find(2, (u, h) -> {Where: [[u, app.Uploading.Held, h]], Give: {H: h}}, db)?
+    bug.Assert(partsIn(db) == 5 and value.Len(rows) == 0, "$mode: forgotten: $(partsIn(db)) parts, $rows")
+  end
+  true
+end
+
+defn isPublicUploadCutBeginsAgainInOwn()
+  (** At a public route the handler alone knows the tenant, so that an upload cut short there keeps nothing and begins
+      again, as often as it is cut. *)
+  t = apptest.Start(App, settings = {UploadPart: 65536, TenantDatabases: "own"})?
+  a = t.SignUp(ana)?
+  body = pdf(200000)
+  for k in 1..2
+    out = cutShort(t, "/drops/$(a.Tenant)", missing, body, 100000, "k-drop")
+    bug.Assert(out.Status == 400 and heldOf(out) == "0", "cut $k: $(out.Status) $(out.Body)")
+  end
+  late = cutShort(t, "/drops/$(a.Tenant)", missing, body, 1000, "k-drop", from = 65536)
+  bug.Assert(late.Status == 409 and heldOf(late) == "0", "nothing held: $(late.Status) $(heldOf(late)) $(late.Body)")
+  bug.Assert(partsIn(t.TenantDb(a)?) == 0, "no part left")
+  got = apptest.Answer(cutShort(t, "/drops/$(a.Tenant)", missing, body, 200000, "k-drop"))?
+  f = data.Get(Scans, got.Id, t.TenantDb(a)?)?
+  f.Size == text.ByteLength(body) and value.IsMissing(f.Owner) and value.IsMissing(f.Tenant)
+end
+
+defn isCutInItsFirstBytesSentAgain()
+  (** An upload cut within its first bytes, before its type is known: the same, sent again with its key, is taken. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(ana)?
+  body = pdf(50000)
+  out = cutShort(t, "/scans", a.Cookie, body, 100, "k-1")
+  bug.Assert(out.Status == 400 and heldOf(out) == "0", "cut: $(out.Status) $(heldOf(out))")
+  apptest.Answer(cutShort(t, "/scans", a.Cookie, body, 50000, "k-1"))?.Size == 50000
 end
