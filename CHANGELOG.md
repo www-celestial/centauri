@@ -59,6 +59,9 @@
 
 ### Fixes
 
+- `app.Private`, and so `app.Call` and what calls an address given by a user, refuse four more ranges of IPv6 that aren't
+  the public Internet: `fec0::/10` (the private one of before), `5f00::/16`, `3fff::/20` and `100:0:0:1::/64`, as IANA's
+  registry has them. An app that has a service there names it in the setting `CallAllow`, as for any private address.
 - When each tenant has its own database, `app.Store` without an `owner` is taken by a server of Cepheus: it named the
   tenant, no thing of that database ("the owner N is not a thing of t-N"), or, when the tenant's number was that of
   another thing there, sealed the file under the key of that one. The bytes are sealed under the key of the database

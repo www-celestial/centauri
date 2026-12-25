@@ -112,6 +112,7 @@ defn Private(address)
         Private("169.254.169.254") --> true
         Private("::ffff:127.0.0.1") --> true
         Private("fd00::1") --> true
+        Private("fec0::1") --> true
         Private("93.184.215.14") --> false
         Private("2606:4700::6810:84e5") --> false *)
   if not value.IsText(address)
@@ -139,8 +140,11 @@ defn Private(address)
   if first == 8194
     return Private("$(math.Div(g[2], 256)).$(math.Mod(g[2], 256)).$(math.Div(g[3], 256)).$(math.Mod(g[3], 256))")
   end
-  (first == 256 and g[2] == 0 and g[3] == 0 and g[4] == 0) or (first == 8193 and g[2] < 512) or (first == 8193 and g[2] == 3512) or
-    math.Div(first, 512) == 126 or math.Div(first, 64) == 1018 or math.Div(first, 256) == 255
+  (* In order: discarded and dummy, the IETF's, documentation, unique local, link-local with the site-local of
+     before, multicast, segment routing, documentation again. *)
+  (first == 256 and g[2] == 0 and g[3] == 0 and g[4] < 2) or (first == 8193 and g[2] < 512) or (first == 8193 and g[2] == 3512) or
+    math.Div(first, 512) == 126 or math.Div(first, 128) == 509 or math.Div(first, 256) == 255 or first == 24320 or
+    (first == 16383 and g[2] < 4096)
 end
 
 defn allowedHosts(env)
