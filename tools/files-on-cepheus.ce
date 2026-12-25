@@ -68,6 +68,19 @@ defn storedInBase(r, file)
   {Id: id}
 end
 
+defn storedMine(r, file)
+  (** A file of the user's own, said by its owner alone. *)
+  id = app.Store(Scans, file, r, owner = r.User.Id)?
+  {Id: id}
+end
+
+defn storedAt(r, file)
+  (** A file sealed for the person of the path, through Gather when it is asked. *)
+  file = if r.Params.how == "gather" app.Gather(file, r)?.File else file end
+  id = app.Store(Scans, file, r, sealer = app.IdOf(r.Params.who))?
+  {Id: id}
+end
+
 defn photo(r, file)
   id = images.Store(Photos, file, r)?
   {Id: id}
@@ -83,6 +96,7 @@ made = check.Record({Id: check.Id()})
 Module = app.Module("scans", kinds = [Scans, Person, Photos], serve = [app.Serve(api.Upload("/scans", ["application/pdf"], out = made, role = "member"), stored),
   app.Serve(api.Upload("/persons", ["application/pdf"], out = made, role = "member"), storedFor), app.Serve(api.Upload("/drops/:to", ["application/pdf"], out = made, role = "public"), dropped),
   app.Serve(api.Upload("/sealed", ["application/pdf"], out = made, role = "member"), storedUnder), app.Serve(api.Upload("/based", ["application/pdf"], out = made, role = "member"), storedInBase),
+  app.Serve(api.Upload("/mine", ["application/pdf"], out = made, role = "member"), storedMine), app.Serve(api.Upload("/people/:who/:how", ["application/pdf"], out = made, role = "member"), storedAt),
   app.Serve(api.Upload("/photos", ["image/png"], out = made, role = "member"), photo),
   app.Serve(api.Get("/photos/:id", out = check.Record({Src: check.Text()}), role = "member"), r -> images.Picture(images.Own(Photos, r.Params.id, r)?, r.Env)),
   app.Serve(api.Get("/scans/:id", out = api.File(), role = "member"), r -> app.Download(Scans, r.Params.id, r)),
@@ -103,7 +117,7 @@ defn sent(c, path, body, type = "application/pdf", headers = [])
   c.Raw("POST", path, body = body, headers = list.Append({Name: "content-type", Value: type}, headers))
 end
 
-defn cut(t, c, body, came, key)
+defn cut(t, c, body, came, key, path = "/scans")
   (** The same upload, its connection cut once came bytes of it came. *)
   left = fiber.Channel(size = 1)
   fiber.Send(text.ByteSlice(1, came, body), left)
@@ -112,7 +126,7 @@ defn cut(t, c, body, came, key)
     got = fiber.Receive(left, timeout = 0)
     if result.IsOk(got) got else result.Err({Kind: "http", Message: "cut"}) end
   end
-  t.Handle({Method: "POST", Path: "/scans", Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(body), Read: read, Headers: [{Name: "host", Value: "app.test"},
+  t.Handle({Method: "POST", Path: path, Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(body), Read: read, Headers: [{Name: "host", Value: "app.test"},
     {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: c.Cookie}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: key}]})
 end
 
@@ -177,6 +191,8 @@ defn tried(mode, name)
   src = if got.Status == 200 json.Parse(got.Body)!.Src else "/none" end
   seen = a.Raw("GET", src)
   all = list.Append(said("$mode: an image and the variants of its job", out.Status == 201 and seen.Status == 200 and value.IsSome(image.Type(drained(seen))), "$(out.Status) $(out.Body) $ran $(got.Body) $(seen.Status)"), all)
+  all = list.Concat(all, sealedWhole(t, a, mode, "$tag"))
+  all = list.Concat(all, slowlyResumed(t, a, mode, "$tag"))
   home = t.TenantDb(a)!
   img = data.Get(Photos, idIn(out), home)!
   if value.IsSome(img)
@@ -186,7 +202,102 @@ defn tried(mode, name)
     slow = slowly(a.Raw("GET", square), () -> app.CloseIdleTenants(t.Env))
     all = list.Append(said("$mode: and sent to a slow reader", value.IsSome(image.Type(slow)), slow), all)
   end
-  list.All(all)
+  list.All(list.Concat(all, accounted(t, mode, "$tag")))
+end
+
+defn sealedWhole(t, a, mode, tag)
+  (** An upload cut, then gone on with: every byte under the sealer of its last request, so that none is read once it is
+      erased, whether the first bytes came to the same path, to another person's, or to a handler that gathers. *)
+  home = t.TenantDb(a)!
+  body = pdf(300000)
+  out = []
+  for how in ["store", "gather", "other"]
+    one = data.Insert(Person, {Tenant: a.Tenant, Name: "one"}, home)!
+    two = data.Insert(Person, {Tenant: a.Tenant, Name: "two"}, home)!
+    way = if how == "other" "store" else how end
+    _ = cut(t, a, body, 150000, "s-$how-$tag", path = "/people/$one/$way")
+    first = list.Flatten([[text.Number(x) for x in text.Split(" ", u.P)] for u in data.Find(2, (u, p) -> {Where: [[u, app.Uploading.Parts, p]], Give: {P: p}}, home)!])
+    got = sent(a, "/people/$(if how == "other" two else one end)/$way?name=big.pdf", text.ByteSlice(131073, text.ByteLength(body), body), headers = [{Name: "idempotency-key", Value: "s-$how-$tag"},
+      {Name: "upload-offset", Value: "131072"}, {Name: "upload-length", Value: "$(text.ByteLength(body))"}])
+    id = idIn(got)
+    whole = drained(a.Raw("GET", "/scans/$id")) == body
+    f = data.Get(Scans, id, home)!
+    parts = if value.IsSome(f) [text.Number(x) for x in text.Split(" ", f.Parts)] else [] end
+    if value.IsSome(f)
+      data.Erase(f.Sealer, home, kind = Person)!
+    end
+    read = [p for p in list.Unique(list.Concat(first, parts)) if result.IsOk(data.Read(app.Parts, p, home))]
+    out = list.Append(said("$mode: an upload that went on ($how), whole, and no byte of it read once its sealer is erased", got.Status == 201 and whole and value.Len(first) == 2 and value.Len(read) == 0, "$(got.Status) $(got.Body) whole $whole, parts still read $read of $first $parts"), out)
+  end
+  out
+end
+
+defn slowlyResumed(t, a, mode, tag)
+  (** An upload gone on with 23 h 53 after its cut, the keeper passing as its bytes come, past a day: its file is whole. *)
+  body = pdf(400000)
+  _ = cut(t, a, body, 150000, "d-$tag")
+  t.Advance(23 * 3600 + 53 * 60)
+  a = t.SignIn("ana$tag@example.com", "correct horse 12")!
+  rest = text.ByteSlice(131073, text.ByteLength(body), body)
+  at = fiber.Table(1)
+  fiber.Remember("n", 0, 1e300, at)
+  read = defn ()
+    n = fiber.Recall("n", 0, at)
+    fiber.Remember("n", n + 1, 1e300, at)
+    t.Advance(240)
+    app.ForgetKeys(t.Env)!
+    result.Ok(if n * 65536 >= text.ByteLength(rest) "" else text.ByteSlice(n * 65536 + 1, list.Min([text.ByteLength(rest), (n + 1) * 65536]), rest) end)
+  end
+  out = t.Handle({Method: "POST", Path: "/scans", Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(rest), Read: read, Headers: [{Name: "host", Value: "app.test"},
+    {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: a.Cookie}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: "d-$tag"},
+    {Name: "upload-offset", Value: "131072"}, {Name: "upload-length", Value: "$(text.ByteLength(body))"}]})
+  [said("$mode: an upload gone on with after 23 h 53, the keeper passing meanwhile", out.Status == 201 and drained(a.Raw("GET", "/scans/$(idIn(out))")) == body, "$(out.Status) $(out.Body)")]
+end
+
+defn accounted(t, mode, tag)
+  (** The export and the end of an account: its own files, those stored with an owner alone, now and by a version
+      before; one whose key is gone, marked; one that nobody can tell, named and left, then settled. *)
+  a = t.SignUp({Email: "cleo$tag@example.com", Password: "correct horse 12", Name: "Cleo"})!
+  code = a.Call(api.Invite, {Email: "dan$tag@example.com", Roles: ["owner"]})!.Code
+  b = t.SignUp({Email: "dan$tag@example.com", Password: "another long secret", Name: "Dan", Invite: code})!
+  home = t.TenantDb(a)!
+  own = mode == "own"
+  k = 0
+  while own and k < b.User
+    k = data.Insert(Person, {Name: "a thing"}, home)!
+  end
+  r = {Env: t.Env, Db: home, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test", Headers: []}
+  body = pdf(100000)
+  mine = idIn(sent(b, "/mine?name=mine.pdf", body))
+  before = defn (by, name)
+    part = data.Put(app.Parts, "1", "old bytes", home, owner = b.User)!
+    data.Insert(Scans, {Tenant: a.Tenant, Name: name, Size: 9, Type: "text/plain", Parts: "$part", PartSize: 65536, Owner: b.User, Created: t.Env.Now()}, home, by = by)!
+  end
+  old = before(b.User, "old.txt")
+  doubt = before(a.User, "doubt.txt")
+  who = data.Insert(Person, {Name: "a patient"}, home)!
+  gone = app.Store(Scans, app.FileOf("a diary", name = "diary.txt", type = "text/plain"), dict.Put("User", {Id: b.User, Tenant: a.Tenant}, r), owner = b.User, sealer = who)!
+  data.Erase(who, home, kind = Person)!
+  b.Call(api.AskExport)!
+  t.RunJobs()!
+  x = result.UnwrapOr({}, json.Parse(drained(b.Send(api.Export))))
+  files = list.Concat(dict.GetOr("files", [], x), list.Flatten([one.files for one in dict.GetOr("tenants", [], x)]))
+  marked = [f.Id for f in files if dict.Get("Erased", f) == true and not dict.Has("Content", f)]
+  left = [f.Id for f in dict.GetOr("unsettled", [], x)]
+  want = if own [mine, old, gone] else [mine, old, doubt, gone] end
+  out = [said("$mode: an export has his files, those of a version before too", value.Equal(list.Sort([f.Id for f in files]), list.Sort(want)), "$([[f.Id, f.Name] for f in files]), not $want"),
+    said("$mode: the one whose key is gone marked, and the export goes on", value.Equal(marked, [gone]), "$marked, not $gone"),
+    said("$mode: the one nobody can tell named, never given", value.Equal(left, if own [doubt] else [] end), "$left")]
+  b.Call(api.DeleteAccount)!
+  t.RunJobs()!
+  there = [value.IsSome(data.Get(Scans, id, home)!) for id in [mine, old, gone, doubt]]
+  out = list.Append(said("$mode: his files erased with his account, the one nobody can tell left", value.IsMissing(data.Get(auth.User, b.User, t.Db)!) and value.Equal(there, [false, false, false, own]), "$there"), out)
+  if own
+    rows = app.UnsettledFiles(r)!
+    settled = app.SettleFile(Scans, doubt, true, r)
+    out = list.Append(said("$mode: then settled by an administrator", value.Equal([f.Id for f in rows], [doubt]) and value.Equal(settled, result.Ok(true)) and value.IsMissing(data.Get(Scans, doubt, home)!), "$rows $settled"), out)
+  end
+  out
 end
 
 defn slowly(out, meanwhile)
