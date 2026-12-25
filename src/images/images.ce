@@ -716,7 +716,7 @@ defn served(r, q)
   if value.IsMissing(tenant)
     return app.Missing()
   end
-  out = app.InTenant(tenant, r.Env, db -> servedIn(dict.Put("Db", db, r), dict.Put("Db", db, r.Env)))?
+  out = app.InTenant(tenant, r.Env, db -> servedIn(dict.Put("DbTenant", tenant, dict.Put("Db", db, r)), dict.Put("Db", db, r.Env)))?
   out
 end
 

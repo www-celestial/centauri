@@ -9,6 +9,7 @@ use deps/www-celestial/cepheus/cesia/cepheus
 use std/date
 use std/dict
 use std/bug
+use std/crypto
 use std/fiber
 use std/list
 use std/log
@@ -112,6 +113,61 @@ defn ReleaseTenant(tenant, env)
   letGo(tenant, "Running", env)
 end
 
+defn KeptOpen(tenant, answer, env)
+  (** A handler's answer, its body, when it is a stream of a tenant's database (a download), read past the end of the
+      request: the closer keeps the tenant open until the stream's last piece, or until Timeout seconds without one,
+      after which the server closes the connection of a client that stopped reading, so that he never holds a tenant
+      open for longer. Any other answer, and one with one database for all, as it is. A move of the tenant doesn't wait
+      for a stream: the download is cut, and goes on from there by its Range. *)
+  if not ownsDatabases(env) or value.IsMissing(tenant) or not value.IsDict(answer) or not dict.Has("CentauriRaw", answer) or not dict.Has("Stream", answer.Response)
+    return answer
+  end
+  id = crypto.Random(16, env.Keys)
+  streamAt(tenant, id, env, begins = true)
+  response = answer.Response
+  produce = response.Stream
+  response.Stream = send -> streamedInTenant(produce, send, tenant, id, env)
+  dict.Put("Response", response, answer)
+end
+
+defn streamedInTenant(produce, send, tenant, id, env)
+  (** The pieces of a stream, each a use of its tenant, then the stream over, after a bug in it too. *)
+  sent = defn (piece)
+    streamAt(tenant, id, env)
+    got = send(piece)
+    streamAt(tenant, id, env)
+    got
+  end
+  ran = fiber.Wait(fiber.Spawn(() -> produce(sent)))
+  streamAt(tenant, id, env, ends = true)
+  if result.IsOk(ran) ran.Value else ran end
+end
+
+defn streamAt(tenant, id, env, begins = false, ends = false)
+  (** A stream of a tenant that begins, sends a piece or ends, a use of the tenant: its time in the entry's Streams.
+      Nothing for an entry that isn't the one it began in (closed meanwhile, or moved). *)
+  key = "$(idOf(tenant))"
+  pool = poolOf(env)
+  e = dict.GetOr(key, missing, pool)
+  if not value.IsDict(e) or dict.Has("Opening", e) or not (begins or dict.Has(id, e.Streams))
+    return missing
+  end
+  if begins
+    for p in dict.Pairs(e.Streams)
+      if not isLive(p.Value, env)
+        e.Streams = dict.Drop(p.Key, e.Streams)   (* one that nobody read *)
+      end
+    end
+  end
+  e.Streams = if ends dict.Drop(id, e.Streams) else dict.Put(id, env.Now(), e.Streams) end
+  e.Used = env.Now()
+  poolKept(dict.Put(key, e, pool), env)
+end
+
+isLive(at, env) = env.Now() - at <= dict.GetOr("Timeout", 60, env.Settings)   (* Did a stream send a piece within Timeout seconds? *)
+
+streaming(e, env) = list.Any([isLive(at, env) for at in dict.Values(e.Streams)])   (* Is a body read from this entry's database now? *)
+
 screenHeld(tenant, env) = entered(tenant, env, 0, screens = 1)   (* A tenant held by a live screen until screenLeft. *)
 
 screenLeft(tenant, env) = letGo(tenant, "Screens", env)   (* A live screen of a tenant ended. *)
@@ -173,9 +229,10 @@ defn tenantRoleDb(tenant, role, env)
 end
 
 defn ForTenant(tenant, r)
-  (** Request r with the Db of that tenant: a public route that knows its tenant by its URL, not by a session. *)
+  (** Request r with the Db of that tenant: a public route that knows its tenant by its URL, not by a session. DbTenant
+      names it, for the downloads of its files to keep it open (Sent). *)
   db = TenantDb(tenant, r.Env)?
-  result.Ok(dict.Put("Db", db, r))
+  result.Ok(dict.Put("DbTenant", tenant, dict.Put("Db", db, r)))
 end
 
 defn entered(tenant, env, hold, screens = 0)
@@ -235,7 +292,7 @@ defn tenantOpened(tenant, env)
   end
   a = env.App
   s = env.Settings
-  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Url: missing, Until: missing,
+  entry = {Id: t.Id, Db: missing, ReadDb: missing, Roles: {}, Used: env.Now(), Screens: 0, Running: 0, Streams: {}, Url: missing, Until: missing,
     At: databaseUrlOf(t, env)}
   platform = platformUrl(s)
   if value.IsMissing(platform)
@@ -378,14 +435,14 @@ defn EachOpenTenant(env, fn)
 end
 
 defn CloseIdleTenants(env)
-  (** A pass of the closer: the tenants that no request, job or live screen holds and that nobody used for
+  (** A pass of the closer: the tenants that no request, job, live screen or download holds and that nobody used for
       TenantIdle seconds leave the pool, then their connections close; how many. *)
   if not ownsDatabases(env)
     return 0
   end
   now = env.Now()
   pool = poolOf(env)
-  idle = [e for e in dict.Values(pool) if not dict.Has("Opening", e) and e.Running == 0 and e.Screens == 0 and now - e.Used >= env.Settings.TenantIdle]
+  idle = [e for e in dict.Values(pool) if not dict.Has("Opening", e) and e.Running == 0 and e.Screens == 0 and not streaming(e, env) and now - e.Used >= env.Settings.TenantIdle]
   for e in idle
     pool = dict.Drop("$(e.Id)", pool)
   end
@@ -824,15 +881,15 @@ end
 
 defn CloseTenant(tenant, env)
   (** A tenant's database closed now in this process (the page « Databases »), as the closer closes it: its next job's
-      time kept (WakeAt), its entry out of the pool, its connections closed. A 409 while a request, a job or a live
-      screen holds it. An Ok of whether it was open. *)
+      time kept (WakeAt), its entry out of the pool, its connections closed. A 409 while a request, a job, a live
+      screen or a download holds it. An Ok of whether it was open. *)
   key = "$(idOf(tenant))"
   pool = poolOf(env)
   e = dict.GetOr(key, missing, pool)
   if not value.IsDict(e) or dict.Has("Opening", e)
     return result.Ok(false)
   end
-  if e.Running > 0 or e.Screens > 0
+  if e.Running > 0 or e.Screens > 0 or streaming(e, env)
     return Fail(409, "This space is in use: it closes once nothing holds it.")
   end
   (* out of the pool before anything waits, as the closer takes it: a request that comes meanwhile opens it again *)

@@ -536,6 +536,8 @@ defn served(b, e, req, env, rid)
     end
   end
   if value.IsSome(tenant)
+    (* a file is read as it goes, past the end of the request *)
+    got = if result.IsOk(got) result.Ok(KeptOpen(tenant, got.Value, env)) else KeptOpen(tenant, got, env) end
     ReleaseTenant(tenant, env)   (* the request is over: from now its tenant's idle time counts *)
   end
   if result.IsErr(got)

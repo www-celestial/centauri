@@ -589,7 +589,7 @@ defn Sent(f, id, r, headers, fresh = false)
   end
   ids = partIds(f)
   part = f.PartSize
-  result.Ok(Raw(http.Stream(send -> sending(send, ids, part, from, to, r), status = status, headers = headers)))
+  result.Ok(KeptOpen(dict.Get("DbTenant", r), Raw(http.Stream(send -> sending(send, ids, part, from, to, r), status = status, headers = headers)), r.Env))
 end
 
 defn Matches(header, tag)

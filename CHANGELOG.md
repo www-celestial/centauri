@@ -69,6 +69,9 @@
   names both, as before. When each tenant has its own database, a file whose `owner` was a thing of that database went
   in the export of the user who had the same number on the platform, and was erased with his account: a file there with no
   `Sealer` is now in no account's.
+- When each tenant has its own database, a download keeps its tenant open to its last piece: past the end of the request,
+  the closer could close the database under a slow reader, whose file was cut ("this database was closed"). A reader who
+  takes nothing for `APP_TIMEOUT` seconds holds it no more ([From its sign-up on](docs/book/tenants.md#5-a-tenants-database-from-its-sign-up-on)).
 - When each tenant has its own database, an upload cut short goes on: what the app held of it was written in the
   tenant's database and looked for in the platform's, so that `HEAD` always said 0. Those that nobody goes on with are
   deleted in the open tenants' databases too.

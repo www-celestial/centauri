@@ -100,7 +100,9 @@ tenants' home stops the start.
 - **The first request.** The pool opens the tenant's database once, whatever the requests that ask at the same moment,
   defines its rules, runs the tenants' migrations it did not run (its `Schema` says the last), then serves.
 - **Nobody uses it.** `APP_TENANT_IDLE` seconds after its last request, job or live screen, the closer closes its
-  connection; the next request opens it again.
+  connection; the next request opens it again. A download counts to its last piece: the tenant stays open while a slow
+  reader takes it, and until `APP_TIMEOUT` seconds (60) without a piece taken, so that a reader who stopped holds
+  nothing for long. A move of the tenant doesn't wait for it: the download is cut, and goes on by its `Range`.
 - **A job comes due.** Each open tenant runs its jobs as the platform runs its own, under the same `APP_JOB_WORKERS`,
   which `own` wants above 0: a tenant's jobs run in the processes that have it open. A tenant closed keeps the time of
   its next job (`WakeAt`, on the platform's tenant); the waker opens it then. A schedule (`jobs.Every`) runs on the

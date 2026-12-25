@@ -539,3 +539,44 @@ defn isPersonOfTheTenantsRefusedInOwn()
   bug.Assert(result.IsErr(refused) and text.Contains("APP_TENANT_DATABASES=own needs the person kind of auth.Module (card) of home platform or both", refused.Error.Message), "$refused")
   result.IsOk(apptest.Start(right, settings = {TenantDatabases: "own"})) and result.IsOk(apptest.Start(wrong))
 end
+
+Scan = app.Files("scan")
+
+defn isDownloadKeepsItsTenantOpen()
+  (** A download goes on past the end of its request: its tenant stays open until its last piece, however short
+      TenantIdle; a reader who takes nothing for Timeout seconds, or never begins, holds it no more; and the end of a
+      download lets it close. *)
+  one = app.Of([auth.Module(), app.Module("scans", kinds = [Scan], serve = [app.Serve(api.Upload("/scans", ["text/plain"], out = check.Record({Id: check.Id()}), role = "member"), (r, file) -> {Id: app.Store(Scan, file, r)!}),
+    app.Serve(api.Get("/scans/:id", out = api.File(), role = "member"), r -> app.Download(Scan, r.Params.id, r))])], name = "scans")
+  t = apptest.Start(one, settings = {TenantDatabases: "own", TenantIdle: 0.0, UploadPart: 65536, Timeout: 60})?
+  a = t.SignUp({Email: "ana@example.com", Password: "correct horse 12", Name: "Ana"})?
+  body = text.Repeat(20000, "0123456789")
+  id = apptest.Answer(a.Raw("POST", "/scans?name=a.txt", body = body, headers = [{Name: "content-type", Value: "text/plain"}]))?.Id
+  closes = () -> app.CloseIdleTenants(t.Env)
+  bug.Assert(closes() == 1, "nothing holds it")
+  got = a.Raw("GET", "/scans/$id")
+  seen = fiber.Channel(size = 100)
+  bug.Assert(closes() == 0, "kept before the first piece")
+  slow = defn (piece)
+    t.Advance(50)
+    fiber.Send({Closed: closes(), Size: text.ByteLength(piece)}, seen)
+    result.Ok(missing)
+  end
+  got.Stream(slow)?
+  fiber.Close(seen)
+  pieces = [p for p in seen]
+  bug.Assert(value.Len(pieces) == 4 and list.All([p.Closed == 0 for p in pieces]), "open to the last piece: $pieces")
+  bug.Assert(closes() == 1, "closed after it")
+  stalled = fiber.Channel(size = 100)
+  stuck = defn (piece)
+    t.Advance(61)
+    fiber.Send(closes(), stalled)
+    result.Err({Kind: "closed", Message: "the client left"})
+  end
+  bug.Assert(result.IsErr(a.Raw("GET", "/scans/$id").Stream(stuck)), "cut")
+  bug.Assert(fiber.Receive(stalled)! == 1, "a reader who stalled holds it no more")
+  _ = a.Raw("GET", "/scans/$id")
+  bug.Assert(closes() == 0, "one that has not begun")
+  t.Advance(61)
+  closes() == 1
+end

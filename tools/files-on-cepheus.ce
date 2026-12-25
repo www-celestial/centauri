@@ -40,6 +40,14 @@ defn dropped(r, file)
   stored(if to == 0 or value.IsMissing(to) r else app.ForTenant(to, r)? end, file)
 end
 
+defn handed(r)
+  (** A file of a tenant's sent to somebody who isn't signed in. *)
+  there = app.ForTenant(app.IdOf(r.Params.to), r)?
+  id = app.IdOf(r.Params.id)
+  f = data.Get(Scans, id, there.Db)?
+  app.Sent(f, id, there, [{Name: "content-type", Value: f.Type}])
+end
+
 defn storedFor(r, file)
   (** A file sealed for a person of the same database, made here. *)
   who = data.Insert(Person, {Tenant: r.User.Tenant, Name: "Bo"}, r.Db)?
@@ -78,6 +86,7 @@ Module = app.Module("scans", kinds = [Scans, Person, Photos], serve = [app.Serve
   app.Serve(api.Upload("/photos", ["image/png"], out = made, role = "member"), photo),
   app.Serve(api.Get("/photos/:id", out = check.Record({Src: check.Text()}), role = "member"), r -> images.Picture(images.Own(Photos, r.Params.id, r)?, r.Env)),
   app.Serve(api.Get("/scans/:id", out = api.File(), role = "member"), r -> app.Download(Scans, r.Params.id, r)),
+  app.Serve(api.Get("/shared/:to/:id", out = api.File(), role = "public"), handed),
   app.Serve(api.Get("/scans/:id/size", out = check.Record({Size: check.Int(0)}), role = "member"), whole)])
 App = app.Of([auth.Module(), images.Module(kinds = [Photos]), Module], name = "files")
 
@@ -116,7 +125,7 @@ defn tried(mode, name)
   own = mode == "own"
   token = sys.Env("CEPHEUS_TOKEN")
   db = data.Open(url, if own app.KindsOf(App, "platform") else App.Kinds end, token = token)!
-  t = apptest.Start(App, settings = {TenantDatabases: mode, CepheusToken: token, CepheusAdminToken: sys.Env("CEPHEUS_ADMIN"), Tenancy: "multi", UploadPart: 65536},
+  t = apptest.Start(App, settings = {TenantDatabases: mode, CepheusToken: token, CepheusAdminToken: sys.Env("CEPHEUS_ADMIN"), Tenancy: "multi", UploadPart: 65536, TenantIdle: 0.0},
     on = {Db: db, Env: {Settings: {DatabaseUrl: url, FilesUrl: missing}}})!
   tag = math.Floor(sys.Now() * 1000)
   a = t.SignUp({Email: "ana$tag@example.com", Password: "correct horse 12", Name: "Ana"})!
@@ -127,6 +136,11 @@ defn tried(mode, name)
   id = idIn(out)
   got = a.Raw("GET", "/scans/$id")
   all = list.Append(said("$mode: downloaded whole", got.Status == 200 and drained(got) == body, "$(got.Status) $(drained(got))"), all)
+  got = a.Raw("GET", "/scans/$id")
+  slow = slowly(got, () -> app.CloseIdleTenants(t.Env))
+  all = list.Append(said("$mode: downloaded by a slow reader, the closer passing meanwhile", slow == body, slow), all)
+  slow = slowly(t.Anyone().Raw("GET", "/shared/$(a.Tenant)/$id"), () -> app.CloseIdleTenants(t.Env))
+  all = list.Append(said("$mode: and by one who isn't signed in", slow == body, slow), all)
   got = a.Raw("GET", "/scans/$id", headers = [{Name: "range", Value: "bytes=65530-65545"}])
   all = list.Append(said("$mode: a range of it", got.Status == 206 and drained(got) == text.ByteSlice(65531, 65546, body), "$(got.Status) $(drained(got))"), all)
   got = a.Raw("GET", "/scans/$id/size")
@@ -169,8 +183,26 @@ defn tried(mode, name)
     square = images.Url(dict.Put("Id", idIn(out), img), t.Env, width = 200, height = 200, fit = "cover", format = "webp")
     seen = a.Raw("GET", square)
     all = list.Append(said("$mode: a variant made at its first request", seen.Status == 200 and value.IsSome(image.Type(drained(seen))), "$(seen.Status) $(seen.Body)"), all)
+    slow = slowly(a.Raw("GET", square), () -> app.CloseIdleTenants(t.Env))
+    all = list.Append(said("$mode: and sent to a slow reader", value.IsSome(image.Type(slow)), slow), all)
   end
   list.All(all)
+end
+
+defn slowly(out, meanwhile)
+  (** The body of a stream whose reader takes a while between two pieces: meanwhile() runs before the first and after
+      each. *)
+  box = fiber.Table(1)
+  fiber.Remember("got", "", 1e300, box)
+  meanwhile()
+  take = defn (piece)
+    fiber.Remember("got", "$(fiber.Recall("got", 0, box))$piece", 1e300, box)
+    meanwhile()
+    result.Ok(missing)
+  end
+  ran = fiber.Wait(fiber.Spawn(() -> out.Stream(take)))
+  ran = if result.IsOk(ran) ran.Value else ran end
+  if result.IsErr(ran) "broken after $(text.ByteLength(fiber.Recall("got", 0, box))) bytes: $(ran.Error)" else fiber.Recall("got", 0, box) end
 end
 
 defn drained(out)

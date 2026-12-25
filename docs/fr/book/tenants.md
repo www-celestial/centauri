@@ -104,7 +104,10 @@ prenez `data.Link()` sans `to`. Le kind d'une personne d'une app (`auth.Module(p
   au même moment, définit ses règles, passe les migrations des tenants qu'elle n'a pas passées (son `Schema` dit la
   dernière), puis sert.
 - **Personne ne s'en sert.** `APP_TENANT_IDLE` secondes après sa dernière requête, son dernier job ou son dernier écran
-  en direct, le fermeur ferme sa connexion ; la requête suivante la rouvre.
+  en direct, le fermeur ferme sa connexion ; la requête suivante la rouvre. Un téléchargement compte jusqu'à son dernier
+  morceau : le tenant reste ouvert tant qu'un lecteur lent le prend, et jusqu'à `APP_TIMEOUT` secondes (60) sans un
+  morceau pris, pour qu'un lecteur arrêté ne retienne rien longtemps. Le déplacement d'un tenant ne l'attend pas : le
+  téléchargement est coupé, et reprend par son `Range`.
 - **Un job arrive à son heure.** Chaque tenant ouvert lance ses jobs comme la plateforme les siens, sous le même
   `APP_JOB_WORKERS`, que `own` veut au-dessus de 0 : les jobs d'un tenant tournent dans les processus qui l'ont ouvert.
   Un tenant fermé garde l'heure de son prochain job (`WakeAt`, sur le tenant de la plateforme) ; le réveil l'ouvre
