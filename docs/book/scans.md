@@ -85,6 +85,12 @@ cut short, or a part the database refuses, leaves no file: the parts written are
 (`cepheus.Erase`) makes all its scans unreadable, on every disk and every copy. In a test, or in dev without a server,
 the database is a fork, which holds no file: the parts are then facts of the fork, and the code is the same.
 
+In [a database of its own](tenants.md), a tenant is no thing (his number there is another thing's, or nobody's): his
+files still name him as their `Owner`, and are sealed with the key of that database, which goes whole with him; there
+is then no key of the office's to erase. An `owner` that a handler gives (`app.Store(Scans, file, r, owner = patient)`)
+is a thing of that same database, never the tenant nor a user, things of the platform's: leave it out for the office's
+files.
+
 `app.Download(Scans, id, r)` sends it part by part, reading only the parts under the range asked:
 
 | `Range` | answer |

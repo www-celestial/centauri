@@ -99,6 +99,12 @@ disque et chaque copie. Dans un test, ou en dev sans serveur, la base est un for
 programme, avec toutes les vérifications d'une vraie), qui ne garde pas de fichier : les parties sont alors des faits
 du fork, et le code est le même.
 
+Dans [une base à lui](tenants.md), un tenant n'est pas une chose (son numéro y est celui d'une autre, ou de personne) :
+ses fichiers le nomment toujours comme leur `Owner`, et sont scellés avec la clé de cette base, qui part tout entière
+avec lui ; il n'y a alors pas de clé du cabinet à effacer. Un `owner` que donne un handler (`app.Store(Scans, file, r,
+owner = patient)`) est une chose de cette même base, jamais le tenant ni un utilisateur, qui sont des choses de la
+plateforme : ne le donnez pas pour les fichiers du cabinet.
+
 `app.Download(Scans, id, r)` l'envoie partie par partie, en ne lisant que les parties sous la plage demandée :
 
 | `Range` | réponse |

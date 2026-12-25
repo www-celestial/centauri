@@ -147,3 +147,24 @@ defn isStreamedOverTheNetwork()
   after = value.Len(data.Find(2, (p, b) -> {Where: [[p, app.Bytes.Bytes, b]], Give: {P: p}}, db)?)
   value.Len([x for x in rows if x.N == "cut.pdf"]) == 0 and after == before
 end
+
+defn isSealedByItsOwnDatabase()
+  (** With one database for all, a tenant's files are sealed under his key. In a database of his own he is no thing, and
+      his id is another's there or nobody's: Cepheus refuses it, or would seal them under the key of that other thing.
+      They are sealed under the key of the database, and name him still. An owner given is taken as it is. *)
+  for mode in ["shared", "own"]
+    t = apptest.Start(App, settings = {TenantDatabases: mode})?
+    a = t.SignUp(ana)?
+    db = t.TenantDb(a)?
+    r = {Db: db, Env: t.Env, User: {Id: a.User, Tenant: a.Tenant}}
+    want = if mode == "own" 0 else a.Tenant end
+    bug.Assert(app.SealerOf(r) == want, "$mode: $(app.SealerOf(r)), not $want")
+    limited = dict.Put("Db", data.Restrict(db, data.Rights([Scans], read = ["scan"])), r)
+    bug.Assert(app.SealerOf(limited) == want, "$mode, a role that reads some kinds: $(app.SealerOf(limited)), not $want")
+    bug.Assert(app.SealerOf(r, owner = 77) == 77 and app.SealerOf(dict.Put("User", missing, r)) == 0, "$mode: an owner given, and nobody")
+    bug.Assert(app.SealerOf(dict.Put("Db", t.Db, r)) == a.Tenant, "$mode: the platform's database, or the only one, has the tenants")
+    got = up(a, pdf(1000))?
+    bug.Assert(data.Get(Scans, got.Id, db)?.Owner == a.Tenant, "$mode: the file names its tenant")
+  end
+  true
+end

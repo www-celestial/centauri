@@ -59,6 +59,11 @@
 
 ### Fixes
 
+- When each tenant has its own database, `app.Store` without an `owner` is taken by a server of Cepheus: it named the
+  tenant, no thing of that database ("the owner N is not a thing of t-N"), or, when the tenant's number was that of
+  another thing there, sealed the file under the key of that one. The bytes are sealed under the key of the database
+  (`app.SealerOf`), and the file's `Owner` stays the tenant. A file of nobody (no tenant, no `owner`) is taken too: "no
+  thing #0 to link to". The files stored before are read as they were.
 - Every membership has its `Key`, `user/tenant`, unique: a sign-up (with its tenant, by an invitation, in a single
   tenant, by a passkey or a provider) wrote none, so that a question by `auth.Member.Key` missed those and only the
   joins were guarded. A sign-up now takes the ids of the user and of his tenant in a first group, then writes everything

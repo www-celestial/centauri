@@ -26,7 +26,8 @@ defn Files(name, more = {})
       media type (checked by its first bytes), its parts (their ids, in order, and the size of each but the last), its
       owner (the thing whose key seals its bytes: the tenant, unless the handler says otherwise) and when it came; and
       the fields of more, a kind's own (an image's width and height). Erasing the owner's key (data.Erase) makes
-      every file of his unreadable, everywhere.
+      every file of his unreadable, everywhere. When each tenant has its own database, the tenant is no thing of it: his
+      files name him still, sealed under the key of that database (SealerOf).
 
         Files("scan")["name"] --> "scan"
         dict.Has("Width", Files("photo", more = {Width: data.Int()})) --> true *)
@@ -298,6 +299,22 @@ defn Gather(file, r)
   result.Ok({Bytes: bytes, File: dict.Put("Read", whole(tail), file)})
 end
 
+defn SealerOf(r, owner = missing)
+  (** The thing whose key seals the bytes that Store keeps in r.Db for owner, or for the tenant of who asks without one:
+      0, the database's own key, for a tenant in a database of its own, which holds no thing that he is (his id there is
+      another's, or nobody's), and which goes whole when he goes; 0 too for a file of nobody. *)
+  if value.IsSome(owner)
+    return owner
+  end
+  if ownsDatabases(r.Env) and under(r.Db) != r.Env.State.Platform
+    return 0
+  end
+  tenant = dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end)
+  if value.IsMissing(tenant) 0 else tenant end
+end
+
+under(db) = if value.IsDict(db) and dict.Has("Restricted", db) db.Inner else db end   (* The database under one of data.Restrict. *)
+
 defn putPart(bytes, n, owner, r)
   (** A part of a file: an Ok of its id, a file of the vault, or a fact of a fork. *)
   if r.Env.Forked
@@ -318,7 +335,9 @@ end
 defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
   (** Stores an uploaded file, as it comes, by parts of UploadPart bytes, then its thing of a kind of Files, in the
       tenant of who asks, sealed under the key of owner (the tenant unless given), with more fields of the kind if
-      given: an Ok of its id. ops are more operations written in the group that makes the thing (data.New(1)): an
+      given: an Ok of its id. owner, when given, is a thing of the same database, r.Db: when each tenant has its own,
+      neither the tenant nor a user, things of the platform's (leave it out for the tenant's files: SealerOf).
+      ops are more operations written in the group that makes the thing (data.New(1)): an
       Expect that the group is refused without, a link to it, the facts of a job (jobs.Later) that exists if and only
       if the file does. The file is never whole in memory: one part at most. A file cut short, or a part or a group
       the database refuses, leaves no file (its parts written are deleted). A file the server makes as it goes (an
@@ -326,7 +345,8 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
   resume = dict.Get("Resume", file)
   size = if value.IsSome(resume) and value.Len(resume.Ids) > 0 partSizeOf(resume, r) else r.Settings.UploadPart end
   key = if value.IsMissing(owner) dict.GetOr("Tenant", 0, if value.IsMissing(r.User) {} else r.User end) else owner end
-  key = if value.IsMissing(key) 0 else key end
+  key = if key == 0 missing else key end   (* a file of nobody names none: no thing is #0 *)
+  sealer = SealerOf(r, owner = owner)
   ids = if value.IsSome(resume) resume.Ids else [] end
   held = []
   heldBytes = 0
@@ -349,7 +369,7 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
       joined = text.Join("", held)
       part = text.ByteSlice(1, size, joined)
       left = if text.ByteLength(joined) > size text.ByteSlice(size + 1, text.ByteLength(joined), joined) else "" end
-      made = putPart(part, value.Len(ids) + 1, key, r)
+      made = putPart(part, value.Len(ids) + 1, sealer, r)
       if result.IsErr(made)
         failed = made
         break
@@ -360,7 +380,7 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [])
     end
   end
   if value.IsMissing(failed) and heldBytes > 0
-    made = putPart(text.Join("", held), value.Len(ids) + 1, key, r)
+    made = putPart(text.Join("", held), value.Len(ids) + 1, sealer, r)
     if result.IsErr(made)
       failed = made
     else

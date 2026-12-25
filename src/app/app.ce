@@ -342,6 +342,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {}, roleDbs = 
   state.Geo = geo
   state.OldKeys = [KeyOfSecret(old, keys) for old in OldSecrets(s)]   (* the keys of APP_SECRET_OLD (secrets.ce) *)
   state.Shared = SharedLimits(s, db, keys)   (* the limits counted in the database too, APP_LIMITS=database (hits.ce) *)
+  state.Platform = db   (* the app's database, or the platform's: what a derived env's Db is told from (SealerOf) *)
   state.Rights = RoleRights(a, roleDbs)   (* the roles that read and add only some kinds (rights.ce) *)
   state.SpanBase = if result.IsOk(origin) {"url.scheme": if origin.Value.Secure "https" else "http" end, "server.address": origin.Value.Host} else {} end
   env = {App: a, Settings: s, Db: db, ReadDb: readDb, State: state, Keys: keys, Key: key, Who: who, Roles: a.Roles, Forked: value.IsMissing(dict.Get("CepheusUrl", s)) and value.IsMissing(dict.Get("DatabaseUrl", s)),
