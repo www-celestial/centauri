@@ -10,6 +10,7 @@ use std/dict
 use std/list
 use std/log
 use std/result
+use std/text
 use std/value
 
 (** The sealer of a Store that names none: apart from missing, which a number that couldn't be read gives. *)
@@ -124,11 +125,11 @@ defn claimOf(kind, id, f, born, r)
   if marks(kind, "Sealer") and value.IsSome(dict.Get("Sealer", f))
     return "his"
   end
-  made = dict.Get("Created", f)
-  if value.IsSome(born) and value.IsSome(made) and made < born
-    return "other"
+  if wroteIt(kind, id, f.Owner, r.Db)   (* the proof before the date, which another clock or an import may have given *)
+    return "his"
   end
-  if wroteIt(kind, id, f.Owner, r.Db) "his" else "unsettled" end
+  made = dict.Get("Created", f)
+  if value.IsSome(born) and value.IsSome(made) and made < born "other" else "unsettled" end
 end
 
 defn FilesOf(kind, user, r)
@@ -155,19 +156,33 @@ end
 
 isFiles(kind) = dict.Has("own", kind)   (* A kind of Files? *)
 
-defn UnsettledFiles(r, most = 200)
-  (** The files of a tenant's own database r.Db that may be a user's and may be a local thing's, by kind and id, most of
-      them at most: an Ok of a list of {Kind, Id, Name, Size, Created, Owner, Email}, Email missing for an account
-      deleted since. Empty with one database for all. *)
-  out = []
+defn UnsettledFiles(r, after = missing, most = 200, read = 1000)
+  (** The files of a tenant's own database r.Db that may be a user's and may be a local thing's, by kind and id: an Ok of
+      {Rows, After}, Rows {Kind, Id, Name, Size, Created, Owner, Email}, Email missing for an account deleted since. The
+      history of each file is read, so that a call reads that many files at most and gives most of them at most: After,
+      given back as after, goes on from there, and is missing at the end; Rows may be empty before it. None with one
+      database for all. *)
   if not inTenantDb(r)
-    return result.Ok(out)
+    return result.Ok({Rows: [], After: missing})
   end
+  kinds = [k for k in KindsOf(r.Env.App, "tenant") if isFiles(k)]
+  from = {Kind: missing, Id: 0}
+  if value.IsSome(after)
+    cut = text.Split(":", after)
+    if value.Len(cut) != 2 or not (cut[1] in [dict.Get("name", k) for k in kinds]) or value.IsMissing(IdOf(cut[2]))
+      return Fail(400, "After is the one of the page before.")
+    end
+    from = {Kind: cut[1], Id: IdOf(cut[2])}
+    kinds = list.Skip(list.FindFirst(i -> dict.Get("name", kinds[i]) == cut[1], [i for i in 1..value.Len(kinds)]) - 1, kinds)
+  end
+  out = []
   accounts = {}
-  for k in [k for k in KindsOf(r.Env.App, "tenant") if isFiles(k)]
-    last = 0
-    while value.Len(out) < most
-      rows = data.Find(2, (f, o) -> {Where: [[f, k.Owner, o], data.Above(f, last)], Give: {Id: f, Owner: o}, Sort: [f], Limit: 500}, r.Db)?
+  for k in kinds
+    name = dict.Get("name", k)
+    last = if name == from.Kind from.Id else 0 end
+    while true
+      asked = list.Min([500, read])
+      rows = data.Find(2, (f, o) -> {Where: [[f, k.Owner, o], data.Above(f, last)], Give: {Id: f, Owner: o}, Sort: [f], Limit: asked}, r.Db)?
       for row in rows
         last = row.Id
         key = "$(row.Owner)"
@@ -175,20 +190,25 @@ defn UnsettledFiles(r, most = 200)
           accounts = dict.Put(key, accountKnown(row.Owner, r.Env)?, accounts)
         end
         a = accounts[key]
-        if a.Known and value.Len(out) < most
-          f = data.Get(k, row.Id, r.Db)?
-          if value.IsSome(f) and claimOf(k, row.Id, f, dict.Get("Born", a), r) == "unsettled"
-            out = list.Append({Kind: dict.Get("name", k), Id: row.Id, Name: dict.GetOr("Name", "", f), Size: dict.GetOr("Size", 0, f), Created: dict.Get("Created", f), Owner: row.Owner,
-              Email: dict.Get("Email", a)}, out)
+        f = if a.Known data.Get(k, row.Id, r.Db)? else missing end
+        if value.IsSome(f) and claimOf(k, row.Id, f, dict.Get("Born", a), r) == "unsettled"
+          out = list.Append({Kind: name, Id: row.Id, Name: dict.GetOr("Name", "", f), Size: dict.GetOr("Size", 0, f), Created: dict.Get("Created", f), Owner: row.Owner,
+            Email: dict.Get("Email", a)}, out)
+          if value.Len(out) >= most
+            return result.Ok({Rows: out, After: "$name:$last"})
           end
         end
       end
-      if value.Len(rows) < 500
+      read -= value.Len(rows)
+      if read <= 0
+        return result.Ok({Rows: out, After: "$name:$last"})
+      end
+      if value.Len(rows) < asked
         break
       end
     end
   end
-  result.Ok(out)
+  result.Ok({Rows: out, After: missing})
 end
 
 defn accountKnown(id, env)
@@ -206,6 +226,9 @@ defn SettleFile(kind, id, user, r)
   (** A file that UnsettledFiles gives, settled: with user true, it is the user's of its Owner's number, in his export and
       erased with his account, now when that account is gone already; else the local thing's of that number, and no
       account's. An Ok of whether it was erased, a 404 for no such file, a 409 for one that is settled. *)
+  if not (dict.Get("name", kind) in [dict.Get("name", k) for k in KindsOf(r.Env.App, "tenant") if isFiles(k)])
+    return Missing()   (* the kinds of the platform are no tenant's *)
+  end
   f = data.Get(kind, id, r.Db)?
   if value.IsMissing(f)
     return Missing()

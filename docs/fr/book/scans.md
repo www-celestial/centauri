@@ -125,7 +125,8 @@ ownPlain(r, file) = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)    
 
 Lisez la chose avec `app.Own` avant de la donner : `Store` ne vérifie pas qu'un patient est bien du cabinet de
 l'utilisateur, et un `sealer` absent (l'`app.IdOf` d'un mauvais numéro) est un 404, jamais un fichier scellé autrement.
-Une copie d'un fichier que vous écrivez vous-même prend son `Owner` et son `Sealer`, les deux. `images.Store` prend ces
+Une copie d'un fichier que vous écrivez vous-même prend son `Owner` et son `Sealer`, les deux, et partage ses
+`Parts` : `app.EraseFile` sur l'une des deux emporte les octets de l'autre, pour de bon. `images.Store` prend ces
 deux arguments, pour une image et ses variantes.
 
 `owner` sans `sealer` est l'ancienne forme : il nomme les deux à la fois. Il convient aux fichiers d'un utilisateur quand

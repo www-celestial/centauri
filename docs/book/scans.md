@@ -109,7 +109,8 @@ ownPlain(r, file) = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)    
 
 Read the thing with `app.Own` before you give it: `Store` doesn't check that a patient is one of the user's office, and a
 `sealer` that is missing (the `app.IdOf` of a bad number) is a 404, never a file sealed some other way. A copy of a file
-that you write yourself takes its `Owner` and its `Sealer` both. `images.Store` takes the two arguments, for an image and
+that you write yourself takes its `Owner` and its `Sealer` both, and shares its `Parts`: `app.EraseFile` on one of the two
+takes the bytes of the other, for good. `images.Store` takes the two arguments, for an image and
 its variants.
 
 `owner` without `sealer` is the older form: it names both at once. It is right for a user's own files with one database

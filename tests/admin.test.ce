@@ -526,12 +526,18 @@ defn isFileSettledOnThePage()
   r = {Env: t.Env, Db: db, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
   ids = [app.Store(Paper, app.FileOf("x", name = "$n.txt", type = "text/plain"), r, owner = b.User)? for n in ["one", "two"]]
   bug.Assert(result.IsErr(a.Call(api.AdminDatabaseFiles, {tenant: a.Tenant})), "a super-admin's only")
-  rows = boss.Call(api.AdminDatabaseFiles, {tenant: a.Tenant})?
+  rows = boss.Call(api.AdminDatabaseFiles, {tenant: a.Tenant})?.Rows
   bug.Assert(value.Equal([f.Id for f in rows], ids) and rows[1].Email == bo.Email and rows[1].Name == "one.txt", "listed: $rows")
   bug.Assert(not boss.Call(api.AdminDatabaseFile, {tenant: a.Tenant, Kind: "paper", Id: ids[1], Of: "user"})?.Erased, "his, his account being there")
   boss.Call(api.AdminDatabaseFile, {tenant: a.Tenant, Kind: "paper", Id: ids[2], Of: "thing"})?
   again = boss.Call(api.AdminDatabaseFile, {tenant: a.Tenant, Kind: "paper", Id: ids[2], Of: "user"})
   bug.Assert(result.IsErr(again) and again.Error.Status == 409, "settled once: $again")
-  bug.Assert(value.Len(boss.Call(api.AdminDatabaseFiles, {tenant: a.Tenant})?) == 0, "none left")
+  bug.Assert(value.Len(boss.Call(api.AdminDatabaseFiles, {tenant: a.Tenant})?.Rows) == 0, "none left")
+  wrong = boss.Call(api.AdminDatabaseFiles, {tenant: a.Tenant, After: "junk"})
+  bug.Assert(result.IsErr(wrong) and wrong.Error.Status == 400, "no such page: $wrong")
+  for kind in ["centauri_export_file", "user", "memo"]
+    none = boss.Call(api.AdminDatabaseFile, {tenant: a.Tenant, Kind: kind, Id: ids[1], Of: "user"})
+    bug.Assert(result.IsErr(none) and none.Error.Status == 404, "no file of a tenant: $kind, $none")
+  end
   value.Len(boss.Call(api.AdminEvents, {Kind: "file-settled"})?.Rows) == 2
 end

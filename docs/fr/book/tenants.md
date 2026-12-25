@@ -148,7 +148,10 @@ l'historique de la base. Aucun export ne les donne, la fin d'un compte les laiss
 le log les nomment (tenant/kind/id). Donnez chacun à l'utilisateur, et il est dans son export et effacé avec son compte,
 tout de suite quand ce compte est déjà supprimé ; ou à la chose, et il n'est dans aucun compte. La même chose par
 programme : `GET` et `POST /admin/databases/:tenant/files`, avec `{"Kind": "scan", "Id": 65590, "Of": "user"}` ou
-`"thing"`. Tranchez-les avant un déplacement : l'historique reste derrière, et les fichiers qu'un utilisateur a gardés
+`"thing"`. Le `GET` lit l'historique de 1000 fichiers au plus et répond `Rows` et `After` : redemandez avec `?After=`
+jusqu'à ce qu'il manque, même quand `Rows` est vide. Un fichier que l'utilisateur n'a pas gardé lui-même, daté d'avant son
+compte, est pris pour celui de la chose et n'est pas listé : regardez ceux-là vous-même quand les comptes ont été importés
+après leurs fichiers. Tranchez-les avant un déplacement : l'historique reste derrière, et les fichiers qu'un utilisateur a gardés
 lui-même avant cette version sont alors à trancher aussi.
 
 Les pages de l'admin des jobs, des fichiers et des données prennent le tenant dans leur adresse (`?tenant=65537`), et

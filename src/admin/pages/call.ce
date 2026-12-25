@@ -276,13 +276,13 @@ end
 (** The most rows All asks for. *)
 MostRows = 200000
 
-defn ListState(l, rows)
+defn ListState(l, rows, key = "C-m")
   (** A line under a list: how many rows came, whether more wait (More asks the next page, All every page, 200,000
-      rows at most), and the problem of the last page if it failed. *)
-  () -> listLine(l, rows)
+      rows at most), and the problem of the last page if it failed. key is More's, missing for the second list of a page. *)
+  () -> listLine(l, rows, key)
 end
 
-defn listLine(l, rows)
+defn listLine(l, rows, key)
   r = lastReply(l)
   n = value.Len(web.Get(rows))
   all = web.Get(l.All)
@@ -298,7 +298,7 @@ defn listLine(l, rows)
     return web.Row([web.Text(Say("{N} rows, the next page asked…", {N: Num(n)}), color = gray), web.Button(Say("Stop"), () -> web.Set(l.All, false))], gap = 8)
   end
   web.Row([web.Text(if next Say("{N} rows, more after.", {N: Num(n)}) else Say("{N} rows, all of them.", {N: Num(n)}) end, color = gray),
-    if next web.Button(Say("More"), () -> More(l), key = "C-m") else missing end,
+    if next web.Button(Say("More"), () -> More(l), key = key) else missing end,
     if next web.Button(Say("All"), () -> web.Set(l.All, true)) else missing end], gap = 8)
 end
 

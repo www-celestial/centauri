@@ -110,33 +110,39 @@ defn databaseActions(d, p, asking, said, find)
   web.Stack([
     web.Row([web.Text(Say("{Name}:", {Name: d.Name}), font = "strong"), web.Button(Say("Read its data"), () -> web.Go(TenantPath("/data", d.Tenant), p)),
       web.Button(Say("Its jobs"), () -> web.Go(TenantPath("/jobs", d.Tenant), p)),
-      web.Button(Say("Files to settle"), () -> web.Set(files, Call(api.AdminDatabaseFiles, {tenant: d.Tenant}, p))),
+      web.Button(Say("Files to settle"), () -> web.Set(files, Lister(api.AdminDatabaseFiles, {tenant: d.Tenant}, p))),
       if d.Open Confirm(asking, Say("Close the database of {Name} now", {Name: d.Name}), () -> done(Call(api.AdminDatabaseClose, {tenant: d.Tenant}, p)))
       else web.Button(Say("Open now"), () -> done(Call(api.AdminDatabaseOpen, {tenant: d.Tenant}, p))) end], gap = 8, wrap = true),
     web.Row([Label(Say("Move to")), web.Input(to, label = Say("URL of the database to move it to"), width = 320),
       Confirm(asking, Say("Move the database of {Name}", {Name: d.Name}), () -> done(Call(api.AdminDatabaseMove, {tenant: d.Tenant, To: text.Trim(web.Get(to))}, p)))], gap = 8, wrap = true),
-    () -> filesToSettle(web.Get(files), d, p, asking, said, files),
+    () -> filesToSettle(web.Get(files), d, p, asking, said),
   ], gap = 6)
 end
 
-defn filesToSettle(got, d, p, asking, said, files)
-  (** The files of a tenant that may be a user's and may be a thing's of its database, each with the two answers. *)
-  if value.IsMissing(got)
+defn filesToSettle(l, d, p, asking, said)
+  (** The files of a tenant that may be a user's and may be a thing's of its database, each with the two answers, a page
+      after the other. *)
+  if value.IsMissing(l)
     return missing
   end
-  if result.IsErr(got)
-    return said1(got)
-  end
-  rows = if result.IsOk(got) got.Value else got end
-  if value.Len(rows) == 0
-    return web.Text(Say("No file to settle in this database."), color = gray)
-  end
+  rows = ListRows(l)
+  settled = web.Signal([])   (* the answers given, each with its reply: a file goes from the list once its own is there *)
   settle = defn (f, of)
-    web.Set(said, Call(api.AdminDatabaseFile, {tenant: d.Tenant, Kind: f.Kind, Id: f.Id, Of: of}, p))
-    web.Set(files, Call(api.AdminDatabaseFiles, {tenant: d.Tenant}, p))
+    reply = Call(api.AdminDatabaseFile, {tenant: d.Tenant, Kind: f.Kind, Id: f.Id, Of: of}, p)
+    web.Set(said, reply)
+    web.Set(settled, list.Append({Kind: f.Kind, Id: f.Id, Reply: reply}, web.Get(settled)))
   end
-  web.Stack(list.Concat([web.Text(Say("The owner of each has the number of a user and of a thing of this database: say whose it is."), color = gray)], [web.Row([
+  left = web.Memo(defn ()
+    gone = [[s.Kind, s.Id] for s in web.Get(settled) if value.IsSome(web.Get(s.Reply)) and result.IsOk(web.Get(s.Reply))]
+    [f for f in web.Get(rows) if not ([f.Kind, f.Id] in gone)]
+  end)
+  row = f -> web.Row([
     web.Text("$(f.Kind) $(f.Id): $(f.Name)", font = "strong"), web.Text(if value.IsMissing(dict.Get("Email", f)) Say("user {Id}, deleted", {Id: f.Owner}) else f.Email end, color = gray),
     Confirm(asking, Say("Give {Name} to the user (erased now if his account is deleted)", {Name: f.Name}), () -> settle(f, "user")),
-    Confirm(asking, Say("Give {Name} to the thing {Id} of this database", {Name: f.Name, Id: f.Owner}), () -> settle(f, "thing"))], gap = 8, wrap = true) for f in rows]), gap = 4)
+    Confirm(asking, Say("Give {Name} to the thing {Id} of this database", {Name: f.Name, Id: f.Owner}), () -> settle(f, "thing"))], gap = 8, wrap = true)
+  web.Stack([
+    web.Text(Say("The owner of each has the number of a user and of a thing of this database: say whose it is."), color = gray),
+    () -> web.Stack([row(f) for f in web.Get(left)], gap = 4),
+    ListState(l, left, key = missing),
+  ], gap = 4)
 end

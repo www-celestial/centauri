@@ -317,10 +317,10 @@ defn isLocalOwnerNeverTakenForAUser()
   bug.Assert(value.Len(files) == 0 and stays, "exported: $files, there after the erasure: $stays")
   bug.Assert(value.Equal(x.unsettled, [{Tenant: c.A.Tenant, Kind: "photo", Id: id}]), "named in the export: $(dict.Get("unsettled", x))")
   bug.Assert(text.Contains("$(c.A.Tenant)/photo/$id", said), "and in the event: $said")
-  rows = app.UnsettledFiles(c.R)?
+  rows = app.UnsettledFiles(c.R)?.Rows
   bug.Assert(value.Len(rows) == 1 and rows[1].Id == id and value.IsMissing(rows[1].Email), "listed, its account gone: $rows")
   bug.Assert(app.SettleFile(Photo, id, true, c.R)?, "given to the user whose account is gone: erased")
-  value.IsMissing(data.Get(Photo, id, c.Db)?) and result.IsErr(app.SettleFile(Photo, id, true, c.R)) and value.Len(app.UnsettledFiles(c.R)?) == 0
+  value.IsMissing(data.Get(Photo, id, c.Db)?) and result.IsErr(app.SettleFile(Photo, id, true, c.R)) and value.Len(app.UnsettledFiles(c.R)?.Rows) == 0
 end
 
 defn isSettledFileFollowed()
@@ -328,9 +328,9 @@ defn isSettledFileFollowed()
   c = collided()?
   his = app.Store(Photo, plans("his"), c.R, owner = c.B.User)?
   its = app.Store(Photo, plans("the thing's"), c.R, owner = c.B.User)?
-  bug.Assert(value.Len(app.UnsettledFiles(c.R)?) == 2, "two to settle")
+  bug.Assert(value.Len(app.UnsettledFiles(c.R)?.Rows) == 2, "two to settle")
   bug.Assert(not app.SettleFile(Photo, his, true, c.R)? and not app.SettleFile(Photo, its, false, c.R)?, "settled")
-  bug.Assert(value.Len(app.UnsettledFiles(c.R)?) == 0 and result.IsErr(app.SettleFile(Photo, its, true, c.R)), "once")
+  bug.Assert(value.Len(app.UnsettledFiles(c.R)?.Rows) == 0 and result.IsErr(app.SettleFile(Photo, its, true, c.R)), "once")
   x = exportOf(c, c.B)?
   bug.Assert(value.Equal([one.Id for one in list.Flatten([one.files for one in x.tenants])], [his]) and value.IsMissing(dict.Get("unsettled", x)), "the user's in his export: $x")
   _ = endOf(c, c.B)?
@@ -341,6 +341,29 @@ defn written(c, by, owner)
   (** A file as a version before wrote it, with an owner and no word of which it is. *)
   part = data.Insert(app.Bytes, {Bytes: "old bytes"}, c.Db)?
   data.Insert(Photo, {Tenant: c.A.Tenant, Name: "old.txt", Size: 9, Type: "text/plain", Parts: "$part", PartSize: 65536, Owner: owner, Created: c.T.Env.Now()}, c.Db, by = by)
+end
+
+defn isFilesToSettleReadByPages()
+  (** The files to settle come a page after another, each reading a bounded count of files, none missed or given twice,
+      whether a page holds some or not. *)
+  c = collided()?
+  mine = [app.Store(Photo, plans("the tenant's"), c.R)? for k in 1..5]
+  doubt = [app.Store(Photo, plans("nobody knows"), c.R, owner = c.B.User)? for k in 1..5]
+  for x in [{Most: 200, Read: 1000}, {Most: 2, Read: 1000}, {Most: 200, Read: 3}, {Most: 1, Read: 1}, {Most: 5, Read: 10}]
+    got = []
+    after = missing
+    pages = 0
+    while pages == 0 or value.IsSome(after)
+      page = app.UnsettledFiles(c.R, after = after, most = x.Most, read = x.Read)?
+      bug.Assert(value.Len(page.Rows) <= x.Most, "$x: bounded")
+      got = list.Concat(got, [f.Id for f in page.Rows])
+      after = page.After
+      pages += 1
+      bug.Assert(pages < 20, "$x: it ends")
+    end
+    bug.Assert(value.Equal(got, doubt), "$x: $got, not $doubt, beside $mine")
+  end
+  list.All([result.IsErr(app.UnsettledFiles(c.R, after = a)) for a in ["photo", "photo:x", "user:1", ":"]])
 end
 
 defn isFileOfBeforeSettledByItsAuthor()
@@ -355,9 +378,12 @@ defn isFileOfBeforeSettledByItsAuthor()
   bug.Assert(value.Equal([one.Id for one in x.unsettled], [who]), "the other named: $(x.unsettled)")
   old = written(c, c.A.User, c.B.User)?
   data.Update(Photo, old, {Created: 1.0}, c.Db)?
-  bug.Assert(value.Equal([one.Id for one in app.UnsettledFiles(c.R)?], [who]), "older than his account: a thing's")
+  bug.Assert(value.Equal([one.Id for one in app.UnsettledFiles(c.R)?.Rows], [who]), "older than his account: a thing's")
+  early = written(c, c.B.User, c.B.User)?
+  data.Update(Photo, early, {Created: 1.0}, c.Db)?
+  bug.Assert(early in app.FilesOf(Photo, c.B.User, c.R)?.His, "his all the same when he wrote it himself: the proof before the date")
   _ = endOf(c, c.B)?
-  value.Equal([value.IsSome(data.Get(Photo, id, c.Db)?) for id in [his, who, old]], [false, true, true])
+  value.Equal([value.IsSome(data.Get(Photo, id, c.Db)?) for id in [his, who, old, early]], [false, true, true, false])
 end
 
 defn isOwnFileOfTheAskerHis()

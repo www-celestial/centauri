@@ -140,7 +140,10 @@ thing's of its database, both having the number their `Owner` is: those stored w
 No export gives them, the end of an account leaves them, and the event `account-deleted` and the log name them
 (tenant/kind/id). Give each to the user, and it is in his export and erased with his account, at once when that account
 is deleted already; or to the thing, and it is no account's. The same by program: `GET` and `POST
-/admin/databases/:tenant/files`, with `{"Kind": "scan", "Id": 65590, "Of": "user"}` or `"thing"`. Settle them before a
+/admin/databases/:tenant/files`, with `{"Kind": "scan", "Id": 65590, "Of": "user"}` or `"thing"`. The `GET` reads the
+history of 1000 files at most and answers `Rows` and `After`: ask again with `?After=` until it is missing, even when
+`Rows` is empty. A file that the user didn't store, dated before his account, is taken for the thing's and isn't listed:
+look at those yourself when the accounts were imported after their files. Settle them before a
 move: the history stays behind, so that the files a user stored himself before this version are then to settle too.
 
 The admin's pages of the jobs, the files and the data take the tenant in their address (`?tenant=65537`), and read

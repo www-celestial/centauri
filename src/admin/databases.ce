@@ -57,13 +57,13 @@ defn databaseMoved(r, x)
   result.Ok({Tenant: tenant, Database: asked.Url})
 end
 
-defn databaseFiles(r)
+defn databaseFiles(r, q)
   (** GET /admin/databases/:tenant/files. *)
   tenant = app.IdOf(r.Params.tenant)
   if value.IsMissing(tenant)
     return app.Missing()
   end
-  app.AdminIn(r, tenant, r2 -> app.UnsettledFiles(r2))
+  app.AdminIn(r, tenant, r2 -> app.UnsettledFiles(r2, after = if dict.GetOr("After", "", q) == "" missing else q.After end))
 end
 
 defn databaseFile(r, x)

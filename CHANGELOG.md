@@ -71,8 +71,10 @@
 - When each tenant has its own database, a file whose `owner` was a thing of that database went in the export of the user
   who had the same number on the platform, and was erased with his account. `Store` now records which one an `owner`
   given alone is: the asking user when it has his number, else the thing (`LocalOwner`), and warns when it can't tell. A
-  file stored before is the user's when the history of the database says he stored it himself. Any other whose `Owner`
-  has a user's number is given to no one and erased for no one: the export lists it (`unsettled`), the log and the event
+  file stored before is the user's when the history of the database says he stored it himself. Another one, dated before
+  his account, is not his, and isn't listed (check an app whose accounts were imported after their files). Any other
+  whose `Owner` has a user's number is given to no one and erased for no one: the export lists it (`unsettled`), the log
+  and the event
   `account-deleted` name it, and the page « Databases » settles it ([Files to
   settle](docs/book/tenants.md#6-the-page--databases-)).
   **To check in an app with a database for each tenant:** look for `owner =` in its calls of `app.Store` and give a
@@ -82,7 +84,9 @@
   the thing that has the tenant's number: it is read as it was, and erasing that thing makes it unreadable.
 - An upload that goes on after a cut is never taken by the keeper while its bytes come, however long after its beginning
   (its client got a 201 for a file that couldn't be read), and a file and the record of its upload change in one group: an
-  upload that the server holds no more is told to begin again (`Upload-Offset: 0`).
+  upload that the server holds no more is told to begin again (`Upload-Offset: 0`). Of two requests that go on with one
+  upload at once (`APP_IDEMPOTENCY_LEASE`, or `APP_IDEMPOTENCY_KEY=ignored`), the first to end makes the file, and the
+  other drops what it stored itself and nothing more.
 - All the parts of an upload cut and gone on with are sealed under its file's own `sealer` or `owner`: those that came
   before the cut could stay under another key, still read once that thing was erased. Files stored before by such an
   upload stay as they are.
