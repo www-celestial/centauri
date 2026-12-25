@@ -147,7 +147,7 @@ defn ownerKey(owner, db, make)
   d = db.Dialect
   r = one("select $(q("key", d)) as k from $(tbl("centauri_file_keys", db)) where $(q("owner", d)) = ?", [owner], db)?
   if not value.IsMissing(r)
-    return if r.K == "" fault("invalid", "the key of #$owner was erased: no file names it as its owner") else result.Ok(encode.Unbase64(r.K)?) end
+    return if r.K == "" fault(if make "invalid" else "erased" end, "the key of #$owner was erased: no file names it as its owner") else result.Ok(encode.Unbase64(r.K)?) end
   end
   if not make
     return fault("damaged", "no key of #$owner")

@@ -103,14 +103,27 @@ ownPlain(r, file) = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)    
 
 - `sealer`, the thing whose key seals the bytes: any thing of `r.Db`, the database of the request, or 0 for the key of
   the database itself. The file keeps it as `Sealer` (itself, for 0). Erase that thing (`data.Erase`), and the bytes of
-  every file sealed under it are read no more. Use it whenever the key is that of a patient, a case, a folder.
+  every file sealed under it are read no more, those of an upload that was cut and went on too. Use it whenever the key is that of a patient, a case, a folder.
 - `owner`, whose file it is: a user or a tenant, by his number on the platform, whatever the database; the tenant unless
   given. The export of an account holds the files whose `Owner` is the user, and the end of his account erases them.
 
-`owner` without `sealer` is the older form: it names both at once, so it must be a thing of `r.Db`, and it is right for a
-user's own files with one database for all. When each tenant has its own database, a user is no thing of it: give a
-`sealer`. A file stored there with an `owner` alone belongs to a thing of that database, and no account's export or end
-takes it, even when a user has the same number.
+Read the thing with `app.Own` before you give it: `Store` doesn't check that a patient is one of the user's office, and a
+`sealer` that is missing (the `app.IdOf` of a bad number) is a 404, never a file sealed some other way. A copy of a file
+that you write yourself takes its `Owner` and its `Sealer` both. `images.Store` takes the two arguments, for an image and
+its variants.
+
+`owner` without `sealer` is the older form: it names both at once. It is right for a user's own files with one database
+for all. When each tenant has its own, a number there may be a thing's and a user's too, as every database numbers its
+things from the same start; `Store` then records which one it is:
+
+| the `owner` given alone | the file is |
+|---|---|
+| the asking user, `r.User.Id` | his; when a thing there has his number, the bytes are sealed under it as before, and the log warns |
+| a thing there, no member of the tenant having its number | the thing's (`LocalOwner`), in no account's |
+| another user, no thing there having his number | that user's |
+| both a thing there and a member of the tenant | nobody can tell: the log warns, and an administrator [settles it](tenants.md#6-the-page--databases-) |
+
+Give a `sealer`, and there is nothing to tell.
 
 In dev on a server of Cepheus, a GET reads a fork of the database, which holds no file either: `app.Download` and
 `app.Contents` read the bytes on the server it was made from.

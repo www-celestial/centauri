@@ -141,6 +141,16 @@ une requête ou un job d'un autre processus qui écrit encore dans le tenant apr
 requête ou un job du processus du job tient encore après un passage n'est pas déplacé : le job échoue, le tenant prêt
 là où il était.
 
+**Les fichiers à trancher.** Le bouton « Fichiers à trancher » d'un tenant liste les fichiers qui peuvent être à un
+utilisateur ou à une chose de sa base, tous deux ayant le numéro de leur `Owner` : ceux gardés avec un `owner` et sans
+`sealer` ([les scans](scans.md#4-dans-le-vault-par-parties)), et que l'utilisateur n'a pas gardés lui-même d'après
+l'historique de la base. Aucun export ne les donne, la fin d'un compte les laisse, et l'événement `account-deleted` et
+le log les nomment (tenant/kind/id). Donnez chacun à l'utilisateur, et il est dans son export et effacé avec son compte,
+tout de suite quand ce compte est déjà supprimé ; ou à la chose, et il n'est dans aucun compte. La même chose par
+programme : `GET` et `POST /admin/databases/:tenant/files`, avec `{"Kind": "scan", "Id": 65590, "Of": "user"}` ou
+`"thing"`. Tranchez-les avant un déplacement : l'historique reste derrière, et les fichiers qu'un utilisateur a gardés
+lui-même avant cette version sont alors à trancher aussi.
+
 Les pages de l'admin des jobs, des fichiers et des données prennent le tenant dans leur adresse (`?tenant=65537`), et
 lisent celle de la plateforme sans lui. Une route d'admin de l'app fait de même : son endpoint prend un `Tenant` dans
 sa query, et son handler lit par `app.AdminIn(r, dict.Get("Tenant", q), r2 -> ...)`, `r2.Db` la base de ce tenant.

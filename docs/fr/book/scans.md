@@ -117,16 +117,29 @@ ownPlain(r, file) = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)    
 
 - `sealer`, la chose dont la clé scelle les octets : n'importe quelle chose de `r.Db`, la base de la requête, ou 0 pour
   la clé de la base elle-même. Le fichier la garde dans `Sealer` (lui-même, pour 0). Effacez cette chose (`data.Erase`),
-  et les octets de tous les fichiers scellés avec elle ne se lisent plus. C'est l'argument à donner quand la clé est
+  et les octets de tous les fichiers scellés avec elle ne se lisent plus, ceux d'un envoi coupé puis repris aussi. C'est l'argument à donner quand la clé est
   celle d'un patient, d'un dossier, d'une affaire.
 - `owner`, celui à qui est le fichier : un utilisateur ou un tenant, par son numéro sur la plateforme, quelle que soit la
   base ; le tenant s'il n'est pas donné. L'export d'un compte contient les fichiers dont l'`Owner` est l'utilisateur, et
   la fin de son compte les efface.
 
-`owner` sans `sealer` est l'ancienne forme : il nomme les deux à la fois, donc une chose de `r.Db`, et il convient aux
-fichiers d'un utilisateur quand une seule base sert à tous. Quand chaque tenant a sa base, un utilisateur n'en est pas une
-chose : donnez un `sealer`. Un fichier gardé là avec un `owner` seul est à une chose de cette base, et ni l'export ni la
-fin d'un compte ne le prend, même si un utilisateur a le même numéro.
+Lisez la chose avec `app.Own` avant de la donner : `Store` ne vérifie pas qu'un patient est bien du cabinet de
+l'utilisateur, et un `sealer` absent (l'`app.IdOf` d'un mauvais numéro) est un 404, jamais un fichier scellé autrement.
+Une copie d'un fichier que vous écrivez vous-même prend son `Owner` et son `Sealer`, les deux. `images.Store` prend ces
+deux arguments, pour une image et ses variantes.
+
+`owner` sans `sealer` est l'ancienne forme : il nomme les deux à la fois. Il convient aux fichiers d'un utilisateur quand
+une seule base sert à tous. Quand chaque tenant a la sienne, un numéro peut y être celui d'une chose et celui d'un
+utilisateur, car chaque base numérote ses choses à partir du même début ; `Store` note alors lequel des deux c'est :
+
+| l'`owner` donné seul | le fichier est |
+|---|---|
+| l'utilisateur qui demande, `r.User.Id` | à lui ; quand une chose de la base a son numéro, les octets sont scellés avec elle comme avant, et le log prévient |
+| une chose de la base, sans membre du tenant de ce numéro | à la chose (`LocalOwner`), dans aucun compte |
+| un autre utilisateur, sans chose de ce numéro | à cet utilisateur |
+| à la fois une chose et un membre du tenant | personne ne peut le dire : le log prévient, et un administrateur [tranche](tenants.md#6-la-page--bases-de-données-) |
+
+Donnez un `sealer`, et il n'y a rien à trancher.
 
 En dev sur un serveur de Cepheus, un GET lit un fork de la base, qui ne garde pas de fichier non plus : `app.Download`
 et `app.Contents` lisent les octets sur le serveur d'où il vient.

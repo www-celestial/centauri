@@ -7,6 +7,7 @@ use src/api
 use std/dict
 use std/list
 use std/math
+use std/result
 use std/text
 use std/value
 
@@ -105,12 +106,37 @@ defn databaseActions(d, p, asking, said, find)
     find()
   end
   to = web.Signal("")
+  files = web.Signal(missing)
   web.Stack([
     web.Row([web.Text(Say("{Name}:", {Name: d.Name}), font = "strong"), web.Button(Say("Read its data"), () -> web.Go(TenantPath("/data", d.Tenant), p)),
       web.Button(Say("Its jobs"), () -> web.Go(TenantPath("/jobs", d.Tenant), p)),
+      web.Button(Say("Files to settle"), () -> web.Set(files, Call(api.AdminDatabaseFiles, {tenant: d.Tenant}, p))),
       if d.Open Confirm(asking, Say("Close the database of {Name} now", {Name: d.Name}), () -> done(Call(api.AdminDatabaseClose, {tenant: d.Tenant}, p)))
       else web.Button(Say("Open now"), () -> done(Call(api.AdminDatabaseOpen, {tenant: d.Tenant}, p))) end], gap = 8, wrap = true),
     web.Row([Label(Say("Move to")), web.Input(to, label = Say("URL of the database to move it to"), width = 320),
       Confirm(asking, Say("Move the database of {Name}", {Name: d.Name}), () -> done(Call(api.AdminDatabaseMove, {tenant: d.Tenant, To: text.Trim(web.Get(to))}, p)))], gap = 8, wrap = true),
+    () -> filesToSettle(web.Get(files), d, p, asking, said, files),
   ], gap = 6)
+end
+
+defn filesToSettle(got, d, p, asking, said, files)
+  (** The files of a tenant that may be a user's and may be a thing's of its database, each with the two answers. *)
+  if value.IsMissing(got)
+    return missing
+  end
+  if result.IsErr(got)
+    return said1(got)
+  end
+  rows = if result.IsOk(got) got.Value else got end
+  if value.Len(rows) == 0
+    return web.Text(Say("No file to settle in this database."), color = gray)
+  end
+  settle = defn (f, of)
+    web.Set(said, Call(api.AdminDatabaseFile, {tenant: d.Tenant, Kind: f.Kind, Id: f.Id, Of: of}, p))
+    web.Set(files, Call(api.AdminDatabaseFiles, {tenant: d.Tenant}, p))
+  end
+  web.Stack(list.Concat([web.Text(Say("The owner of each has the number of a user and of a thing of this database: say whose it is."), color = gray)], [web.Row([
+    web.Text("$(f.Kind) $(f.Id): $(f.Name)", font = "strong"), web.Text(if value.IsMissing(dict.Get("Email", f)) Say("user {Id}, deleted", {Id: f.Owner}) else f.Email end, color = gray),
+    Confirm(asking, Say("Give {Name} to the user (erased now if his account is deleted)", {Name: f.Name}), () -> settle(f, "user")),
+    Confirm(asking, Say("Give {Name} to the thing {Id} of this database", {Name: f.Name, Id: f.Owner}), () -> settle(f, "thing"))], gap = 8, wrap = true) for f in rows]), gap = 4)
 end

@@ -317,7 +317,11 @@ erasure back: its job is tried again and shows in the dead jobs, so a link to `c
 The export is one JSON object: `Format` (`centauri-export/1`), `Made`, `App`, then a list for each kind,
 `centauri_user`, the person's kind, `centauri_member`, `centauri_session`, `centauri_event` and the others, then
 `files`, each with its bytes in base64. Secret fields (a password's hash, a secret of TOTP) are never in it, nor
-another user's things. The admin pages show each step as an event: `reauthenticated`, `profile`, `email-asked`,
+another user's things. A file whose key was erased since has its name, size and date with `"Erased":true` in place of its
+`Content` (`"Lost":true` when its bytes are gone), and the export goes on. When each tenant has its own database, a file
+that may be the user's and may be a thing's of the same number is not given: `unsettled` lists its tenant, kind and
+number. The end of the account leaves it too; the log and the event `account-deleted` name it, and a super-admin
+[settles it](tenants.md#6-the-page--databases-). The admin pages show each step as an event: `reauthenticated`, `profile`, `email-asked`,
 `email-changed`, `email-undone`, `export-asked`, `tenant-delete`, `tenant-deleted`, `user-erased`, `account-deleted`.
 
 | setting | default | what it is |

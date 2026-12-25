@@ -358,7 +358,11 @@ dans les jobs morts, donc un lien vers `centauri_user` dit `clear` ou `cascade`.
 L'export est un objet JSON : `Format` (`centauri-export/1`), `Made`, `App`, puis une liste pour chaque kind,
 `centauri_user`, le kind de la personne, `centauri_member`, `centauri_session`, `centauri_event` et les autres, puis
 `files`, chacun avec ses octets en base64. Les champs secrets (l'empreinte d'un mot de passe, un secret de TOTP) n'y
-sont jamais, ni les choses d'un autre utilisateur. Les pages d'admin montrent chaque étape comme un événement :
+sont jamais, ni les choses d'un autre utilisateur. Un fichier dont la clé a été effacée depuis a son nom, sa taille et sa
+date avec `"Erased":true` à la place de son `Content` (`"Lost":true` quand ses octets ont disparu), et l'export continue.
+Quand chaque tenant a sa base, un fichier qui peut être à l'utilisateur ou à une chose du même numéro n'est pas donné :
+`unsettled` liste son tenant, son kind et son numéro. La fin du compte le laisse aussi ; le log et l'événement
+`account-deleted` le nomment, et un super-admin [tranche](tenants.md#6-la-page--bases-de-données-). Les pages d'admin montrent chaque étape comme un événement :
 `reauthenticated`, `profile`, `email-asked`, `email-changed`, `email-undone`, `export-asked`, `tenant-delete`,
 `tenant-deleted`, `user-erased`, `account-deleted`.
 

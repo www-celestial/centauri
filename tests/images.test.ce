@@ -532,3 +532,21 @@ defn isPublicImageServedInOwn()
   bug.Assert(forged != u, "the address names its tenant: $u")
   got(t, forged).Status == 404
 end
+
+defn isImageSealedForAThing()
+  (** An image and its variants sealed under the thing that images.Store is given, whoever it is of: that thing erased,
+      none is read any more. *)
+  t = apptest.Start(App, settings = {DatabaseUrl: "sqlite"})?
+  a = t.SignUp(ana)?
+  r = {Env: t.Env, Db: t.Db, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Keys: t.Env.Keys, Headers: [], Why: "test"}
+  thing = data.Insert(auth.Tenant, {Name: "a patient", Created: 0.0}, t.Db)?
+  id = images.Store(Photos, app.FileOf(photo, name = "x.png", type = "image/png"), r, owner = a.User, sealer = thing)?
+  t.RunJobs()?
+  img = data.Get(Photos, id, t.Db)?
+  made = data.Find(1, v -> {Where: [[v, images.Variant.Image, id]], Give: {Id: v}}, t.Db)?
+  variants = [data.Get(images.Variant, v.Id, t.Db)? for v in made]
+  bug.Assert(img.Owner == a.User and img.Sealer == thing and value.Len(variants) > 0, "the image: $img, $(value.Len(variants)) variants")
+  bug.Assert(list.All([v.Owner == a.User and v.Sealer == thing for v in variants]), "its variants as it: $variants")
+  data.Erase(thing, t.Db)?
+  list.All([result.IsErr(app.Contents(f, r)) for f in list.Append(img, variants)])
+end

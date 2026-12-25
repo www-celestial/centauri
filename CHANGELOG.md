@@ -66,15 +66,30 @@
   thing #0 to link to". The files stored before are read as they were.
 - `app.Store` takes `sealer`, the thing whose key seals the bytes, kept in the file as `Sealer`, apart from `owner`, whose
   file it is, a user or a tenant ([In the vault, by parts](docs/book/scans.md#4-in-the-vault-by-parts)). `owner` alone
-  names both, as before. When each tenant has its own database, a file whose `owner` was a thing of that database went
-  in the export of the user who had the same number on the platform, and was erased with his account: a file there with no
-  `Sealer` is now in no account's.
+  names both, as before. `images.Store` takes both, for an image and its variants. A `sealer` that is missing is a 404;
+  `Sealer` and `LocalOwner` in `fields` are not the app's to give, unless its kind has a field of that name of its own.
+- When each tenant has its own database, a file whose `owner` was a thing of that database went in the export of the user
+  who had the same number on the platform, and was erased with his account. `Store` now records which one an `owner`
+  given alone is: the asking user when it has his number, else the thing (`LocalOwner`), and warns when it can't tell. A
+  file stored before is the user's when the history of the database says he stored it himself. Any other whose `Owner`
+  has a user's number is given to no one and erased for no one: the export lists it (`unsettled`), the log and the event
+  `account-deleted` name it, and the page « Databases » settles it ([Files to
+  settle](docs/book/tenants.md#6-the-page--databases-)).
+  **To check in an app with a database for each tenant:** look for `owner =` in its calls of `app.Store` and give a
+  `sealer` instead, or beside it for a user's file; open « Files to settle » for each tenant, before a tenant is moved
+  and before an account is erased; read again the accounts erased already, whose files by `owner = r.User.Id` were
+  erased then, some of a thing of the same number with them. A file stored before without an `owner` may be sealed under
+  the thing that has the tenant's number: it is read as it was, and erasing that thing makes it unreadable.
 - An upload that goes on after a cut is never taken by the keeper while its bytes come, however long after its beginning
   (its client got a 201 for a file that couldn't be read), and a file and the record of its upload change in one group: an
   upload that the server holds no more is told to begin again (`Upload-Offset: 0`).
 - All the parts of an upload cut and gone on with are sealed under its file's own `sealer` or `owner`: those that came
   before the cut could stay under another key, still read once that thing was erased. Files stored before by such an
   upload stay as they are.
+- The export of an account goes on past a file whose key was erased or whose bytes are gone, marked `Erased` or `Lost`:
+  one of them stopped the whole export for good. `app.Store` gives the error of a file that the server makes itself, no
+  more "cut short". `app.EraseFile` erases the parts out of the history too.
+- A `HEAD` of a download holds no tenant open.
 - When each tenant has its own database, a download keeps its tenant open to its last piece: past the end of the request,
   the closer could close the database under a slow reader, whose file was cut ("this database was closed"). A reader who
   takes nothing for `APP_TIMEOUT` seconds holds it no more ([From its sign-up on](docs/book/tenants.md#5-a-tenants-database-from-its-sign-up-on)).

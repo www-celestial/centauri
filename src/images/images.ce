@@ -422,14 +422,15 @@ defn Own(kind, id, r)
   result.Ok(img)
 end
 
-defn Store(kind, file, r, fields = {}, ops = [], replaces = missing)
+defn Store(kind, file, r, fields = {}, ops = [], replaces = missing, owner = missing, sealer = app.NoSealer)
   (** Keeps an uploaded image (file as an endpoint of ImageUpload gives it to its handler) as a thing of a kind of Kind, in the
       tenant of who asks, and asks for its variants, in one group: an Ok of its id. Its format is read from its bytes,
       never from its name or the type its client sent; its size from its header, before a pixel is decoded, against
       ImagePixels: a 415 for bytes of no image the app reads (an SVG unless ImageSvg is "raster"), a 413 past the
       pixels or frames allowed, a 422 for one that can't be read in ImageSeconds. fields are more fields of the kind,
       ops more operations of the group (the link of a profile to data.New(1), the new image); replaces, the id of
-      an image of the tenant that this one replaces: deleted in the same group, its variants after. *)
+      an image of the tenant that this one replaces: deleted in the same group, its variants after. owner and sealer
+      are app.Store's, for the image and its variants. *)
   s = r.Settings
   g = app.Gather(file, r)?
   bytes = g.Bytes
@@ -454,7 +455,7 @@ defn Store(kind, file, r, fields = {}, ops = [], replaces = missing)
   more = {Width: i.Width, Height: i.Height, Format: format, Frames: if animated i.Frames else 1 end, Alpha: i.Alpha,
     Hash: encode.Hex(crypto.Blake2b(bytes, r.Keys)), State: "waiting"}
   later = jobs.Later(Make, {Image: data.New(1), Kind: dict.Get("name", kind)})
-  app.Store(kind, dict.Put("Type", image.Mime(format), g.File), r, fields = dict.Merge(fields, more), ops = list.Concat(list.Concat(later, gone), ops))
+  app.Store(kind, dict.Put("Type", image.Mime(format), g.File), r, fields = dict.Merge(fields, more), ops = list.Concat(list.Concat(later, gone), ops), owner = owner, sealer = sealer)
 end
 
 defn Delete(kind, id, r, ops = [])
@@ -524,9 +525,9 @@ defn variant(kind, img, spec, made, r)
   file = app.FileOf(bytes, name = "$stem-$(SpecText(dict.Put("Expires", missing, spec)))", type = image.Mime(spec.Format))
   (* sealed as its image, and whose it is *)
   own = dict.Get("Owner", img)
-  sealer = dict.Get("Sealer", img)
-  sealer = if value.IsSome(sealer) and sealer == img.Id 0 else sealer end
-  whose = if value.IsMissing(sealer) and value.Equal(own, dict.Get("Tenant", img)) missing else own end
+  under = if "Sealer" in dict.GetOr("own", [], kind) missing else dict.Get("Sealer", img) end
+  sealer = if value.IsMissing(under) app.NoSealer else if under == img.Id 0 else under end
+  whose = if value.IsMissing(under) and value.Equal(own, dict.Get("Tenant", img)) missing else own end
   got = app.Store(Variant, file, r, owner = whose, sealer = sealer, fields = {Image: img.Id, Key: key, Width: i.Width, Height: i.Height, Format: spec.Format},
     ops = [data.Expect(img.Id, kind.Hash, img.Hash)])
   if result.IsErr(got) and value.IsDict(got.Error) and dict.Get("Code", got.Error) == "unique"

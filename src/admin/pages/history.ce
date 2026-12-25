@@ -10,7 +10,7 @@ use std/value
 
 (* The kinds of the events that the super-admins' changes write. *)
 audited = ["disabled", "enabled", "signout-all", "super", "roles", "data-created", "data-edited", "data-deleted", "job-retried", "job-cancelled",
-  "user-erased", "account-deleted", "tenant-delete", "tenant-deleted", "email-changed", "email-undone"]
+  "user-erased", "account-deleted", "file-settled", "tenant-delete", "tenant-deleted", "email-changed", "email-undone"]
 
 defn given(s)
   (** A field's text, or missing when it is empty. *)

@@ -116,7 +116,18 @@ AdminDatabaseClose = Post("/admin/databases/:tenant/close", role = Super, about 
 AdminDatabaseMove = Post("/admin/databases/:tenant/move", body = check.Record({To: check.Text(1, 2000)}), out = check.Record({Tenant: check.Id(),
   Database: check.Text(0, 2000)}), role = Super, about = "Moves a tenant's database to another server.")
 
-AdminOfDatabases = [AdminDatabases, AdminDatabaseOpen, AdminDatabaseClose, AdminDatabaseMove]
+(** The files of a tenant's own database that nobody can tell for a user's or for a thing's of that database, both having
+    the number their Owner is (files stored with an owner and no sealer): Owner that number, Email the user's, missing
+    once his account is deleted. 200 at most: settle them to see the next ones. *)
+AdminDatabaseFiles = Get("/admin/databases/:tenant/files", out = check.List(check.Record({Kind: check.Text(0, 200), Id: check.Id(), Name: check.Text(0, 1000), Size: check.Int(0),
+  Created: check.Time(optional = true), Owner: check.Id(), Email: check.Text(0, 300, optional = true)}), 0, 200), role = Super, about = "The files of a tenant that may be a user's, to settle.")
+
+(** One of them settled: Of "user", it is that user's, in his export and erased with his account (now, Erased, when it is
+    deleted already); Of "thing", it is the thing's, and no account's. *)
+AdminDatabaseFile = Post("/admin/databases/:tenant/files", body = check.Record({Kind: check.Text(1, 200), Id: check.Id(), Of: check.OneOf(["user", "thing"])}),
+  out = check.Record({Erased: check.Bool()}), role = Super, about = "Says whose a file of a tenant is.")
+
+AdminOfDatabases = [AdminDatabases, AdminDatabaseOpen, AdminDatabaseClose, AdminDatabaseMove, AdminDatabaseFiles, AdminDatabaseFile]
 
 (** The database of the app: its backend (cepheus, postgres, mysql or sqlite) and the count of its kinds. *)
 AdminDatabase = Get("/admin/database", out = check.Record({Backend: check.Text(0, 20), Kinds: check.Int(0)}), role = Super,

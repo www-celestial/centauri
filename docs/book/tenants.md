@@ -134,6 +134,15 @@ of these passes (a minute): a request or a job of another process that still wri
 lost. A tenant that a request or a job of the job's own process still holds after a pass is not moved: the job fails,
 the tenant ready where it was.
 
+**Files to settle.** The button « Files to settle » of a tenant lists the files that may be a user's and may be a
+thing's of its database, both having the number their `Owner` is: those stored with an `owner` and no `sealer`
+([scans](scans.md#4-in-the-vault-by-parts)) that the user didn't store himself, as the history of the database says.
+No export gives them, the end of an account leaves them, and the event `account-deleted` and the log name them
+(tenant/kind/id). Give each to the user, and it is in his export and erased with his account, at once when that account
+is deleted already; or to the thing, and it is no account's. The same by program: `GET` and `POST
+/admin/databases/:tenant/files`, with `{"Kind": "scan", "Id": 65590, "Of": "user"}` or `"thing"`. Settle them before a
+move: the history stays behind, so that the files a user stored himself before this version are then to settle too.
+
 The admin's pages of the jobs, the files and the data take the tenant in their address (`?tenant=65537`), and read
 the platform's without one. An app's own admin route does the same: its endpoint takes a `Tenant` in its query, and
 its handler reads through `app.AdminIn(r, dict.Get("Tenant", q), r2 -> ...)`, `r2.Db` that tenant's database.

@@ -29,12 +29,14 @@ defn Files(name, more = {})
       width and height). Its bytes are sealed under the key of its owner, or of its Sealer, another thing of the same
       database, when Store was given one: erasing that thing (data.Erase) makes every file sealed under it unreadable,
       everywhere. When each tenant has its own database, the tenant is no thing of it: his files name him still, sealed
-      under the key of that database (SealerOf).
+      under the key of that database (SealerOf). LocalOwner is true there for an owner that is a thing of that database,
+      not a user (owners.ce). A field of more keeps its own meaning when it has one of these two names.
 
         Files("scan")["name"] --> "scan"
         dict.Has("Width", Files("photo", more = {Width: data.Int()})) --> true *)
+  own = [n for n in ["Sealer", "LocalOwner"] if dict.Has(n, more)]
   Kind(name, dict.Merge({Tenant: data.Link(), Name: data.Text(), Size: data.Int(), Type: data.Text(), Parts: data.Text(),
-    PartSize: data.Int(), Owner: data.Link(), Sealer: data.Link(), Created: data.Date()}, more))
+    PartSize: data.Int(), Owner: data.Link(), Sealer: data.Link(), LocalOwner: data.Bool(), Created: data.Date()}, more)) then dict.Put("own", own)
 end
 
 (* The first bytes of the types an upload may declare, as their formats define them: a declared type is believed only
@@ -379,25 +381,25 @@ defn FileOf(bytes, name = "file", type = "application/octet-stream")
   {Name: FileName(name), Type: type, Size: text.ByteLength(bytes), Read: whole(bytes)}
 end
 
-defn Store(kind, file, r, owner = missing, fields = {}, ops = [], sealer = missing)
+defn Store(kind, file, r, owner = missing, fields = {}, ops = [], sealer = NoSealer)
   (** Stores an uploaded file, as it comes, by parts of UploadPart bytes, then its thing of a kind of Files, in the
       tenant of who asks, with more fields of the kind if given: an Ok of its id.
       sealer is the thing of r.Db whose key seals the bytes (0, the database's own key), kept as Sealer: erase it, and
-      they are read no more. owner is then whose file it is, a user or a tenant (the tenant of who asks unless given),
-      by his number on the platform, whatever the database: the export and the erasure of an account find it by that.
-      Without a sealer, owner names both, a thing of r.Db: when each tenant has its own database, neither the tenant nor
-      a user, things of the platform's, and such a file is in no account's export (leave both out for the tenant's
-      files: SealerOf).
+      they are read no more, those of an upload that went on after a cut too; a 404 for a sealer that is missing.
+      owner is then whose file it is, a user or a tenant (the tenant of who asks unless given), by his number on the
+      platform, whatever the database: the export and the erasure of an account find it by that.
+      Without a sealer, owner names both, a thing of r.Db. When each tenant has its own database, where a user is no
+      thing, it is the asking user when it has his number, else the thing of that number (ownership): give a sealer.
+      Leave both out for the tenant's files (SealerOf).
       ops are more operations written in the group that makes the thing (data.New(1)): an
       Expect that the group is refused without, a link to it, the facts of a job (jobs.Later) that exists if and only
       if the file does. The file is never whole in memory: one part at most. A file cut short, or a part or a group
       the database refuses, leaves no file (its parts written are deleted). A file the server makes as it goes (an
-      export) may give its Size as missing: its size is then the bytes its Read gave. *)
+      export) may give its Size as missing: its size is then the bytes its Read gave; an Err of its Read is Store's. *)
+  own = ownership(kind, owner, sealer, r)?
+  seal = own.Seal
   resume = dict.Get("Resume", file)
   size = if value.IsSome(resume) and value.Len(resume.Ids) > 0 partSizeOf(resume, r) else r.Settings.UploadPart end
-  key = if value.IsMissing(owner) dict.GetOr("Tenant", 0, if value.IsMissing(r.User) {} else r.User end) else owner end
-  key = if key == 0 missing else key end   (* a file of nobody names none: no thing is #0 *)
-  seal = SealerOf(r, owner = owner, sealer = sealer)
   ids = if value.IsSome(resume) resume.Ids else [] end
   held = []
   heldBytes = 0
@@ -406,7 +408,8 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [], sealer = missi
   while value.IsMissing(failed)
     p = file.Read()
     if result.IsErr(p)
-      failed = cutAt(0, "The file was cut short.")
+      (* the body of a request that ended early; what the server makes itself fails for a reason of its own *)
+      failed = if dict.Has("Resume", file) cutAt(0, "The file was cut short.") else p end
       break
     end
     piece = p.Value
@@ -457,11 +460,9 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [], sealer = missi
   end
   old = sealed.Value.Old
   ids = sealed.Value.Ids
-  fields2 = dict.Merge(fields, {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
-    Parts: text.Join(" ", ["$i" for i in ids]), PartSize: size, Owner: key, Created: r.Now})
-  if value.IsSome(sealer)
-    fields2.Sealer = if sealer == 0 data.New(1) else sealer end   (* the database's own key: the file names itself, no thing is #0 *)
-  end
+  fields = dict.Merge(fields, dict.Merge(if marks(kind, "Sealer") {Sealer: missing} else {} end, if marks(kind, "LocalOwner") {LocalOwner: missing} else {} end))
+  fields2 = dict.Merge(dict.Merge(fields, own.Fields), {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
+    Parts: text.Join(" ", ["$i" for i in ids]), PartSize: size, Owner: own.Owner, Created: r.Now})
   (* with the record of an upload that went on, in one group: never a file whose parts the keeper took, nor a record of
      parts that a file names *)
   forgotten = if value.IsSome(resume) and value.IsSome(resume.Id) [data.Expect(resume.Id, Uploading.Key, resume.Key)] else [] end
@@ -623,7 +624,7 @@ defn readPart(id, from, n, r)
   (** n bytes of a part from its byte from (from 0). *)
   if r.Env.Forked
     b = data.Get(Bytes, id, r.Db)?
-    return result.Ok(text.ByteSlice(from + 1, from + n, b.Bytes))
+    return if value.IsMissing(b) result.Err({Kind: "cepheus", Code: "missing", Message: "the part $id is gone"}) else result.Ok(text.ByteSlice(from + 1, from + n, b.Bytes)) end
   end
   data.Read(Parts, id, heldIn(r), from = from, len = n)
 end
@@ -676,7 +677,7 @@ defn Sent(f, id, r, headers, fresh = false)
   end
   ids = partIds(f)
   part = f.PartSize
-  result.Ok(KeptOpen(dict.Get("DbTenant", r), Raw(http.Stream(send -> sending(send, ids, part, from, to, r), status = status, headers = headers)), r.Env))
+  result.Ok(KeptOpen(if dict.Get("Method", r) == "HEAD" missing else dict.Get("DbTenant", r) end, Raw(http.Stream(send -> sending(send, ids, part, from, to, r), status = status, headers = headers)), r.Env))
 end
 
 defn Matches(header, tag)

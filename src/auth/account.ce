@@ -31,6 +31,7 @@ use std/encode
 use std/fiber
 use std/json
 use std/list
+use std/log
 use std/math
 use std/result
 use std/text
@@ -412,24 +413,6 @@ defn linked(kind, field, id, db)
   result.Ok([one.Id for one in rows])
 end
 
-defn filesOf(kind, user, home, r)
-  (** The ids of the files of a kind of app's Files that are a user's in r.Db, a database of home ("platform" or
-      "tenant"): those whose Owner he is. In a tenant's own database, only those that have a Sealer: without one, an
-      Owner there is the thing whose key seals the bytes, a local one, whose number may be a user's by chance. *)
-  ids = linked(kind, "Owner", user, r.Db)?
-  if home == "platform" or not ownsDb(r.Env)
-    return result.Ok(ids)
-  end
-  out = []
-  for id in ids
-    f = data.Get(kind, id, r.Db)?
-    if value.IsDict(f) and value.IsSome(dict.Get("Sealer", f))
-      out = list.Append(id, out)
-    end
-  end
-  result.Ok(out)
-end
-
 defn shown(kind, id, db)
   (** A thing as an export gives it: its id and its fields, its secret fields left out; missing when it has none. *)
   t = data.Get(kind, id, db)?
@@ -577,19 +560,26 @@ defn written(user, mine, person, send, r)
     send(",$(json.Text(fieldOr("name", "person", person))):[$(if value.IsMissing(p) "" else json.Text(p) end)]")
   end
   owned(user, mine, "platform", send, r)?
+  unsettled = []
   if ownsDb(r.Env)
     send(",\"tenants\":[")
     first = true
     member = tenantsOf(user, r.Db)?
     (* every tenant, those he left too, as one database for all gives his things in each: one of his memberships, or
-       one where something is his *)
+       one where something is his; and the files nobody can tell from another's, named by their numbers alone *)
     for tenant in app.TenantIds(r.Env)?
       sent = app.InTenant(tenant, r.Env, db -> tenantSection(user, mine, tenant, tenant in member, first, send, dict.Put("Db", db, r)))?
-      if sent?
+      sent = sent?
+      if sent.Sent
         first = false
       end
+      unsettled = list.Concat(unsettled, sent.Unsettled)
     end
     send("]")
+    if value.Len(unsettled) > 0
+      send(",\"unsettled\":$(json.Text(unsettled))")
+      saidUnsettled("export", user, unsettled)
+    end
   end
   send("}")
   result.Ok(missing)
@@ -597,15 +587,36 @@ end
 
 defn tenantSection(user, mine, tenant, member, first, send, r)
   (** The section of a tenant in an export, from its database r.Db, sent when he is its member or something there is
-      his ({Tenant, Name, the lists of owned}): an Ok of whether it was sent. *)
+      his ({Tenant, Name, the lists of owned}): an Ok of {Sent, Unsettled}, whether it was sent and the files that may
+      be his (unsettledIn). *)
+  unsettled = unsettledIn(user, tenant, r)?
   if not member and not hasOwned(user, mine, "tenant", r)?
-    return result.Ok(false)
+    return result.Ok({Sent: false, Unsettled: unsettled})
   end
   send("$(if first "" else "," end){\"Tenant\":$(json.Text(tenant)),\"Name\":$(json.Text(tenantName(tenant, r.Env.Db)))")
   owned(user, mine, "tenant", send, r)?
   send("}")
-  result.Ok(true)
+  result.Ok({Sent: true, Unsettled: unsettled})
 end
+
+defn unsettledIn(user, tenant, r)
+  (** The files of a tenant's database that may be a user's and may be a local thing's (app.FilesOf): an Ok of a list of
+      {Tenant, Kind, Id}. *)
+  out = []
+  for k in r.Env.App.Kinds
+    if isFiles(k) and homed(k, "tenant", r.Env)
+      out = list.Concat(out, [{Tenant: tenant, Kind: fieldOr("name", "", k), Id: id} for id in app.FilesOf(k, user, r)?.Unsettled])
+    end
+  end
+  result.Ok(out)
+end
+
+defn saidUnsettled(what, user, files)
+  (** The files that an export or an erasure left, in the log. *)
+  log.Warn("account: files that may be a user's were left out, to settle on the page Databases", {What: what, User: user, Count: value.Len(files), Files: [namedFile(f) for f in files]})
+end
+
+namedFile(f) = "$(f.Tenant)/$(f.Kind)/$(f.Id)"   (* A file as the log and the event name it: its tenant, kind and number. *)
 
 defn hasOwned(user, mine, home, r)
   (** Whether something among the kinds of home in r.Db is a user's, as owned gives it: a thing or a file. *)
@@ -615,7 +626,7 @@ defn hasOwned(user, mine, home, r)
     end
   end
   for k in r.Env.App.Kinds
-    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env) and value.Len(filesOf(k, user, home, r)?) > 0
+    if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env) and value.Len(app.FilesOf(k, user, r)?.His) > 0
       return result.Ok(true)
     end
   end
@@ -666,14 +677,14 @@ defn owned(user, mine, home, send, r)
   first = true
   for k in r.Env.App.Kinds
     if isFiles(k) and fieldOr("name", "", k) != "centauri_export_file" and homed(k, home, r.Env)
-      for id in filesOf(k, user, home, r)?
+      for id in app.FilesOf(k, user, r)?.His
         f = data.Get(k, id, r.Db)?
         if value.IsDict(f)
           head = json.Text({Kind: fieldOr("name", "", k), Id: id, Name: fieldOr("Name", "", f), Size: fieldOr("Size", 0, f),
             Type: fieldOr("Type", "", f), Created: dict.Get("Created", f)})
-          send("$(if first "" else "," end)$(text.ByteSlice(1, text.ByteLength(head) - 1, head)),\"Content\":\"")
-          base64Of(f, send, r)?
-          send("\"}")
+          send("$(if first "" else "," end)$(text.ByteSlice(1, text.ByteLength(head) - 1, head))")
+          contentOf(k, id, f, send, r)?
+          send("}")
           first = false
         end
       end
@@ -681,6 +692,35 @@ defn owned(user, mine, home, send, r)
   end
   send("]")
   result.Ok(missing)
+end
+
+defn contentOf(kind, id, f, send, r)
+  (** The end of a file of an export, after its name, size and date: ,"Content":"..." its bytes in base64. A file whose
+      key was erased, or whose bytes are gone, stops no export: ,"Erased":true or ,"Lost":true, after what could be read
+      of it when a part of it only is. *)
+  begun = fiber.Table(1)
+  ran = base64Of(f, t -> contentPiece(t, begun, send), r)
+  open = value.IsSome(fiber.Recall("begun", 0, begun))
+  if result.IsOk(ran)
+    send(if open "\"" else ",\"Content\":\"\"" end)
+    return ran
+  end
+  code = if value.IsDict(ran.Error) dict.Get("Code", ran.Error) else missing end
+  if not (code in ["erased", "missing"])
+    return ran
+  end
+  log.Warn("account: a file of an export can't be read any more", {Kind: fieldOr("name", "", kind), Id: id, Error: code})
+  send("$(if open "\"" else "" end),\"$(if code == "erased" "Erased" else "Lost" end)\":true")
+  result.Ok(missing)
+end
+
+defn contentPiece(t, begun, send)
+  (** A piece of a file's base64, the field opened before the first. *)
+  if value.IsMissing(fiber.Recall("begun", 0, begun))
+    send(",\"Content\":\"")
+    fiber.Remember("begun", true, 1e300, begun)
+  end
+  send(t)
 end
 
 defn base64Of(f, send, r)
@@ -809,9 +849,10 @@ defn eraseJob(job, env, mine, person, goodbye)
     return result.Ok(missing)
   end
   r = jobRequest(env, "the account was deleted")
+  left = fiber.Table(1000000)
   if ownsDb(env)
     (* every tenant's database, those he left too, as one database for all erases his things in each *)
-    app.EachTenant(env, (tenant, db) -> erasedIn(user, mine, "tenant", dict.Put("Db", db, r)))?
+    app.EachTenant(env, (tenant, db) -> erasedInTenant(user, mine, tenant.Id, left, dict.Put("Db", db, r)))?
   end
   erasedIn(user, mine, "platform", r)?
   if not value.IsMissing(person) and homed(person, "platform", env)
@@ -831,7 +872,22 @@ defn eraseJob(job, env, mine, person, goodbye)
   end
   erased(User, user, r)?
   app.ForgetSessions(env.State)
-  app.Note(env, "account-deleted", "An account was deleted, and its data erased.", user = user)
+  files = list.Flatten([fiber.Recall(k, 0, left) for k in ["$id" for id in (if ownsDb(env) app.TenantIds(env)? else [] end)] if value.IsSome(fiber.Recall(k, 0, left))])
+  if value.Len(files) == 0
+    return app.Note(env, "account-deleted", "An account was deleted, and its data erased.", user = user)
+  end
+  saidUnsettled("erasure", user, files)
+  app.Note(env, "account-deleted", "An account was deleted, and its data erased, but $(value.Len(files)) files that may be its own and may be of a thing of the same number, to settle on the page Databases (tenant/kind/id): $(text.Join(", ", [namedFile(f) for f in list.Take(50, files)]))$(if value.Len(files) > 50 ", ..." else "" end)",
+    user = user)
+end
+
+defn erasedInTenant(user, mine, tenant, left, r)
+  (** erasedIn for a tenant's own database, the files that nobody can tell for his kept in left: they stay. *)
+  files = unsettledIn(user, tenant, r)?
+  if value.Len(files) > 0
+    fiber.Remember("$tenant", files, 1e300, left)
+  end
+  erasedIn(user, mine, "tenant", r)
 end
 
 defn erasedIn(user, mine, home, r)
@@ -857,7 +913,7 @@ defn erasedIn(user, mine, home, r)
   end
   for k in r.Env.App.Kinds
     if isFiles(k) and homed(k, home, r.Env)
-      for id in filesOf(k, user, home, r)?
+      for id in app.FilesOf(k, user, r)?.His
         app.EraseFile(k, id, r)?
       end
     end

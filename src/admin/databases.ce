@@ -57,6 +57,27 @@ defn databaseMoved(r, x)
   result.Ok({Tenant: tenant, Database: asked.Url})
 end
 
+defn databaseFiles(r)
+  (** GET /admin/databases/:tenant/files. *)
+  tenant = app.IdOf(r.Params.tenant)
+  if value.IsMissing(tenant)
+    return app.Missing()
+  end
+  app.AdminIn(r, tenant, r2 -> app.UnsettledFiles(r2))
+end
+
+defn databaseFile(r, x)
+  (** POST /admin/databases/:tenant/files: a file settled, and the event that says who did it. *)
+  tenant = app.IdOf(r.Params.tenant)
+  kind = list.FindFirst(k -> dict.Get("name", k) == x.Kind and dict.Has("Parts", k), r.Env.App.Kinds)
+  if value.IsMissing(tenant) or value.IsMissing(kind)
+    return app.Missing()
+  end
+  erased = app.AdminIn(r, tenant, r2 -> app.SettleFile(kind, x.Id, x.Of == "user", r2))?
+  _ = app.Note(r.Env, "file-settled", "Tenant $tenant: $(x.Kind) $(x.Id) is $(if x.Of == "user" "a user's" else "a thing's" end)$(if erased ", erased" else "" end).", user = r.User.Id, tenant = tenant, ip = r.Ip, route = r.Route)
+  result.Ok({Erased: erased})
+end
+
 (** The routes of the page « Databases ». *)
 databaseRoutes = [app.Serve(api.AdminDatabases, databases), app.Serve(api.AdminDatabaseOpen, databaseOpened), app.Serve(api.AdminDatabaseClose, databaseClosed),
-  app.Serve(api.AdminDatabaseMove, databaseMoved)]
+  app.Serve(api.AdminDatabaseMove, databaseMoved), app.Serve(api.AdminDatabaseFiles, databaseFiles), app.Serve(api.AdminDatabaseFile, databaseFile)]

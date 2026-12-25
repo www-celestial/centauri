@@ -1,0 +1,225 @@
+(* Whose a file is, when each tenant has its own database (files.ce, whose Files says the fields). Every database numbers
+   its things from the same start, so that a number there may be both a thing of it and a user of the platform's. Store
+   records which one an owner is: a user or a tenant for a file with a Sealer, a thing of the database for one with
+   LocalOwner. A file of before has neither: it is a user's when the history of the database says that he wrote it, no
+   user's when it is older than his account, and else nobody can tell: it is given to no one and erased for no one, it
+   is listed (the export, the erasure's event, the page « Databases »), and an administrator settles it. *)
+use src/app/data
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/dict
+use std/list
+use std/log
+use std/result
+use std/value
+
+(** The sealer of a Store that names none: apart from missing, which a number that couldn't be read gives. *)
+NoSealer = {NoSealer: true}
+
+kindIn(name, a) = list.FindFirst(k -> dict.Get("name", k) == name, a.Kinds)   (* The kind of a name in an app, or missing. *)
+
+marks(kind, name) = not (name in dict.GetOr("own", [], kind))   (* Is this field of a kind of Files the one Store writes, not one the app gave it? *)
+
+inTenantDb(r) = ownsDatabases(r.Env) and under(r.Db) != r.Env.State.Platform   (* Is r.Db a database of one tenant's? *)
+
+defn accountIn(id, env)
+  (** The user of the platform's with a number, or missing. *)
+  kind = kindIn("centauri_user", env.App)
+  if value.IsMissing(kind) result.Ok(missing) else data.Get(kind, id, env.State.Platform) end
+end
+
+defn isMemberOf(user, r)
+  (** Is a user a member of the tenant of r: true too when r names none, as in a job. *)
+  tenant = dict.Get("Tenant", if value.IsMissing(dict.Get("User", r)) {} else r.User end)
+  tenant = if value.IsMissing(tenant) dict.Get("DbTenant", r) else tenant end
+  kind = kindIn("centauri_member", r.Env.App)
+  if value.IsMissing(tenant) or value.IsMissing(kind)
+    return result.Ok(true)
+  end
+  rows = data.Find(1, m -> {Where: [[m, kind.User, user], [m, kind.Tenant, tenant]], Give: {Id: m}, Limit: 1}, r.Env.State.Platform)?
+  result.Ok(value.Len(rows) > 0)
+end
+
+defn isThingIn(id, r)
+  (** Has a number a fact of some kind in r.Db, a tenant's database: true too when it can't be read. *)
+  for k in KindsOf(r.Env.App, "tenant")
+    got = data.Get(k, id, under(r.Db))
+    if result.IsErr(got) or value.IsSome(got.Value)
+      return true
+    end
+  end
+  false
+end
+
+defn ownership(kind, owner, sealer, r)
+  (** What Store records for these arguments: an Ok of {Owner, Seal, Fields}, the file's Owner (missing for nobody's), the
+      thing whose key seals its bytes (0, the database's own key), and the fields that say which the owner is (Sealer,
+      LocalOwner). An owner given alone in a tenant's own database is the asking user or the tenant when it has his
+      number, sealed under the thing of that number when there is one, as before; another number is a local thing's, or
+      the user's of that number when no such thing is there; and when it is both a thing's there and a member's of the
+      tenant, nobody can tell: the log says so, and an administrator settles it. *)
+  user = if value.IsMissing(dict.Get("User", r)) {} else r.User end
+  tenant = dict.GetOr("Tenant", missing, user)
+  whose = if value.IsMissing(owner) tenant else owner end
+  whose = if value.IsMissing(whose) or whose == 0 missing else whose end   (* a file of nobody names none: no thing is #0 *)
+  if not value.Equal(sealer, NoSealer)
+    if not marks(kind, "Sealer")
+      return result.Err({Kind: "api", Status: 500, Message: "The kind $(dict.Get("name", kind)) has a field Sealer of its own: Store takes no sealer for it."})
+    end
+    if value.IsMissing(sealer)
+      return result.Err({Kind: "api", Status: 404, Message: "The thing whose key is to seal this file is not there."})
+    end
+    return result.Ok({Owner: whose, Seal: sealer, Fields: sealedBy(sealer)})
+  end
+  if value.IsMissing(owner) or owner == 0 or not inTenantDb(r)
+    return result.Ok({Owner: whose, Seal: SealerOf(r, owner = owner), Fields: {}})
+  end
+  asker = value.Equal(owner, dict.Get("Id", user)) or value.Equal(owner, tenant)
+  if not asker and value.IsMissing(accountIn(owner, r.Env)?)
+    return result.Ok({Owner: owner, Seal: owner, Fields: {LocalOwner: true}})
+  end
+  if not isThingIn(owner, r)
+    return result.Ok({Owner: owner, Seal: 0, Fields: sealedBy(0)})
+  end
+  if not asker and not isMemberOf(owner, r)?
+    return result.Ok({Owner: owner, Seal: owner, Fields: {LocalOwner: true}})
+  end
+  told = {Kind: dict.Get("name", kind), Owner: owner, Tenant: tenant}
+  if asker
+    log.Warn("a file stored with an owner and no sealer: it is taken for the user's, and sealed under the thing of the same number; give a sealer", told)
+    return result.Ok({Owner: owner, Seal: owner, Fields: sealedBy(owner)})
+  end
+  log.Warn("a file stored with an owner that is both a thing of this database and a member of the tenant: give a sealer, or settle it on the page Databases", told)
+  result.Ok({Owner: owner, Seal: owner, Fields: {}})
+end
+
+sealedBy(sealer) = {Sealer: if sealer == 0 data.New(1) else sealer end}   (* The field Sealer: the file itself for the database's own key, as no thing is #0. *)
+
+defn wroteIt(kind, id, user, db)
+  (** Does the history of a tenant's database say that a user wrote himself a file as his: false when it doesn't reach
+      so far. *)
+  before = missing
+  while true
+    got = cepheus.History(id, under(db), limit = 100, before = before)
+    if result.IsErr(got)
+      return false
+    end
+    for g in got.Value.Groups
+      if g.By == user and list.Any([c.Kind == "added" and value.Equal(c.Fact, [id, "$(dict.Get("name", kind))/Owner", user]) for c in g.Changes])
+        return true
+      end
+    end
+    before = got.Value.Before
+    if value.IsMissing(before)
+      return false
+    end
+  end
+end
+
+defn claimOf(kind, id, f, born, r)
+  (** What a file of a tenant's own database is to the user whose number its Owner is: "his", "other", or "unsettled".
+      born is when his account was made, or missing when it is gone. *)
+  if marks(kind, "LocalOwner") and dict.Get("LocalOwner", f) == true
+    return "other"
+  end
+  if marks(kind, "Sealer") and value.IsSome(dict.Get("Sealer", f))
+    return "his"
+  end
+  made = dict.Get("Created", f)
+  if value.IsSome(born) and value.IsSome(made) and made < born
+    return "other"
+  end
+  if wroteIt(kind, id, f.Owner, r.Db) "his" else "unsettled" end
+end
+
+defn FilesOf(kind, user, r)
+  (** The files of a kind of Files in r.Db whose Owner has a user's number: an Ok of {His, Unsettled}, their ids. His are
+      the ones that are his for sure; Unsettled, those of a tenant's own database that nobody can tell from a file of
+      the local thing of that number (SettleFile). *)
+  ids = [x.Id for x in data.Find(1, f -> {Where: [[f, kind.Owner, user]], Give: {Id: f}, Sort: [f]}, r.Db)?]
+  if value.Len(ids) == 0 or not inTenantDb(r)
+    return result.Ok({His: ids, Unsettled: []})
+  end
+  u = accountIn(user, r.Env)?
+  out = {His: [], Unsettled: []}
+  for id in ids
+    f = data.Get(kind, id, r.Db)?
+    claim = if value.IsMissing(f) "other" else claimOf(kind, id, f, if value.IsMissing(u) missing else dict.Get("Created", u) end, r) end
+    if claim == "his"
+      out.His = list.Append(id, out.His)
+    else if claim == "unsettled"
+      out.Unsettled = list.Append(id, out.Unsettled)
+    end
+  end
+  result.Ok(out)
+end
+
+isFiles(kind) = dict.Has("own", kind)   (* A kind of Files? *)
+
+defn UnsettledFiles(r, most = 200)
+  (** The files of a tenant's own database r.Db that may be a user's and may be a local thing's, by kind and id, most of
+      them at most: an Ok of a list of {Kind, Id, Name, Size, Created, Owner, Email}, Email missing for an account
+      deleted since. Empty with one database for all. *)
+  out = []
+  if not inTenantDb(r)
+    return result.Ok(out)
+  end
+  accounts = {}
+  for k in [k for k in KindsOf(r.Env.App, "tenant") if isFiles(k)]
+    last = 0
+    while value.Len(out) < most
+      rows = data.Find(2, (f, o) -> {Where: [[f, k.Owner, o], data.Above(f, last)], Give: {Id: f, Owner: o}, Sort: [f], Limit: 500}, r.Db)?
+      for row in rows
+        last = row.Id
+        key = "$(row.Owner)"
+        if not dict.Has(key, accounts)
+          accounts = dict.Put(key, accountKnown(row.Owner, r.Env)?, accounts)
+        end
+        a = accounts[key]
+        if a.Known and value.Len(out) < most
+          f = data.Get(k, row.Id, r.Db)?
+          if value.IsSome(f) and claimOf(k, row.Id, f, dict.Get("Born", a), r) == "unsettled"
+            out = list.Append({Kind: dict.Get("name", k), Id: row.Id, Name: dict.GetOr("Name", "", f), Size: dict.GetOr("Size", 0, f), Created: dict.Get("Created", f), Owner: row.Owner,
+              Email: dict.Get("Email", a)}, out)
+          end
+        end
+      end
+      if value.Len(rows) < 500
+        break
+      end
+    end
+  end
+  result.Ok(out)
+end
+
+defn accountKnown(id, env)
+  (** What the platform knows of the user of a number: {Known, Born, Email}; Known without the rest for an account
+      deleted, whose event stays. *)
+  u = accountIn(id, env)?
+  if value.IsSome(u)
+    return result.Ok({Known: true, Born: dict.Get("Created", u), Email: dict.Get("Email", u)})
+  end
+  gone = data.Find(1, e -> {Where: [[e, Event.User, id], [e, Event.Kind, "account-deleted"]], Give: {Id: e}, Limit: 1}, env.State.Platform)?
+  result.Ok({Known: value.Len(gone) > 0})
+end
+
+defn SettleFile(kind, id, user, r)
+  (** A file that UnsettledFiles gives, settled: with user true, it is the user's of its Owner's number, in his export and
+      erased with his account, now when that account is gone already; else the local thing's of that number, and no
+      account's. An Ok of whether it was erased, a 404 for no such file, a 409 for one that is settled. *)
+  f = data.Get(kind, id, r.Db)?
+  if value.IsMissing(f)
+    return Missing()
+  end
+  owner = dict.Get("Owner", f)
+  a = if value.IsMissing(owner) {Known: false} else accountKnown(owner, r.Env)? end
+  if not inTenantDb(r) or not a.Known or claimOf(kind, id, f, dict.Get("Born", a), r) != "unsettled"
+    return Fail(409, "There is nothing to settle for this file.")
+  end
+  if user and value.IsMissing(dict.Get("Born", a))
+    EraseFile(kind, id, r)?
+    return result.Ok(true)
+  end
+  mark = if user data.Add(id, kind.Sealer, owner) else data.Add(id, kind.LocalOwner, true) end
+  data.Write([data.Expect(id, kind.Owner, owner), mark], r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
+  result.Ok(false)
+end

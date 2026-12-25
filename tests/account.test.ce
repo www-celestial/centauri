@@ -5,6 +5,7 @@
     of a tenant, then his data gone, the history of SQL too, every session ended, a goodbye mail, what his tenant needs
     kept), the end of a tenant, the end of an account by a super-admin, and its job run again after a crash. *)
 use src/app/data
+use deps/www-celestial/cepheus/cesia/cepheus
 use src/api
 use src/app
 use src/apptest
@@ -287,22 +288,141 @@ end
 
 plans(content) = app.FileOf(content, name = "plans.txt", type = "text/plain")
 
+defn exportOf(c, who)
+  (** The export of an account, read whole. *)
+  who.Call(api.AskExport)?
+  c.T.RunJobs()?
+  json.Parse(apptest.Drained(who.Send(api.Export)))
+end
+
+defn endOf(c, who)
+  (** An account erased, and what its event says. *)
+  who.Call(api.DeleteAccount)?
+  c.T.RunJobs()?
+  bug.Assert(value.IsMissing(data.Get(auth.User, who.User, c.T.Db)?), "the account is gone")
+  boss = c.T.Super()?
+  result.Ok([e.Detail for e in boss.Call(api.AdminEvents, {Kind: "account-deleted"})?.Rows][1])
+end
+
 defn isLocalOwnerNeverTakenForAUser()
-  (** In a tenant's own database, a file whose owner is a thing there, with the number of a user of the platform's: it
-      is in no export of that user, and stays when his account is erased. *)
+  (** In a tenant's own database, a file whose owner is a thing there, with the number of a member too: nobody can tell,
+      so that it is in no export and stays, but never in silence; the export and the event of the erasure name it. *)
   c = collided()?
   id = app.Store(Photo, plans("the plans of the team"), c.R, owner = c.B.User)?
   bug.Assert(data.Get(Photo, id, c.Db)?.Owner == c.B.User, "its owner as given")
-  c.B.Call(api.AskExport)?
-  c.T.RunJobs()?
-  x = json.Parse(apptest.Drained(c.B.Send(api.Export)))?
-  c.B.Call(api.DeleteAccount)?
-  c.T.RunJobs()?
-  bug.Assert(value.IsMissing(data.Get(auth.User, c.B.User, c.T.Db)?), "the account is gone")
+  x = exportOf(c, c.B)?
+  said = endOf(c, c.B)?
   files = list.Flatten([one.files for one in x.tenants])
   stays = value.IsSome(data.Get(Photo, id, c.Db)?)
   bug.Assert(value.Len(files) == 0 and stays, "exported: $files, there after the erasure: $stays")
+  bug.Assert(value.Equal(x.unsettled, [{Tenant: c.A.Tenant, Kind: "photo", Id: id}]), "named in the export: $(dict.Get("unsettled", x))")
+  bug.Assert(text.Contains("$(c.A.Tenant)/photo/$id", said), "and in the event: $said")
+  rows = app.UnsettledFiles(c.R)?
+  bug.Assert(value.Len(rows) == 1 and rows[1].Id == id and value.IsMissing(rows[1].Email), "listed, its account gone: $rows")
+  bug.Assert(app.SettleFile(Photo, id, true, c.R)?, "given to the user whose account is gone: erased")
+  value.IsMissing(data.Get(Photo, id, c.Db)?) and result.IsErr(app.SettleFile(Photo, id, true, c.R)) and value.Len(app.UnsettledFiles(c.R)?) == 0
+end
+
+defn isSettledFileFollowed()
+  (** A file settled for the user is in his export, one settled for the thing in none; neither is asked again. *)
+  c = collided()?
+  his = app.Store(Photo, plans("his"), c.R, owner = c.B.User)?
+  its = app.Store(Photo, plans("the thing's"), c.R, owner = c.B.User)?
+  bug.Assert(value.Len(app.UnsettledFiles(c.R)?) == 2, "two to settle")
+  bug.Assert(not app.SettleFile(Photo, his, true, c.R)? and not app.SettleFile(Photo, its, false, c.R)?, "settled")
+  bug.Assert(value.Len(app.UnsettledFiles(c.R)?) == 0 and result.IsErr(app.SettleFile(Photo, its, true, c.R)), "once")
+  x = exportOf(c, c.B)?
+  bug.Assert(value.Equal([one.Id for one in list.Flatten([one.files for one in x.tenants])], [his]) and value.IsMissing(dict.Get("unsettled", x)), "the user's in his export: $x")
+  _ = endOf(c, c.B)?
+  value.IsMissing(data.Get(Photo, his, c.Db)?) and value.IsSome(data.Get(Photo, its, c.Db)?)
+end
+
+defn written(c, by, owner)
+  (** A file as a version before wrote it, with an owner and no word of which it is. *)
+  part = data.Insert(app.Bytes, {Bytes: "old bytes"}, c.Db)?
+  data.Insert(Photo, {Tenant: c.A.Tenant, Name: "old.txt", Size: 9, Type: "text/plain", Parts: "$part", PartSize: 65536, Owner: owner, Created: c.T.Env.Now()}, c.Db, by = by)
+end
+
+defn isFileOfBeforeSettledByItsAuthor()
+  (** A file of before whose Owner is a user's number: his when he wrote it himself, never guessed when another did, and
+      a thing's for sure when it is older than his account. *)
+  c = collided()?
+  cepheus.Groups({Limit: 1}, c.Db)?   (* a fork keeps its history from the first time it is asked *)
+  his = written(c, c.B.User, c.B.User)?
+  who = written(c, c.A.User, c.B.User)?
+  x = exportOf(c, c.B)?
+  bug.Assert(value.Equal([one.Id for one in list.Flatten([one.files for one in x.tenants])], [his]), "the one he wrote: $(x.tenants)")
+  bug.Assert(value.Equal([one.Id for one in x.unsettled], [who]), "the other named: $(x.unsettled)")
+  old = written(c, c.A.User, c.B.User)?
+  data.Update(Photo, old, {Created: 1.0}, c.Db)?
+  bug.Assert(value.Equal([one.Id for one in app.UnsettledFiles(c.R)?], [who]), "older than his account: a thing's")
+  _ = endOf(c, c.B)?
+  value.Equal([value.IsSome(data.Get(Photo, id, c.Db)?) for id in [his, who, old]], [false, true, true])
+end
+
+defn isOwnFileOfTheAskerHis()
+  (** owner = r.User.Id and no sealer, in a tenant's own database: his, whether a thing there has his number or not. A
+      thing's that is no member's is the thing's. *)
+  c = collided()?
+  bos = dict.Put("User", {Id: c.B.User, Tenant: c.A.Tenant}, c.R)
+  mine = app.Store(Photo, plans("mine"), bos, owner = c.B.User)?
+  f = data.Get(Photo, mine, c.Db)?
+  bug.Assert(f.Owner == c.B.User and value.IsSome(dict.Get("Sealer", f)), "said to be his: $f")
+  thing = data.Insert(Note, {Text: "a folder"}, c.Db)?
+  its = app.Store(Photo, plans("the folder's"), bos, owner = thing)?
+  g = data.Get(Photo, its, c.Db)?
+  bug.Assert(g.Owner == thing and g.LocalOwner == true, "said to be the thing's: $g")
+  x = exportOf(c, c.B)?
+  bug.Assert(value.Equal([one.Id for one in list.Flatten([one.files for one in x.tenants])], [mine]) and value.IsMissing(dict.Get("unsettled", x)), "his: $x")
+  _ = endOf(c, c.B)?
+  value.IsMissing(data.Get(Photo, mine, c.Db)?) and value.IsSome(data.Get(Photo, its, c.Db)?)
+end
+
+defn isExportPastALostFile(s)
+  (** A file whose bytes can't be read any more stops no export: named, with its size and date, and marked. *)
+  t = apptest.Start(App, settings = s)?
+  a = t.SignUp(ana)?
+  a.Call(AddPhoto, {Text: "gone"})?
+  a.Call(AddPhoto, {Text: "kept"})?
+  f = data.Get(Photo, data.Find(1, f -> {Where: [[f, Photo.Owner, a.User]], Give: {Id: f}, Sort: [f]}, t.Db)?[1].Id, t.Db)?
+  if dict.Has("DatabaseUrl", s) data.Delete(app.Parts, text.Number(f.Parts), t.Db)? else data.Delete(app.Bytes, text.Number(f.Parts), t.Db)? end
+  x = exportOf({T: t}, a)?
+  bug.Assert(value.Len(x.files) == 2 and x.files[1].Lost == true and x.files[1].Size == 4 and value.IsMissing(dict.Get("Content", x.files[1])), "marked: $(x.files)")
+  encode.Unbase64(x.files[2].Content)? == "kept"
+end
+
+defn isExportPastALostFileOnBoth()
+  list.All([isExportPastALostFile(s) for s in backends])
+end
+
+defn isExportPastAnErasedKey()
+  (** A file of his sealed under a thing erased since: in his export, marked erased. On SQL, whose vault seals. *)
+  t = apptest.Start(App, settings = {DatabaseUrl: "sqlite"})?
+  a = t.SignUp(ana)?
+  r = {Env: t.Env, Db: t.Db, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
+  thing = data.Insert(Note, {Text: "a folder"}, t.Db)?
+  app.Store(Photo, plans("a diary"), r, owner = a.User, sealer = thing)?
+  data.Erase(thing, t.Db)?
+  x = exportOf({T: t}, a)?
+  bug.Assert(value.Len(x.files) == 1 and x.files[1].Name == "plans.txt" and x.files[1].Erased == true and value.IsMissing(dict.Get("Content", x.files[1])), "marked: $(x.files)")
+  failed = app.Store(Photo, dict.Put("Read", () -> result.Err({Kind: "job", Message: "its own reason"}), plans("x")), r)
+  bug.Assert(failed.Error.Message == "its own reason", "said as it is: $failed")
   true
+end
+
+defn isSealerChecked()
+  (** A sealer that is missing is refused, never taken for none; Sealer and LocalOwner among the fields are Store's; a
+      kind with a field Sealer of its own keeps it. *)
+  c = collided()?
+  bug.Assert(app.Store(Photo, plans("x"), c.R, sealer = missing).Error.Status == 404, "missing")
+  id = app.Store(Photo, plans("x"), c.R, fields = {Sealer: c.B.User, LocalOwner: true})?
+  f = data.Get(Photo, id, c.Db)?
+  bug.Assert(value.IsMissing(dict.Get("Sealer", f)) and value.IsMissing(dict.Get("LocalOwner", f)), "not the app's to give: $f")
+  Own = app.Files("own", more = {Sealer: data.Text()})
+  db = data.Fork(data.Empty, [Own, app.Bytes])?
+  r = dict.Put("Db", db, dict.Put("Env", dict.Put("Settings", dict.Put("TenantDatabases", "shared", c.T.Env.Settings), c.T.Env), dict.Put("User", missing, c.R)))
+  kept = app.Store(Own, plans("x"), r, fields = {Sealer: "wax"})?
+  data.Get(Own, kept, db)?.Sealer == "wax" and result.IsErr(app.Store(Own, plans("x"), r, sealer = 0))
 end
 
 defn sealedFor(r, user, thing)
