@@ -575,6 +575,7 @@ defn isDownloadKeepsItsTenantOpen()
   end
   bug.Assert(result.IsErr(a.Raw("GET", "/scans/$id").Stream(stuck)), "cut")
   bug.Assert(fiber.Receive(stalled)! == 1, "a reader who stalled holds it no more")
+  bug.Assert(a.Raw("HEAD", "/scans/$id").Status == 200 and closes() == 1, "a HEAD, which has no body, holds nothing")
   _ = a.Raw("GET", "/scans/$id")
   bug.Assert(closes() == 0, "one that has not begun")
   t.Advance(61)
