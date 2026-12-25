@@ -16,6 +16,7 @@ use std/crypto
 use std/fiber
 use std/http
 use std/list
+use std/log
 use std/math
 use std/result
 use std/text
@@ -251,11 +252,14 @@ defn upload(e, req, env, db)
       return Fail(422, "This upload began as $(u.Length) bytes of $(u.Type): go on with the same, or begin another with a new key.")
     end
     resume = if value.IsMissing(db) missing else {Key: key, Id: if value.IsMissing(u) missing else u.Id end, Ids: if value.IsMissing(u) [] else [text.Number(x) for x in text.Split(" ", u.Parts) if x != ""] end,
-      Held: held, Name: if value.IsMissing(u) missing else u.Name end, At: if value.IsMissing(u) env.Now() else u.At end} end
+      Held: held, Name: if value.IsMissing(u) missing else u.Name end} end
+    if value.IsSome(u) and result.IsErr(data.Write([data.Expect(u.Id, Uploading.At, u.At), data.Add(u.Id, Uploading.At, env.Now())], db, why = "an upload goes on"))
+      return result.Err({Kind: "api", Status: 409, Message: "The server holds 0 bytes of this upload: begin it again.", Offset: 0})
+    end
   else if offset > 0
     return Fail(400, "An upload that goes on from an Upload-Offset needs its Idempotency-Key.")
   end
-  read = if streamed req.Read else whole(req.Body) end
+  read = goingOn(if streamed req.Read else whole(req.Body) end, resume, db, env)
   first = ""
   while offset == 0 and text.ByteLength(first) < 4096 and text.ByteLength(first) < size
     p = read()
@@ -274,6 +278,32 @@ defn upload(e, req, env, db)
   name = FileName(if value.IsDict(q) dict.Get("name", q) else missing end)
   name = if value.IsSome(resume) and value.IsText(resume.Name) resume.Name else name end
   result.Ok({Name: name, Type: declared, Size: length, Read: pieces(first, read), Resume: resume})
+end
+
+defn goingOn(read, resume, db, env)
+  (** The reader of an upload that goes on, whose age starts again as its bytes come: the keeper forgets the uploads
+      that nobody goes on with (ForgetKeys), never one that is coming, however long it takes. *)
+  if value.IsMissing(resume) or value.IsMissing(resume.Id)
+    return read
+  end
+  last = fiber.Table(1)
+  fiber.Remember("at", env.Now(), 1e300, last)
+  defn ()
+    got = read()
+    if env.Now() - fiber.Recall("at", 0, last) >= list.Min([60, env.Settings.IdempotencyTime / 4])
+      fiber.Remember("at", env.Now(), 1e300, last)
+      stillComing(resume, db, env.Now())
+    end
+    got
+  end
+end
+
+defn stillComing(resume, db, now)
+  (** The age of the record of an upload that goes on, from now again; nothing when the record is gone, which the last
+      group of Store sees. *)
+  if value.IsSome(resume) and value.IsSome(resume.Id)
+    _ = data.Write([data.Expect(resume.Id, Uploading.Key, resume.Key), data.Add(resume.Id, Uploading.At, now)], db, why = "an upload goes on")
+  end
 end
 
 defn Gather(file, r)
@@ -419,18 +449,62 @@ defn Store(kind, file, r, owner = missing, fields = {}, ops = [], sealer = missi
     forgetUpload(resume, r)
     return failed
   end
+  sealed = if value.IsMissing(resume) or value.Len(resume.Ids) == 0 result.Ok({Ids: ids, Old: []}) else resealed(ids, value.Len(resume.Ids), size, total, seal, resume, r) end
+  if result.IsErr(sealed)
+    dropParts(ids, r)
+    forgetUpload(resume, r)
+    return sealed
+  end
+  old = sealed.Value.Old
+  ids = sealed.Value.Ids
   fields2 = dict.Merge(fields, {Tenant: dict.Get("Tenant", if value.IsMissing(r.User) {} else r.User end), Name: file.Name, Size: total, Type: file.Type,
     Parts: text.Join(" ", ["$i" for i in ids]), PartSize: size, Owner: key, Created: r.Now})
   if value.IsSome(sealer)
     fields2.Sealer = if sealer == 0 data.New(1) else sealer end   (* the database's own key: the file names itself, no thing is #0 *)
   end
-  made = data.Write(list.Concat(Facts(kind, data.New(1), fields2), ops), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
+  (* with the record of an upload that went on, in one group: never a file whose parts the keeper took, nor a record of
+     parts that a file names *)
+  forgotten = if value.IsSome(resume) and value.IsSome(resume.Id) [data.Expect(resume.Id, Uploading.Key, resume.Key)] else [] end
+  forgotten = if value.Len(forgotten) == 0 [] else list.Concat(forgotten, result.UnwrapOr([], Gone(Uploading, resume.Id, r.Db))) end
+  made = data.Write(list.Concat(list.Concat(Facts(kind, data.New(1), fields2), ops), forgotten), r.Db, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)
   made = if result.IsOk(made) result.Ok(made.Value.Things[1]) else made end
   if result.IsErr(made)
-    dropParts(ids, r)
+    lost = value.Len(forgotten) > 0 and value.IsMissing(result.UnwrapOr(missing, data.Get(Uploading, resume.Id, r.Db)))
+    dropParts(list.Concat(ids, old), r)
+    forgetUpload(resume, r)
+    return if lost cutAt(0, "The server holds this upload no more: begin it again.") else made end
   end
-  forgetUpload(resume, r)
+  eraseParts(old, r)
   made
+end
+
+defn resealed(ids, held, size, total, seal, resume, r)
+  (** The parts of a file that went on after a cut, the first held of them stored by the requests before, whose handler
+      may have sealed them under another thing (Gather's are under the tenant's key): an Ok of {Ids, Old}, those under
+      another key than seal put again under it, one at a time, and the ones they replace. When one can't be read any
+      more, its key erased meanwhile, the Err of a cut that holds nothing: the client begins again. A fork seals none. *)
+  if r.Env.Forked
+    return result.Ok({Ids: ids, Old: []})
+  end
+  out = []
+  old = []
+  for k in 1..value.Len(ids)
+    p = if k <= held data.Get(Parts, ids[k], r.Db) else result.Ok({Owner: seal}) end
+    if result.IsOk(p) and value.IsSome(p.Value) and dict.GetOr("Owner", 0, p.Value) == seal
+      out = list.Append(ids[k], out)
+    else
+      bytes = readPart(ids[k], 0, list.Min([size, total - (k - 1) * size]), r)
+      made = if result.IsErr(bytes) bytes else putPart(bytes.Value, k, seal, r) end
+      if result.IsErr(made)
+        dropParts([x for x in out if not (x in ids)], r)
+        return if result.IsErr(bytes) cutAt(0, "The server can't read what it held of this upload any more: begin it again.") else made end
+      end
+      out = list.Append(made.Value, out)
+      old = list.Append(ids[k], old)
+      stillComing(resume, r.Db, r.Env.Now())
+    end
+  end
+  result.Ok({Ids: out, Old: old})
 end
 
 defn partSizeOf(resume, r)
@@ -444,12 +518,12 @@ defn heldOn(resume, ids, size, file, r)
   (** An upload cut short that may go on: its whole parts kept with its key, and the Err of the cut, a 400 whose
       Upload-Offset says where to go on from. *)
   held = value.Len(ids) * size
-  fields2 = {Key: resume.Key, Parts: text.Join(" ", ["$i" for i in ids]), Held: held, Length: file.Size, Type: file.Type, Name: file.Name, PartSize: size, At: resume.At}
+  fields2 = {Key: resume.Key, Parts: text.Join(" ", ["$i" for i in ids]), Held: held, Length: file.Size, Type: file.Type, Name: file.Name, PartSize: size, At: r.Env.Now()}
   wrote = if value.IsMissing(resume.Id) data.Write(Facts(Uploading, data.New(1), fields2), r.Db, why = r.Why)
-    else data.Write([data.Add(resume.Id, Uploading.Parts, fields2.Parts), data.Add(resume.Id, Uploading.Held, held)], r.Db, why = r.Why) end
+    else data.Write([data.Expect(resume.Id, Uploading.Key, resume.Key), data.Add(resume.Id, Uploading.At, r.Env.Now()), data.Add(resume.Id, Uploading.Parts, fields2.Parts), data.Add(resume.Id, Uploading.Held, held)], r.Db, why = r.Why) end
   if result.IsErr(wrote)
     dropParts(ids, r)
-    return wrote
+    return if dict.Get("Code", wrote.Error) == "conflict" cutAt(0, "The server holds this upload no more: begin it again.") else wrote end
   end
   cutAt(held, "The file was cut short: the server holds $held of its $(file.Size) bytes, send the rest from there.")
 end
@@ -474,6 +548,19 @@ defn dropParts(ids, r)
       end
     else
       _ = data.Delete(Parts, id, r.Db, why = r.Why)
+    end
+  end
+end
+
+defn eraseParts(ids, r)
+  (** Parts erased: out of the history too, so that no key left, the tenant's or the database's, reads their bytes. *)
+  for id in ids
+    gone = if r.Env.Forked result.Err(missing) else data.Erase(id, r.Db, kind = Parts, why = r.Why) end
+    if result.IsErr(gone)
+      if not r.Env.Forked
+        log.Warn("files: a part could not be erased, it is deleted: the history keeps its bytes under their key", {Part: id, Error: dict.GetOr("Message", "", gone.Error)})
+      end
+      dropParts([id], r)
     end
   end
 end
@@ -644,7 +731,7 @@ defn EraseFile(kind, id, r)
     return result.Ok(missing)
   end
   data.Erase(id, r.Db, kind = kind, by = if value.IsMissing(r.User) 0 else r.User.Id end, why = r.Why)?
-  dropParts(partIds(f), r)
+  eraseParts(partIds(f), r)
   result.Ok(missing)
 end
 

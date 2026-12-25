@@ -69,6 +69,12 @@
   names both, as before. When each tenant has its own database, a file whose `owner` was a thing of that database went
   in the export of the user who had the same number on the platform, and was erased with his account: a file there with no
   `Sealer` is now in no account's.
+- An upload that goes on after a cut is never taken by the keeper while its bytes come, however long after its beginning
+  (its client got a 201 for a file that couldn't be read), and a file and the record of its upload change in one group: an
+  upload that the server holds no more is told to begin again (`Upload-Offset: 0`).
+- All the parts of an upload cut and gone on with are sealed under its file's own `sealer` or `owner`: those that came
+  before the cut could stay under another key, still read once that thing was erased. Files stored before by such an
+  upload stay as they are.
 - When each tenant has its own database, a download keeps its tenant open to its last piece: past the end of the request,
   the closer could close the database under a slow reader, whose file was cut ("this database was closed"). A reader who
   takes nothing for `APP_TIMEOUT` seconds holds it no more ([From its sign-up on](docs/book/tenants.md#5-a-tenants-database-from-its-sign-up-on)).

@@ -249,3 +249,71 @@ defn isCutInItsFirstBytesSentAgain()
   bug.Assert(out.Status == 400 and heldOf(out) == "0", "cut: $(out.Status) $(heldOf(out))")
   apptest.Answer(cutShort(t, "/scans", a.Cookie, body, 50000, "k-1"))?.Size == 50000
 end
+
+defn isUploadGoingOnKeptByTheKeeper()
+  (** An upload cut, then gone on with nearly a day later: the keeper, which passes while its bytes come, past a day
+      from its beginning, takes none of its parts; and once it took them, the client is told to begin again, never given
+      a file that can't be read. *)
+  for mode in ["shared", "own"]
+    t = apptest.Start(App, settings = {UploadPart: 65536, TenantDatabases: mode})?
+    a = t.SignUp(ana)?
+    db = t.TenantDb(a)?
+    body = pdf(400000)
+    going = defn (cookie, key, wait, meanwhile)
+      box = fiber.Table(1)
+      fiber.Remember("n", 0, 1e300, box)
+      rest = text.ByteSlice(131073, text.ByteLength(body), body)
+      read = defn ()
+        n = fiber.Recall("n", 0, box)
+        fiber.Remember("n", n + 1, 1e300, box)
+        t.Advance(wait)
+        meanwhile(n)
+        result.Ok(if n * 65536 >= text.ByteLength(rest) "" else text.ByteSlice(n * 65536 + 1, list.Min([text.ByteLength(rest), (n + 1) * 65536]), rest) end)
+      end
+      t.Handle({Method: "POST", Path: "/scans", Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(rest), Read: read, Headers: [{Name: "host", Value: "app.test"},
+        {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: cookie}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: key},
+        {Name: "upload-offset", Value: "131072"}, {Name: "upload-length", Value: "400000"}]})
+    end
+    bug.Assert(heldOf(cutShort(t, "/scans", a.Cookie, body, 150000, "k-slow")) == "131072", "$mode: cut")
+    t.Advance(23 * 3600 + 53 * 60)
+    a = t.SignIn(ana.Email, ana.Password)?
+    out = going(a.Cookie, "k-slow", 240, n -> app.ForgetKeys(t.Env)!)
+    bug.Assert(out.Status == 201, "$mode: goes on: $(out.Status) $(out.Body)")
+    bug.Assert(apptest.Drained(a.Raw("GET", "/scans/$(apptest.Answer(out)?.Id)")) == body, "$mode: read whole")
+    _ = cutShort(t, "/scans", a.Cookie, body, 150000, "k-lost")
+    out = going(a.Cookie, "k-lost", 0, n -> if n == 1 takenAway(db, t) end)
+    bug.Assert(out.Status == 400 and heldOf(out) == "0", "$mode: begin again: $(out.Status) $(out.Body)")
+    asked = a.Raw("HEAD", "/scans?name=big.pdf", headers = [{Name: "idempotency-key", Value: "k-lost"}])
+    bug.Assert(heldOf(asked) == "0", "$mode: nothing held: $(heldOf(asked))")
+  end
+  true
+end
+
+defn takenAway(db, t)
+  (** The uploads cut short, their records erased with their parts, as a keeper of another process would. *)
+  for u in data.Find(1, u -> {Where: [[u, app.Uploading.Held, 131072]], Give: {Id: u}}, db)!
+    data.Delete(app.Uploading, u.Id, db)!
+  end
+end
+
+defn isEveryPartUnderTheSealer()
+  (** The parts of an upload cut, then gone on with, are all under the sealer that its last request gives, whatever the
+      ones before sealed them under: erased, no byte is read. On SQL, whose vault seals. *)
+  t = apptest.Start(App, settings = {UploadPart: 65536, DatabaseUrl: "sqlite"})?
+  a = t.SignUp(ana)?
+  db = t.Db
+  r = {Db: db, Env: t.Env, User: {Id: a.User, Tenant: a.Tenant}, Settings: t.Env.Settings, Now: t.Env.Now(), Why: "test"}
+  two = [data.Insert(auth.Tenant, {Name: n, Created: 0.0}, db)? for n in ["one", "two"]]
+  body = pdf(200000)
+  first = [data.Put(app.Parts, "$k", text.ByteSlice((k - 1) * 65536 + 1, k * 65536, body), db, owner = if k == 1 a.Tenant else two[1] end)? for k in 1..2]
+  u = data.Insert(app.Uploading, {Key: "k", Parts: "$(first[1]) $(first[2])", Held: 131072, Length: 200000, Type: "application/pdf", Name: "big.pdf", PartSize: 65536, At: t.Env.Now()}, db)?
+  file = dict.Merge(app.FileOf(text.ByteSlice(131073, 200000, body), name = "big.pdf", type = "application/pdf"), {Size: 200000, Resume: {Key: "k", Id: u, Ids: first, Held: 131072}})
+  id = app.Store(Scans, file, r, sealer = two[2])?
+  f = data.Get(Scans, id, db)?
+  bug.Assert(app.Contents(f, r)? == body, "whole")
+  under = [data.Get(app.Parts, text.Number(p), db)?.Owner for p in text.Split(" ", f.Parts)]
+  bug.Assert(value.Equal(list.Unique(under), [two[2]]), "all under it: $under")
+  bug.Assert(list.All([value.IsMissing(data.Get(app.Parts, p, db)?) for p in first]) and value.IsMissing(data.Get(app.Uploading, u, db)?), "the first ones gone, the record too")
+  data.Erase(two[2], db)?
+  list.All([result.IsErr(data.Read(app.Parts, text.Number(p), db)) for p in text.Split(" ", f.Parts)])
+end

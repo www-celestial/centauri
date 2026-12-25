@@ -134,9 +134,9 @@ defn ForgetKeys(env)
   r = {Env: env, Db: env.Db, Why: "uploads cut short forgotten"}
   for row in ups
     u = data.Get(Uploading, row.Id, env.Db)?
-    if value.IsSome(u)
+    (* the record first, if nobody went on with it meanwhile: a part goes only once no upload can name it *)
+    if value.IsSome(u) and result.IsOk(data.Write(list.Append(data.Expect(row.Id, Uploading.At, u.At), Gone(Uploading, row.Id, env.Db)?), env.Db, why = r.Why))
       dropParts([text.Number(x) for x in text.Split(" ", dict.GetOr("Parts", "", u)) if x != ""], r)
-      forgetUpload({Id: row.Id}, r)
     end
   end
   if ownsDatabases(env) and env.Db == env.State.Platform
