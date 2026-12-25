@@ -91,6 +91,9 @@ is then no key of the office's to erase. An `owner` that a handler gives (`app.S
 is a thing of that same database, never the tenant nor a user, things of the platform's: leave it out for the office's
 files.
 
+In dev on a server of Cepheus, a GET reads a fork of the database, which holds no file either: `app.Download` and
+`app.Contents` read the bytes on the server it was made from.
+
 `app.Download(Scans, id, r)` sends it part by part, reading only the parts under the range asked:
 
 | `Range` | answer |

@@ -1,0 +1,154 @@
+(** The files of Centauri on a real server of Cepheus, which a fork in memory can't show: its vault refuses an owner
+    that is no thing of the database, and a fork, which a GET reads in dev, holds no byte of a file. The same app with one
+    database for all, then with one for each tenant, its profile "test" (a GET reads a fork, as in dev): files stored,
+    read whole and by ranges, by app.Download and app.Contents; one with an owner of its own; one of nobody; an upload cut
+    short that goes on; an image and its variants, those of its job and one made at its first request. A line a check, and
+    1 when one fails. Run by tools/files-on-cepheus.sh, which starts the server. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use src/images
+use std/check
+use std/dict
+use std/fiber
+use std/http
+use std/image
+use std/io
+use std/json
+use std/list
+use std/math
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Scans = app.Files("scan")
+Person = app.Kind("person", {Tenant: data.Link(), Name: data.Text()})
+Photos = images.Kind("photo")
+
+defn stored(r, file)
+  id = app.Store(Scans, file, r)?
+  {Id: id}
+end
+
+defn dropped(r, file)
+  (** A file that somebody who isn't signed in leaves to a tenant, or to no one (0). *)
+  to = app.IdOf(r.Params.to)
+  stored(if to == 0 or value.IsMissing(to) r else app.ForTenant(to, r)? end, file)
+end
+
+defn storedFor(r, file)
+  (** A file sealed for a person of the same database, made here. *)
+  who = data.Insert(Person, {Tenant: r.User.Tenant, Name: "Bo"}, r.Db)?
+  id = app.Store(Scans, file, r, owner = who)?
+  {Id: id}
+end
+
+defn photo(r, file)
+  id = images.Store(Photos, file, r)?
+  {Id: id}
+end
+
+defn whole(r)
+  f = app.Own(Scans, r.Params.id, r)?
+  bytes = app.Contents(f, r)?
+  {Size: text.ByteLength(bytes)}
+end
+
+made = check.Record({Id: check.Id()})
+Module = app.Module("scans", kinds = [Scans, Person, Photos], serve = [app.Serve(api.Upload("/scans", ["application/pdf"], out = made, role = "member"), stored),
+  app.Serve(api.Upload("/persons", ["application/pdf"], out = made, role = "member"), storedFor), app.Serve(api.Upload("/drops/:to", ["application/pdf"], out = made, role = "public"), dropped),
+  app.Serve(api.Upload("/photos", ["image/png"], out = made, role = "member"), photo),
+  app.Serve(api.Get("/photos/:id", out = check.Record({Src: check.Text()}), role = "member"), r -> images.Picture(images.Own(Photos, r.Params.id, r)?, r.Env)),
+  app.Serve(api.Get("/scans/:id", out = api.File(), role = "member"), r -> app.Download(Scans, r.Params.id, r)),
+  app.Serve(api.Get("/scans/:id/size", out = check.Record({Size: check.Int(0)}), role = "member"), whole)])
+App = app.Of([auth.Module(), images.Module(kinds = [Photos]), Module], name = "files")
+
+defn said(name, ok, got = "")
+  (** One check: its line, and whether it held. *)
+  io.Print("$(if ok "ok  " else "BAD " end) $name$(if ok "" else ": $got" end)")
+  ok
+end
+
+pdf(n) = "%PDF-1.7\n$(text.Repeat(math.Div(n, 10), "0123456789"))"   (* The bytes of a PDF, by its first ones. *)
+
+defn sent(c, path, body, type = "application/pdf", headers = [])
+  (** An upload, and its response. *)
+  c.Raw("POST", path, body = body, headers = list.Append({Name: "content-type", Value: type}, headers))
+end
+
+defn cut(t, c, body, came, key)
+  (** The same upload, its connection cut once came bytes of it came. *)
+  left = fiber.Channel(size = 1)
+  fiber.Send(text.ByteSlice(1, came, body), left)
+  fiber.Close(left)
+  read = defn ()
+    got = fiber.Receive(left, timeout = 0)
+    if result.IsOk(got) got else result.Err({Kind: "http", Message: "cut"}) end
+  end
+  t.Handle({Method: "POST", Path: "/scans", Query: "name=big.pdf", Body: "", Peer: "198.51.100.1", Size: text.ByteLength(body), Read: read, Headers: [{Name: "host", Value: "app.test"},
+    {Name: "sec-fetch-site", Value: "same-origin"}, {Name: "cookie", Value: c.Cookie}, {Name: "content-type", Value: "application/pdf"}, {Name: "idempotency-key", Value: key}]})
+end
+
+idIn(out) = dict.GetOr("Id", 0, result.UnwrapOr({}, apptest.Answer(out)))   (* The id an upload answered, or 0. *)
+offsetIn(out) = http.HeaderValue("upload-offset", out.Headers)
+
+defn tried(mode, name)
+  (** The checks with TenantDatabases mode, the app's database name on the server: whether all held. *)
+  url = "cepheus://localhost/$name?socket=$(sys.Env("CEPHEUS_SOCKET"))"
+  own = mode == "own"
+  token = sys.Env("CEPHEUS_TOKEN")
+  db = data.Open(url, if own app.KindsOf(App, "platform") else App.Kinds end, token = token)!
+  t = apptest.Start(App, settings = {TenantDatabases: mode, CepheusToken: token, CepheusAdminToken: sys.Env("CEPHEUS_ADMIN"), Tenancy: "multi", UploadPart: 65536},
+    on = {Db: db, Env: {Settings: {DatabaseUrl: url, FilesUrl: missing}}})!
+  tag = math.Floor(sys.Now() * 1000)
+  a = t.SignUp({Email: "ana$tag@example.com", Password: "correct horse 12", Name: "Ana"})!
+  all = []
+  body = pdf(200000)
+  out = sent(a, "/scans?name=a.pdf", body)
+  all = list.Append(said("$mode: a file stored", out.Status == 201, "$(out.Status) $(out.Body)"), all)
+  id = idIn(out)
+  got = a.Raw("GET", "/scans/$id")
+  all = list.Append(said("$mode: downloaded whole", got.Status == 200 and drained(got) == body, "$(got.Status) $(drained(got))"), all)
+  got = a.Raw("GET", "/scans/$id", headers = [{Name: "range", Value: "bytes=65530-65545"}])
+  all = list.Append(said("$mode: a range of it", got.Status == 206 and drained(got) == text.ByteSlice(65531, 65546, body), "$(got.Status) $(drained(got))"), all)
+  got = a.Raw("GET", "/scans/$id/size")
+  all = list.Append(said("$mode: read whole by its handler", got.Status == 200 and text.Contains("$(text.ByteLength(body))", got.Body), "$(got.Status) $(got.Body)"), all)
+  out = sent(a, "/persons?name=b.pdf", body)
+  got = a.Raw("GET", "/scans/$(idIn(out))")
+  all = list.Append(said("$mode: a file of an owner of its own", out.Status == 201 and drained(got) == body, "$(out.Status) $(out.Body)"), all)
+  out = sent(t.Anyone(), "/drops/$(if own a.Tenant else 0 end)?name=c.pdf", body)
+  all = list.Append(said("$mode: a file of nobody", out.Status == 201, "$(out.Status) $(out.Body)"), all)
+  out = cut(t, a, body, 150000, "k-$tag")
+  held = a.Raw("HEAD", "/scans?name=big.pdf", headers = [{Name: "idempotency-key", Value: "k-$tag"}])
+  all = list.Append(said("$mode: an upload cut short says what is held", offsetIn(out) == "131072" and offsetIn(held) == "131072", "$(out.Status) $(out.Body) $(offsetIn(out)), then HEAD $(offsetIn(held))"), all)
+  out = sent(a, "/scans?name=big.pdf", text.ByteSlice(131073, text.ByteLength(body), body), headers = [{Name: "idempotency-key", Value: "k-$tag"}, {Name: "upload-offset", Value: "131072"},
+    {Name: "upload-length", Value: "$(text.ByteLength(body))"}])
+  got = a.Raw("GET", "/scans/$(idIn(out))")
+  all = list.Append(said("$mode: and goes on from there", out.Status == 201 and drained(got) == body, "$(out.Status) $(out.Body)"), all)
+  out = sent(a, "/photos?name=p.png", image.Encode("png", image.New(500, 400, "#cc6633"))!, type = "image/png")
+  ran = t.RunJobs()
+  got = a.Raw("GET", "/photos/$(idIn(out))")
+  src = if got.Status == 200 json.Parse(got.Body)!.Src else "/none" end
+  seen = a.Raw("GET", src)
+  all = list.Append(said("$mode: an image and the variants of its job", out.Status == 201 and seen.Status == 200 and value.IsSome(image.Type(drained(seen))), "$(out.Status) $(out.Body) $ran $(got.Body) $(seen.Status)"), all)
+  home = t.TenantDb(a)!
+  img = data.Get(Photos, idIn(out), home)!
+  if value.IsSome(img)
+    square = images.Url(dict.Put("Id", idIn(out), img), t.Env, width = 200, height = 200, fit = "cover", format = "webp")
+    seen = a.Raw("GET", square)
+    all = list.Append(said("$mode: a variant made at its first request", seen.Status == 200 and value.IsSome(image.Type(drained(seen))), "$(seen.Status) $(seen.Body)"), all)
+  end
+  list.All(all)
+end
+
+defn drained(out)
+  (** The body of a response, or how its stream broke. *)
+  got = fiber.Wait(fiber.Spawn(() -> apptest.Drained(out)))
+  if result.IsOk(got) got.Value else "broken: $(got.Error)" end
+end
+
+held = [tried("shared", "shared"), tried("own", "platform")]
+sys.Exit(if list.All(held) 0 else 1 end)

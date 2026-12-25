@@ -105,6 +105,9 @@ avec lui ; il n'y a alors pas de clé du cabinet à effacer. Un `owner` que donn
 owner = patient)`) est une chose de cette même base, jamais le tenant ni un utilisateur, qui sont des choses de la
 plateforme : ne le donnez pas pour les fichiers du cabinet.
 
+En dev sur un serveur de Cepheus, un GET lit un fork de la base, qui ne garde pas de fichier non plus : `app.Download`
+et `app.Contents` lisent les octets sur le serveur d'où il vient.
+
 `app.Download(Scans, id, r)` l'envoie partie par partie, en ne lisant que les parties sous la plage demandée :
 
 | `Range` | réponse |

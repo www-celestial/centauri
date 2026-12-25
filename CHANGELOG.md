@@ -69,6 +69,9 @@
   deleted in the open tenants' databases too.
 - An upload cut within its first bytes, or whose handler keeps nothing of it, answers `Upload-Offset: 0` and lets its
   `Idempotency-Key` go: the same upload sent again got the 400 of the first for a day.
+- In dev on a server of Cepheus, a GET reads the bytes of a file (`app.Download`, `app.Contents`, `app.Sent`): it reads
+  a fork, which holds no file, and answered 500 or a file cut at its first byte. `tools/files-on-cepheus.sh` runs the
+  files on a real server, with one database for all and with one each.
 - Every membership has its `Key`, `user/tenant`, unique: a sign-up (with its tenant, by an invitation, in a single
   tenant, by a passkey or a provider) wrote none, so that a question by `auth.Member.Key` missed those and only the
   joins were guarded. A sign-up now takes the ids of the user and of his tenant in a first group, then writes everything

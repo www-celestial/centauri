@@ -510,13 +510,24 @@ end
 
 allDigits(s) = text.ByteLength(s) > 0 and text.ByteLength(s) <= 15 and value.IsMissing(text.ByteFindAny("0123456789", 1, s, not = true))   (* A number of digits only. *)
 
+defn heldIn(r)
+  (** The database whose vault holds the files of r.Db: itself, but for the fork that a GET reads in dev (getDb), the
+      server's it was made from, with the same rights: a fork holds no file, and a part never changes. A database that
+      the handler put in r.Db is read as it is. *)
+  fork = dict.Get("Fork", r)
+  if value.IsMissing(fork) or under(r.Db) != under(fork.Db) or data.Backend(r.Db) != "cepheus"
+    return r.Db
+  end
+  fork.From()
+end
+
 defn readPart(id, from, n, r)
   (** n bytes of a part from its byte from (from 0). *)
   if r.Env.Forked
     b = data.Get(Bytes, id, r.Db)?
     return result.Ok(text.ByteSlice(from + 1, from + n, b.Bytes))
   end
-  data.Read(Parts, id, r.Db, from = from, len = n)
+  data.Read(Parts, id, heldIn(r), from = from, len = n)
 end
 
 defn disposition(name)
