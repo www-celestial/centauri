@@ -106,9 +106,13 @@ avec lui ; il n'y a alors pas de clé du cabinet à effacer.
 Deux arguments en disent plus, et ce sont deux choses différentes :
 
 ```cesia norun
-app.Store(Scans, file, r, sealer = patient)                       (* the office's file, sealed under the patient's key *)
-app.Store(Scans, file, r, owner = r.User.Id, sealer = patient)    (* the user's own file, sealed the same *)
-app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)          (* the user's own, sealed with the key of the database *)
+use src/app
+
+Scans = app.Files("scan")
+
+officeScan(r, file, patient) = app.Store(Scans, file, r, sealer = patient)                    (* the office's file, sealed under the patient's key *)
+ownScan(r, file, patient) = app.Store(Scans, file, r, owner = r.User.Id, sealer = patient)    (* the user's own file, sealed the same *)
+ownPlain(r, file) = app.Store(Scans, file, r, owner = r.User.Id, sealer = 0)                  (* the user's own, sealed with the key of the database *)
 ```
 
 - `sealer`, la chose dont la clé scelle les octets : n'importe quelle chose de `r.Db`, la base de la requête, ou 0 pour
