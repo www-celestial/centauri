@@ -2,6 +2,12 @@
 
 ## 0.6.0 (not released)
 
+### The files of a front have their own limit
+
+- Fixed: the files of a front counted as requests of their address, some ten each time a page opened, so that a few
+  people behind one address, or some tabs opened at once, met a 429 for `page.js` and an empty screen. They are now
+  counted apart, ten times `APP_LIMIT_IP` a minute for an address. Nothing to change in an app.
+
 ### Fuzz within the body that an app reads
 
 - Fixed: `apptest.Fuzz` built the largest value that each shape allows, gigabytes for lists of lists of long texts, and the

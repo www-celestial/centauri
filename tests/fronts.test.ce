@@ -201,3 +201,16 @@ defn isAFileSentByAPlainForm()
   same([lying.Status, none.Status], [415, 400], "its type by its bytes; a form without a file")
   true
 end
+
+defn isFileLimitedApart()
+  (** The files of a front don't take from the requests of their address, and have a limit too, ten times as high. *)
+  t = apptest.Start(appOf(templates), settings = {LimitIp: 40})?
+  file = "app.css"
+  files = [t.Raw("GET", "/$file").Status for k in 1..60]
+  same(list.Unique(files), [200], "sixty files pass where an address has a burst of 10")
+  asked = [t.Raw("GET", "/notes").Status for k in 1..11]
+  same(list.Last(asked), 429, "the requests keep their limit")
+  same(list.First(asked), 200, "which the files took nothing of")
+  more = [t.Raw("GET", "/$file").Status for k in 1..60]
+  same(list.Last(more), 429, "the files have one too")
+end

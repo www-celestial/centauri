@@ -304,7 +304,7 @@ defn Start(a, s, db, readDb = missing, clock = missing, provide = {}, roleDbs = 
       Err whose Lines say every problem of the services, one each. *)
   keys = crypto.Open()?
   hashSlots = dict.GetOr("HashSlots", 2, s)
-  rates = {Ip: ipRate(s.LimitIp), User: ipRate(s.LimitUser), Tenant: ipRate(s.LimitTenant)}
+  rates = {Ip: ipRate(s.LimitIp), File: ipRate(10 * s.LimitIp), User: ipRate(s.LimitUser), Tenant: ipRate(s.LimitTenant)}
   keyRate = ipRate(dict.GetOr("KeyLimit", 600, s))
   state = State(slots = hashSlots, kept = s.LogLines, clock = clock, rates = rates)?
   key = if value.IsMissing(dict.Get("Secret", s)) crypto.Random(32, keys) else crypto.Blake2b("centauri cursor $(s.Secret)", keys) end

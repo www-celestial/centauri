@@ -277,8 +277,9 @@ defn frontFile(front, rel)
 end
 
 defn served200(file, req)
-  (** A file of a front as the shelf answers it: a 304 when the browser holds it, its brotli bytes when it takes them. *)
-  Shelved({f: file}, "f", req)
+  (** A file of a front as the shelf answers it: a 304 when the browser holds it, its brotli bytes when it takes them; File, for
+      its limit (fileDoor). *)
+  dict.Put("File", true, Shelved({f: file}, "f", req))
 end
 
 (* ---- Which request asks for a page. *)

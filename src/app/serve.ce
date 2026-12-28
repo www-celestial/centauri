@@ -102,7 +102,8 @@ defn front(base, req, env)
   end
   if not dict.Has("Done", out)
     (* no route took it, so the limit of its address is counted here; a route counts it with the user's *)
-    refused = limited(door(ip, env.State, missing, missing, missing, missing, 0), env, ip, req.Method, rid)
+    d = if dict.GetOr("File", false, out) fileDoor(ip, env.State) else door(ip, env.State, missing, missing, missing, missing, 0) end
+    refused = limited(d, env, ip, req.Method, rid)
     if not value.IsMissing(refused)
       out = refused
     else if out.Status >= 400 and not dict.Has("Html", out)   (* a page of the front's own, as 404.html, stays *)

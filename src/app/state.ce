@@ -24,9 +24,9 @@ defn State(slots = 2, waiting = 64, kept = 500, keys = 100000, clock = missing, 
       keys of the rate limits it holds, and the most sessions and values it keeps, past which those whose time passed
       go, then those due soonest (fiber.Table); clock, the time of a test, which Advance moves, else the time of the system; rates, the limits
       of an address, a user and a tenant that door counts, as {Ip, User, Tenant} of rateOf (600, 1,200 and 6,000 a
-      minute unless given). *)
+      minute unless given), and File, the files of the front that an address takes (6,000). *)
   ch = fiber.Channel(size = 4096)
-  r = if value.IsMissing(rates) {Ip: rateOf(600, 60, 150), User: rateOf(1200, 60, 300), Tenant: rateOf(6000, 60, 1500)} else rates end
+  r = if value.IsMissing(rates) {Ip: rateOf(600, 60, 150), User: rateOf(1200, 60, 300), Tenant: rateOf(6000, 60, 1500), File: rateOf(6000, 60, 1500)} else dict.Merge({File: rateOf(6000, 60, 1500)}, rates) end
   st = {Ch: ch, Clock: missing, Rates: r, Nobody: limitsOf(missing, r), Limits: fiber.Table(keys, shared = "centauri limits"),
     Sessions: fiber.Table(keys, shared = "centauri sessions"), Memo: fiber.Table(keys, shared = "centauri memo"),
     Log: fiber.Ring(kept, shared = "centauri log")}
@@ -182,6 +182,13 @@ defn door(ip, state, session, store, user, endpoint, gen)
     a = SharedAdmit(keys, rates, now, state)
   end
   {Ok: a.Ok, Retry: a.Retry, Key: a.Key, User: c.User, Hit: true, Gen: gen, Now: now}
+end
+
+defn fileDoor(ip, state)
+  (** The door of a file of the front, answered from memory: counted apart from the requests of its address, for ten times
+      as many a minute, since a page asks for all its files again each time it opens. *)
+  a = fiber.Admit(["f:$ip"], [state.Rates.File], Now(state), state.Limits)
+  {Ok: a.Ok, Retry: a.Retry, Key: a.Key, User: missing}
 end
 
 defn limitsOf(user, rates)
