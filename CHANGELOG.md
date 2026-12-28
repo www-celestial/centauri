@@ -2,6 +2,12 @@
 
 ## 0.6.0 (not released)
 
+### The places of the live screens
+
+- Fixed: tabs that vanished without a word (killed, or their network cut) still counted among the 16 screens of a session for
+  `APP_RESUME_TIME`, and kept a new tab out. The 17th now takes the place of the screen silent for longest; it is refused
+  only when 16 tabs are really there. A page that comes back in time still finds its screen.
+
 ### What lasts as long as the process survives a bug
 
 - Fixed: a bug in the keeper of a module (`start`), in the dispatcher of the jobs or in a schedule ended it in silence until the

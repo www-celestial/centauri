@@ -147,6 +147,27 @@ defn isActionSentAgainRunOnce()
   value.Len(again) == 1 and again[1].Ok.Text == "milk" and value.Equal(notes(db), ["milk"])
 end
 
+defn isPlaceOfAVanishedTabTaken()
+  (** Sixteen tabs really open refuse the seventeenth; one that leaves gives its place back at once; one that vanished without a word keeps its
+      screen for the page that comes back, and gives it up, the oldest first, to a tab that finds no other place. *)
+  one = served(data.Fork(data.Empty, App.Kinds)!)
+  ana = signUp(one.Port, "ana@example.com")
+  isIn = s -> not text.Contains("screens open already", json.Text([s.Hello, [g.Value for g in [fiber.Receive(s.Conn.Messages, timeout = 1)] if result.IsOk(g)]]))
+  tabs = [screen(one.Port, ana)? for k in 1..16]
+  bug.Assert(not isIn(screen(one.Port, ana)?), "the 17th was let in among 16 open ones")
+  ws.Send(json.Text({Bye: 1}), tabs[1].Conn)!
+  sys.Sleep(0.2)
+  bug.Assert(isIn(screen(one.Port, ana)?), "a tab that left kept its place")
+  ws.Close(tabs[2].Conn)
+  sys.Sleep(0.2)
+  ws.Close(tabs[3].Conn)
+  sys.Sleep(0.2)
+  bug.Assert(isIn(screen(one.Port, ana)?), "a tab that vanished kept its place")
+  back = screen(one.Port, ana, token = tabs[3].Hello.Token)?
+  bug.Assert(back.Hello.Resumed == true, "the last to vanish was not kept: $(back.Hello)")
+  not isIn(screen(one.Port, ana)?)
+end
+
 defn isKeyOfTheAccountAfterASignInAgain()
   (** A payment's request lost, its session ended, the account signed in again: the same key gets the first answer
       (the key is the account's, IdempotencyScope "account"), not a second note; another account's same key is its

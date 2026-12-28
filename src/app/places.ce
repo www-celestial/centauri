@@ -1,0 +1,134 @@
+(* The places of the live screens of a session: 16 at most are kept, those of its open tabs and those whose connection broke, kept
+   for the page that may come back. A page that leaves gives its place back at once (live.js says so); one that vanished, its tab
+   killed or its network cut, says nothing: its screen is silent, and the next screen that finds no place left takes that of the one
+   silent for longest. So only 16 tabs really open refuse the next. The places live in a table of the process, as the screens. *)
+use std/dict
+use std/fiber
+use std/result
+use std/list
+use std/sys
+use std/value
+
+mostScreens = 16      (* The screens of a session, as the front keeps them. *)
+heardWithin = 90      (* Seconds: an open connection that said nothing for longer is silent too; a hidden tab pings once a minute. *)
+forever = 1e300
+
+defn placesOf(env)
+  (** The table of the places: for "conn:<id>" the session's key of a connection, for "heard:<id>" when it last spoke, for a key
+      its screens, a list of {Id, Conn, Gone, Stop}: the connection it opened with, the one it has, when that broke or missing,
+      and the channel that ends it. Between a Recall and a Remember nothing waits, so each change is whole. *)
+  table = fiber.Recall("live.places", 0, env.Own)
+  if value.IsMissing(table)
+    table = fiber.Table(100000)
+    fiber.Remember("live.places", table, forever, env.Own)
+  end
+  table
+end
+
+defn placeTaken(id, key, stop, env)
+  (** A place for the screen that the connection id opens: true once it has it, false when 16 others are really there. *)
+  t = placesOf(env)
+  held = keptOf(key, t)
+  if value.Len(held) >= mostScreens
+    silent = list.SortBy(x -> x.At, [{Screen: x, At: silentSince(x, t)} for x in held if value.IsSome(silentSince(x, t))])
+    if value.IsEmpty(silent)
+      return false
+    end
+    old = silent[1].Screen
+    held = [x for x in held if x.Id != old.Id]
+    fiber.Close(old.Stop)
+  end
+  fiber.Remember("conn:$id", key, forever, t)
+  fiber.Remember(key, list.Append({Id: id, Conn: id, Gone: missing, Stop: stop}, held), forever, t)
+  true
+end
+
+defn keptOf(key, t)
+  (** The screens of a session. *)
+  held = fiber.Recall(key, 0, t)
+  if value.IsMissing(held) [] else held end
+end
+
+defn silentSince(x, t)
+  (** Since when a screen is silent, or missing for one whose page is there. *)
+  if value.IsSome(x.Gone)
+    return x.Gone
+  end
+  heard = fiber.Recall("heard:$(x.Conn)", 0, t)
+  if value.IsSome(heard) and sys.Now() - heard > heardWithin heard else missing end
+end
+
+defn placeLeft(id, key, env)
+  (** The place of a screen that ended, given back. *)
+  t = placesOf(env)
+  rest = [x for x in keptOf(key, t) if x.Id != id]
+  if value.IsEmpty(rest) fiber.Forget(key, t) else fiber.Remember(key, rest, forever, t) end
+end
+
+defn placeChanged(conn, fn, env)
+  (** Changes the screen that has a connection, if one has it. *)
+  t = placesOf(env)
+  key = fiber.Recall("conn:$conn", sys.Now(), t)
+  if value.IsSome(key) and not value.IsEmpty(keptOf(key, t))
+    fiber.Remember(key, [if x.Conn == conn fn(x) else x end for x in keptOf(key, t)], forever, t)
+  end
+  key
+end
+
+defn connectionGone(id, env)
+  (** A connection that ended: its screen, if it is kept, is silent from now on. *)
+  key = placeChanged(id, x -> dict.Put("Gone", sys.Now(), x), env)
+  t = placesOf(env)
+  fiber.Forget("heard:$id", t)
+  if value.IsSome(key)
+    fiber.Remember("conn:$id", key, sys.Now() + env.Settings.ResumeTime + 60, t)   (* for the page that comes back (connectionTaken) *)
+  end
+end
+
+defn connectionTaken(old, new, env)
+  (** A page that came back to its screen by another connection. *)
+  key = placeChanged(old, x -> dict.Merge(x, {Conn: new, Gone: missing}), env)
+  if value.IsSome(key)
+    fiber.Remember("conn:$new", key, forever, placesOf(env))
+  end
+end
+
+defn watchedConnections(route, env)
+  (** A route of the live screens, each of its requests numbered (Conn), with what its connection hears and its end noted. *)
+  handler = route.Handler
+  dict.Put("Handler", request -> connected(handler, request, env), route)
+end
+
+defn connected(handler, request, env)
+  t = placesOf(env)
+  last = fiber.Recall("last", 0, t)
+  id = if value.IsMissing(last) 1 else last + 1 end
+  fiber.Remember("last", id, forever, t)
+  answer = handler(dict.Put("Conn", id, request))
+  upgrade = dict.Get("Upgrade", answer)
+  session = dict.Get("Session", answer)
+  if value.IsSome(upgrade)
+    answer.Upgrade = (conn, rest) -> upTo(() -> upgrade(hearing(conn, id, t), rest), id, env)
+  else if value.IsSome(session)
+    answer.Session = s -> upTo(() -> session(s), id, env)
+  end
+  answer
+end
+
+defn upTo(run, id, env)
+  (** Runs a connection, then notes its end, though it stops on a bug. *)
+  ran = fiber.Wait(fiber.Spawn(run))
+  connectionGone(id, env)
+  if result.IsOk(ran) ran.Value else missing end
+end
+
+defn hearing(conn, id, t)
+  (** A connection whose every read is noted. *)
+  read = conn.Read
+  fiber.Remember("heard:$id", sys.Now(), forever, t)
+  dict.Put("Read", defn ()
+    got = read()
+    fiber.Remember("heard:$id", sys.Now(), forever, t)
+    got
+  end, conn)
+end
