@@ -73,64 +73,168 @@ Broken = [missing, "", 0, -1, 1.5, 4611686018427387903, -4611686018427387903, 1e
   text.Repeat(5000, "a"), text.FromBytes([97, 0, 98]), text.FromBytes([27, 91, 51, 49, 109]), text.FromBytes([255, 254, 97]), "<script>alert(1)</script>", "'); DROP TABLE x; --", "=CMD()",
   "../../etc/passwd", "%00", "$${7*7}", "2026-02-30", "2026-12-01T25:00:00Z", "nobody@", "@x.y", "javascript:alert(1)"]
 
-defn Breaks(shape, k, ids, mark)
+defn Breaks(shape, k, ids, mark, most = MostSent)
   (** Broken values of a shape: its good value with each field in turn given each broken value, and the broken values
-      themselves, so that every field meets every edge at least once over the cases. *)
+      themselves, so that every field meets every edge at least once over the cases. A list of one item too many is
+      made where its JSON holds in most bytes. *)
   good = Sample(shape, k, ids, mark)
-  out = [Broken[1 + math.Mod(k + j, value.Len(Broken))] for j in 1..4]
+  out = [breakAt(k, j) for j in 1..4]
   if shape.Kind == "record"
     for p in dict.Pairs(shape.Fields)
       bad = good
       bad[p.Key] = Broken[1 + math.Mod(k * 7 + text.ByteLength(p.Key), value.Len(Broken))]
       out = list.Append(bad, out)
       inner = good
-      inner[p.Key] = Breaks(p.Value, k, ids, mark)[1]
+      inner[p.Key] = breakAt(k, 1)
       out = list.Append(inner, out)
     end
   end
-  if shape.Kind == "list"
+  if shape.Kind == "list" and 2.0 + (shape.Max + 1.0) * (1.0 + sizeOf(shape.Of, "sample", ids, mark)) <= most
     out = list.Append(list.Fill(Sample(shape.Of, k, ids, mark), shape.Max + 1), out)
   end
   out
 end
 
-defn Edge(shape, high, k, ids, mark)
+breakAt(k, j) = Broken[1 + math.Mod(k + j, value.Len(Broken))]
+
+(* ---- At the edges ----
+
+   A shape may allow far more than a server reads: a thousand lists of a hundred lists of two hundred long texts are gigabytes.
+   So each value is made within a room, the bytes of its JSON, and what it would take is told from its shape before
+   anything is made. *)
+
+(** The bytes of JSON that a value at the edges holds in unless one says otherwise: the MaxBody of an app by default. *)
+MostSent = 1048576
+
+defn sizeOf(shape, how, ids, mark)
+  (** The most bytes that the JSON of a value of a shape takes, a float, nothing being made: at its lowest (how "low"),
+      at its highest ("high"), or as Sample gives it ("sample"). *)
+  kind = shape.Kind
+  if kind == "text"
+    lo = if how == "high" shape.Max else shape.Min end
+    return 2.0 + (if how == "sample" list.Min([shape.Max, list.Max([lo, text.ByteLength(mark) + 20])]) else lo end)
+  end
+  if kind == "list"
+    n = if how == "high" shape.Max else if how == "low" shape.Min else clamp(1, shape.Min, shape.Max) end
+    return if n == 0 2.0 else 2.0 + n * (1.0 + sizeOf(shape.Of, how, ids, mark)) end
+  end
+  if kind == "record"
+    return 2.0 + list.Sum(list.Prepend(0.0, [4.0 + text.ByteLength(p.Key) + sizeOf(p.Value, how, ids, mark) for p in dict.Pairs(shape.Fields)]))
+  end
+  if kind == "secret" or kind == "oneof"
+    return 2.0 + text.ByteLength(value.Text(if kind == "oneof" shape.Values else Sample(shape, 1, ids, mark) end)) + 20
+  end
+  if kind == "email" or kind == "url"
+    return 60.0 + text.ByteLength(mark)
+  end
+  40.0   (* a number, an id, a day, true or false *)
+end
+
+defn Edge(shape, high, k, ids, mark, room = MostSent)
   (** A good value of a shape at an edge of its bounds: its lowest (high false) or its highest, as an Int at its Min or
-      Max, a text of Min or Max bytes, a list of Min or Max items. *)
+      Max, a text of Min or Max bytes, a list of Min or Max items. Its JSON takes at most room bytes, or what its lowest
+      takes: the fields of a record share the room, those that ask for less first; a list has as many items as hold there
+      at their lowest, and its first one what is left. *)
   kind = shape.Kind
   if kind == "int" or kind == "float" or kind == "money"
     return if high shape.Max else shape.Min end
   end
   if kind == "text"
-    return fit(mark, if high shape.Max else shape.Min end, if high shape.Max else shape.Min end)
+    n = if high list.Max([shape.Min, math.Floor(list.Min([1.0 * shape.Max, room - 2.0]))]) else shape.Min end
+    return fit(mark, n, n)
   end
   if kind == "list"
-    n = if high shape.Max else shape.Min end
-    return if n == 0 [] else [Edge(shape.Of, high, k + j, ids, mark) for j in 1..n] end
+    low = 1.0 + sizeOf(shape.Of, "low", ids, mark)
+    n = if high list.Max([shape.Min, math.Floor(list.Min([1.0 * shape.Max, (room - 2.0) / low]))]) else shape.Min end
+    if n == 0
+      return []
+    end
+    if not high or 2.0 + n * (1.0 + sizeOf(shape.Of, "high", ids, mark)) <= room
+      return [Edge(shape.Of, high, k + j, ids, mark, room = room) for j in 1..n]
+    end
+    first = Edge(shape.Of, true, k + 1, ids, mark, room = room - 3.0 - (n - 1) * low)
+    return list.Prepend(first, [Edge(shape.Of, false, k + j, ids, mark) for j in list.Range(2, n)])
   end
   if kind == "record"
+    rooms = {}
+    if high
+      asks = [{Key: p.Key, Low: sizeOf(p.Value, "low", ids, mark), High: sizeOf(p.Value, "high", ids, mark)} for p in dict.Pairs(shape.Fields)]
+      left = room - sizeOf(shape, "low", ids, mark)
+      n = value.Len(asks)
+      for a in list.SortBy(a -> a.High - a.Low, asks)
+        more = list.Max([0.0, list.Min([a.High - a.Low, left / n])])
+        rooms[a.Key] = a.Low + more
+        left -= more
+        n -= 1
+      end
+    end
     out = {}
     for p in dict.Pairs(shape.Fields)
-      out[p.Key] = Edge(p.Value, high, k, ids, mark)
+      out[p.Key] = Edge(p.Value, high, k, ids, mark, room = dict.GetOr(p.Key, room, rooms))
     end
     return out
   end
   Sample(shape, k, ids, mark)
 end
 
-defn Edges(shape, k, ids, mark)
-  (** Good values at the edges: the whole value at its lowest and at its highest, then each field of a record alone at
-      its lowest and its highest, the others as Sample gives them. *)
-  out = [Edge(shape, false, k, ids, mark), Edge(shape, true, k, ids, mark)]
+defn aloneIn(shape, ids, mark)
+  (** Where the texts and the lists of a shape are, the inner ones too: a list of paths, each of the names of fields and of 0 for an item. *)
+  if shape.Kind == "text"
+    return [[]]
+  else if shape.Kind == "list"
+    return list.Prepend([], if shape.Max == 0 [] else [list.Prepend(0, p) for p in aloneIn(shape.Of, ids, mark)] end)
+  else if shape.Kind == "record"
+    return list.Flatten([[list.Prepend(f.Key, p) for p in aloneIn(f.Value, ids, mark)] for f in dict.Pairs(shape.Fields)])
+  end
+  []
+end
+
+defn edgeAt(shape, path, k, ids, mark, room)
+  (** A good value whose part at path alone is at its highest, all the rest at its lowest, but that a list on the way has an item. *)
+  if value.IsEmpty(path)
+    return Edge(shape, true, k, ids, mark, room = room)
+  end
+  low = sizeOf(shape, "low", ids, mark)
+  if shape.Kind == "list"
+    n = list.Max([1, shape.Min])
+    inner = room - 3.0 - (n - 1) * (1.0 + sizeOf(shape.Of, "low", ids, mark))
+    return list.Prepend(edgeAt(shape.Of, list.Skip(1, path), k, ids, mark, inner), [Edge(shape.Of, false, k + j, ids, mark) for j in list.Range(2, n)])
+  end
+  out = {}
+  for p in dict.Pairs(shape.Fields)
+    out[p.Key] = if p.Key == path[1] edgeAt(p.Value, list.Skip(1, path), k, ids, mark, room - low + sizeOf(p.Value, "low", ids, mark)) else Edge(p.Value, false, k, ids, mark) end
+  end
+  out
+end
+
+defn EdgesOf(shape, k, ids, mark, most = MostSent)
+  (** The values of Edges, not made yet: a list of functions, each giving one, so that a test holds one at a time. None for
+      a shape whose lowest value is over most already. *)
+  if sizeOf(shape, "low", ids, mark) > most or sizeOf(shape, "sample", ids, mark) > most
+    return []
+  end
+  out = [() -> Edge(shape, false, k, ids, mark), () -> Edge(shape, true, k, ids, mark, room = most)]
   if shape.Kind == "record"
-    good = Sample(shape, k, ids, mark)
+    rest = sizeOf(shape, "sample", ids, mark)
     for p in dict.Pairs(shape.Fields)
       for high in [false, true]
-        x = good
-        x[p.Key] = Edge(p.Value, high, k, ids, mark)
-        out = list.Append(x, out)
+        out = list.Append(oneAtEdge(shape, p, high, k, ids, mark, most - rest + sizeOf(p.Value, "sample", ids, mark)), out)
       end
     end
   end
+  if sizeOf(shape, "high", ids, mark) > most   (* what the whole could not all show: each bound by itself *)
+    out = list.Concat(out, [aloneAt(shape, path, k, ids, mark, most) for path in aloneIn(shape, ids, mark) if value.Len(path) > 1])
+  end
   out
+end
+
+aloneAt(shape, path, k, ids, mark, most) = () -> edgeAt(shape, path, k, ids, mark, 1.0 * most)
+
+oneAtEdge(shape, p, high, k, ids, mark, room) = () -> dict.Put(p.Key, Edge(p.Value, high, k, ids, mark, room = room), Sample(shape, k, ids, mark))
+
+defn Edges(shape, k, ids, mark, most = MostSent)
+  (** Good values at the edges: the whole value at its lowest and at its highest, then each field of a record alone at
+      its lowest and its highest, the others as Sample gives them. None takes more than most bytes of JSON: where the
+      highest would, it holds what fits, and each inner text and list follows, at its highest by itself. *)
+  [make() for make in EdgesOf(shape, k, ids, mark, most = most)]
 end

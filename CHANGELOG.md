@@ -2,6 +2,14 @@
 
 ## 0.6.0 (not released)
 
+### Fuzz within the body that an app reads
+
+- Fixed: `apptest.Fuzz` built the largest value that each shape allows, gigabytes for lists of lists of long texts, and the
+  test ran out of memory. No input is larger now than the app's `MaxBody`: a list at its highest has its items at
+  their lowest where they don't all fit, and each inner text and list is then tried at its highest by itself. One input is in
+  memory at a time. `apptest.Edges` and `apptest.Breaks` take `most`, the bytes of JSON that their values hold in, 1 MB by
+  default; `apptest.EdgesOf` gives the same values as functions, made one by one. Nothing to change in an app.
+
 ### A right taken away while a screen opens
 
 - Fixed: a role taken away, a sign-out or an account disabled in the instant a live screen was opening, after its session was

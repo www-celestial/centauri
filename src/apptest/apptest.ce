@@ -497,11 +497,20 @@ defn isolatedIn(a, settings, cases)
   if value.Len(leaks) == 0 result.Ok(true) else result.Err({Kind: "apptest", Message: text.Join(" ", list.Unique(leaks))}) end
 end
 
+defn casesOf(shape, n, ids, most)
+  (** The good input and the broken ones of a case, small ones all, as functions that give them. *)
+  if sizeOf(shape, "sample", ids, "fz") > most
+    return []
+  end
+  [() -> x for x in list.Append(Sample(shape, n, ids, "fz"), Breaks(shape, n, ids, "fz", most = most))]
+end
+
 defn Fuzz(a, settings = {}, cases = 5)
   (** The test that no input makes a 500: every endpoint, called by a user with every role of the app (and a
       super-admin for the administration), with good inputs drawn from its shapes and broken ones (wrong types, texts of
       5,000 bytes, control characters, bad UTF-8, injections of SQL, HTML and formulas, nested lists, ids out of range,
-      bodies that are no JSON), and good ones at the edges of their bounds, each field at its lowest and its highest. An Ok of true, or an Err of each endpoint and input that gave a 500. *)
+      bodies that are no JSON), and good ones at the edges of their bounds, each field at its lowest and its highest,
+      within the MaxBody of its settings, past which an app reads nothing. An Ok of true, or an Err of each endpoint and input that gave a 500. *)
   t = Start(a, settings = settings)?
   u = t.SignUp({Email: "fuzz@example.com", Password: "correct horse fuzz", Name: "fuzz"})?
   t.As(u, everyRole(t))?
@@ -512,13 +521,15 @@ defn Fuzz(a, settings = {}, cases = 5)
     if not (e.Name in skipped)
       c = if e.Role == api.Super boss else u end
       shape = if value.IsMissing(e.In) e.Query else e.In end
-      inputs = if value.IsMissing(shape) [] else Edges(shape, 1, ids, "fz") end
+      most = t.Env.Settings.MaxBody   (* the app refuses more unread *)
+      makers = if value.IsMissing(shape) [] else EdgesOf(shape, 1, ids, "fz", most = most) end
       for n in 1..cases
-        inputs = list.Concat(inputs, if value.IsMissing(shape) [{}] else list.Append(Sample(shape, n, ids, "fz"), Breaks(shape, n, ids, "fz")) end)
+        makers = list.Concat(makers, if value.IsMissing(shape) [() -> {}] else casesOf(shape, n, ids, most) end)
       end
       k = 0
-      for x in inputs
+      for make in makers   (* one input at a time in memory *)
         k += 1
+        x = make()
         y = if value.IsDict(x) x else {Value: x} end
         for name in api.Params(e.Path)
           y[name] = [ids[1], "0", "-1", "99999999999999999999", "abc", "..", "%2e%2e"][1 + math.Mod(k, 7)]

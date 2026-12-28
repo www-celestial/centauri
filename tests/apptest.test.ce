@@ -9,6 +9,8 @@ use src/auth
 use std/bug
 use std/check
 use std/dict
+use std/json
+use std/list
 use std/result
 use std/sys
 use std/text
@@ -155,4 +157,23 @@ defn isStartedWithADatabaseEachInOwn()
   id = t.Make(u, "note", {Text: "hers", Rank: 1})?
   bug.Assert(data.Get(Note, id, t.TenantDb(u)?)?.Text == "hers", "made in the tenant's database")
   result.IsErr(data.Insert(Note, {Text: "nowhere", Rank: 1}, t.Db))
+end
+
+defn isEdgeWithinTheBody()
+  (** A shape that allows gigabytes: each value at its edges is a good one that holds in what an app reads, and each bound is met. *)
+  cell = check.Record({Column: check.Int(0, 9), Now: check.List(check.Text(0, 100000), 0, 200)})
+  shape = check.Record({Titles: check.List(check.Text(0, 2000), 1, 1000), Cells: check.List(cell, 0, 100), Why: check.Text(0, 40), Deep: check.List(check.List(check.Text(1, 100000), 1, 500), 0, 1000)})
+  far = {Titles: 0, Title: 0, Cells: 0, Now: 0, Text: 0, Deep: 0, Inner: 0}
+  for x in apptest.Edges(shape, 1, [7], "fz")
+    bug.Assert(text.ByteLength(json.Text(x)) <= 1048576, "over: $(text.ByteLength(json.Text(x)))")
+    bug.Assert(result.IsOk(check.Read(shape, x)), "no good value")
+    longest = xs -> list.Max(list.Prepend(0, [text.ByteLength(s) for s in xs]))
+    far = {Titles: list.Max([far.Titles, value.Len(x.Titles)]), Title: list.Max([far.Title, longest(x.Titles)]), Cells: list.Max([far.Cells, value.Len(x.Cells)]),
+      Now: list.Max(list.Prepend(far.Now, [value.Len(c.Now) for c in x.Cells])), Text: list.Max(list.Prepend(far.Text, [longest(c.Now) for c in x.Cells])),
+      Deep: list.Max([far.Deep, value.Len(x.Deep)]), Inner: list.Max(list.Prepend(far.Inner, [value.Len(d) for d in x.Deep]))}
+  end
+  bug.Assert(value.Equal(far, {Titles: 1000, Title: 2000, Cells: 100, Now: 200, Text: 100000, Deep: 1000, Inner: 500}), "$far")
+  small = check.Record({A: check.Text(1, 5), B: check.List(check.Int(0, 3), 0, 2)})
+  same = [{A: "f", B: []}, {A: "fzxxx", B: [3, 3]}]
+  value.Equal(list.Take(2, apptest.Edges(small, 1, [], "fz")), same) and value.IsEmpty(apptest.Edges(shape, 1, [], "fz", most = 10))
 end
