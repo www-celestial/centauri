@@ -266,3 +266,11 @@ defn isOwnTelemetryRouteKept()
   got = post(t, missing, raw = json.Text({Text: "hello"}))
   got.Status == 201 and json.Parse(got.Body)!.Mine == true and t.Env.Settings.TelemetryClient == "off"
 end
+
+defn isViewOnceWhateverTheOrder()
+  (** Batches of one new view at the same moment, as a page that opens sends them: all kept, in one view. *)
+  t = apptest.Start(App)!
+  sent = [fiber.Spawn(() -> post(t, batch(items = [{K: "error", Type: "cesia", Message: "n$k"}]))) for k in 1..4]
+  got = [fiber.Wait(x).Value.Status for x in sent]
+  value.Equal(got, [204, 204, 204, 204]) and value.Equal([v.Errors for v in views(t)], [4])
+end

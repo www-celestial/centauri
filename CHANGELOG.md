@@ -8,6 +8,11 @@
   `APP_RESUME_TIME`, and kept a new tab out. The 17th now takes the place of the screen silent for longest; it is refused
   only when 16 tabs are really there. A page that comes back in time still finds its screen.
 
+### The first batches of a page's telemetry
+
+- Fixed: two batches of a new view at the same moment both made it, and the second was refused with a 409 and a line in the
+  log; it now completes the view of the first.
+
 ### What lasts as long as the process survives a bug
 
 - Fixed: a bug in the keeper of a module (`start`), in the dispatcher of the jobs or in a schedule ended it in silence until the
