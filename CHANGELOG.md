@@ -2,6 +2,14 @@
 
 ## 0.6.0 (not released)
 
+### What lasts as long as the process survives a bug
+
+- Fixed: a bug in the keeper of a module (`start`), in the dispatcher of the jobs or in a schedule ended it in silence until the
+  next start of the app. It is now told in the log, and the work starts again after a second, then more slowly while the bug
+  comes back. New: `app.Steady(name, fn)`, for an app's own works of this kind.
+- Fixed: a schedule whose slot could not be written, the database being away, waited for the next one; it is tried again each
+  minute while its `late` lasts. A dispatcher whose watch of the ready jobs ended makes another one.
+
 ### The files of a front have their own limit
 
 - Fixed: the files of a front counted as requests of their address, some ten each time a page opened, so that a few

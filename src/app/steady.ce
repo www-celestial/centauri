@@ -1,0 +1,30 @@
+(* What a process does for as long as it lives (its keepers, its dispatchers): a bug of one round must not end it in silence. *)
+use std/fiber
+use std/list
+use std/log
+use std/result
+use std/sys
+use std/value
+
+defn Steady(name, fn, first = 1, most = 60)
+  (** Runs fn, work that lasts as long as the process, in a fiber of its own, and gives its value once it ends by itself. A bug that
+      stops it is told in the log with its place, and it starts again: after first seconds, twice as long at each bug that follows
+      closely, most at most. What it had done stays done, so fn finds in the database where it was.
+
+        Steady("the answer", () -> 42) --> 42 *)
+  wait = first
+  while true
+    start = sys.Now()
+    ran = fiber.Wait(fiber.Spawn(fn))
+    if result.IsOk(ran)
+      return ran.Value
+    end
+    log.Error("$name stopped on a bug, and starts again", {Error: value.Text(ran.Error, 1000), Wait: wait})
+    if sys.StopAsked()
+      return missing
+    end
+    wait = if sys.Now() - start > most first else wait end
+    sys.Sleep(wait)
+    wait = list.Min([most, wait * 2])
+  end
+end

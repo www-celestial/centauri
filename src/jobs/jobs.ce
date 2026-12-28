@@ -186,7 +186,7 @@ defn Work(env, every, until = missing)
   (* each tenant's dispatcher, started by the pool at the tenant's open, runs under the same JobWorkers *)
   fiber.Remember("tenants.opened", (db, tenant, stop) -> WorkOn(db, tenant, env, stop), 1e300, env.Own)
   for s in every
-    fiber.Spawn(() -> scheduling(s, env))
+    fiber.Spawn(() -> app.Steady("the schedule $(s.Name)", () -> scheduling(s, env)))
   end
   dispatching(n, kindsOf(env), env, until)
 end
@@ -307,8 +307,14 @@ defn dispatching(n, kinds, env, until)
         if full
           wait = 0.05   (* every place is taken, by this or another dispatcher: look again soon *)
         end
-        _ = fiber.Select(waits, timeout = wait)
-        if result.IsOk(w)
+        woke = fiber.Select(waits, timeout = wait)
+        if result.IsOk(w) and result.IsErr(woke) and woke.Error.Kind == "closed" and woke.Error.Channel == w.Value.Changes
+          (* its watch ended, as when the database's connection breaks: another one, for a closed channel never waits *)
+          log.Warn("jobs: the watch of the ready jobs ended; another begins", {})
+          sys.Sleep(1)
+          w = data.Watch(1, j -> {Where: [[j, Job.State, "ready"]], Give: {J: j}}, env.Db)
+          waits = list.Concat(if result.IsOk(w) [w.Value.Changes, done] else [done] end, if value.IsMissing(until) [] else [until] end)
+        else if result.IsOk(w)
           while result.IsOk(fiber.Receive(w.Value.Changes, timeout = 0))
           end
         end
@@ -488,7 +494,12 @@ defn scheduling(s, env)
     log.Error("jobs: the schedule $(s.Name) can't run", {Error: z.Error.Message})
     return missing
   end
-  _ = Tick(s, env)
+  told = Tick(s, env)
+  while result.IsErr(told) and not sys.StopAsked()
+    log.Warn("jobs: the last slot of $(s.Name) was not read; it is tried again in a minute", {Error: dict.GetOr("Message", "", told.Error)})
+    sys.Sleep(60)
+    told = Tick(s, env)
+  end
   while not sys.StopAsked()
     next = Next(s.Cron, env.Now(), z.Value)
     if result.IsErr(next)
@@ -500,8 +511,10 @@ defn scheduling(s, env)
     end
     if not sys.StopAsked()
       made = slotted(s, next.Value.At, z.Value, env)
-      if result.IsErr(made)
-        log.Warn("jobs: a slot of $(s.Name) was not written", {Error: dict.GetOr("Message", "", made.Error)})
+      while result.IsErr(made) and env.Now() - next.Value.At <= s.Late and not sys.StopAsked()
+        log.Warn("jobs: a slot of $(s.Name) was not written; it is tried again in a minute", {Error: dict.GetOr("Message", "", made.Error)})
+        sys.Sleep(60)
+        made = slotted(s, next.Value.At, z.Value, env)
       end
     end
   end

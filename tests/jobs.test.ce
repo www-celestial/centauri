@@ -373,3 +373,21 @@ defn isRunningJobKeepsTenantOpen()
   app.CloseIdleTenants(t.Env)
   not (a.Tenant in app.OpenTenants(t.Env)) and data.Get(Note, n.Id, app.TenantDb(a.Tenant, t.Env)?)!.Runs == 1
 end
+
+defn isWorkBackAfterABug()
+  (** What lasts as long as the process starts again after a bug, more and more slowly, and ends when it ends by itself. *)
+  runs = fiber.Channel(size = 10)
+  left = fiber.Channel(size = 3)
+  for n in 1..3
+    fiber.Send(n, left)
+  end
+  work = defn ()
+    fiber.Send(sys.Now(), runs)
+    n = fiber.Receive(left).Value
+    bug.Assert(n >= 3, "a bug at the run $n")
+    "ended at $n"
+  end
+  got = app.Steady("a work of a test", work, first = 0.05, most = 1)
+  at = [fiber.Receive(runs).Value for k in 1..3]
+  got == "ended at 3" and at[2] - at[1] >= 0.04 and at[3] - at[2] >= 0.09
+end

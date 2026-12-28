@@ -627,16 +627,16 @@ defn Run(a)
   end
   for m in a.Modules
     if not value.IsMissing(m.Start)
-      fiber.Spawn(() -> m.Start(env))
+      fiber.Spawn(() -> Steady("the work of the module $(m.Name)", () -> m.Start(env)))
     end
   end
-  fiber.Spawn(() -> keeping(env))
+  fiber.Spawn(() -> Steady("the keeper of the app", () -> keeping(env)))
   if s.TenantDatabases == "own"
-    fiber.Spawn(() -> tenantsClosing(env))   (* the tenants' connections unused for TenantIdle closed (tenants.ce) *)
-    fiber.Spawn(() -> tenantsWaking(env))   (* a closed tenant opened when its next job comes due *)
+    fiber.Spawn(() -> Steady("the closer of the tenants", () -> tenantsClosing(env)))   (* the tenants' connections unused for TenantIdle closed (tenants.ce) *)
+    fiber.Spawn(() -> Steady("the waker of the tenants", () -> tenantsWaking(env)))   (* a closed tenant opened when its next job comes due *)
   end
   if not value.IsMissing(env.State.Shared) and env.State.Shared.Sync > 0
-    fiber.Spawn(() -> syncing(env))
+    fiber.Spawn(() -> Steady("the limits shared by the servers", () -> syncing(env)))
   end
   if value.Len(env.State.OldKeys) > 0
     fiber.Spawn(() -> resealing(env))

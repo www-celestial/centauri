@@ -383,7 +383,7 @@ defn dispatched(e, env)
   stop = fiber.Channel()
   db = e.Db
   id = e.Id
-  fiber.Spawn(() -> start(db, id, stop))
+  fiber.Spawn(() -> Steady("the jobs of the tenant $id", () -> start(db, id, stop)))
   dict.Put("Until", stop, e)
 end
 
