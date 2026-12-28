@@ -173,6 +173,15 @@ defn isCeresServedAtRealPaths()
   true
 end
 
+defn isAnOwnPageLeftToItsEndpoint()
+  (** An endpoint with own = true answers a browser itself; the one beside it gives the page of the front. *)
+  hello = own -> app.Serve(api.Get(if own "/hello/:name" else "/other/:name" end, out = api.File(), role = api.Public, own = own), r -> app.Raw(http.Html("<h1>Hello</h1>")))
+  t = apptest.Start(app.Of([app.Module("hello", serve = [hello(true), hello(false)])], name = "hello", pages = app.Ceres("tests/fronts/web")))?
+  same(t.Raw("GET", "/hello/ana", headers = browser).Body, "<h1>Hello</h1>", "its own page")
+  same(text.Contains("page.js", t.Raw("GET", "/other/ana", headers = browser).Body), true, "the front's")
+  true
+end
+
 defn isAnAppWithoutFrontUnchanged()
   t = apptest.Start(app.Of([Notes], name = "notes"))?
   same([t.Raw("GET", "/robots.txt").Status, t.Raw("GET", "/anything", headers = browser).Status], [404, 404], "no front: no robots.txt, no page")

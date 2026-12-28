@@ -2,6 +2,11 @@
 
 ## 0.6.0 (not released)
 
+### A page that an endpoint makes itself
+
+- New: `own = true` on `api.Get` says that the answer of the endpoint is what a browser shows, a page or a file: an app whose front is
+  Ceres or a single-page app no longer puts its own page at that address. Nothing to change in an app.
+
 ### The files of a front have their own limit
 
 - Fixed: the files of a front counted as requests of their address, some ten each time a page opened, so that a few

@@ -36,8 +36,11 @@ end
     the shape of its answer. A GET changes nothing: Centauri proves it in its tests and refuses its writes in prod with
     a token that only reads (the setting GetDb).
 
+    A browser that goes to its address gets the page of a single-page app or of Ceres there; own = true says that the endpoint's
+    answer is itself what a browser shows, a page or a file that needs no front.
+
       Get("/invoices/:id").Method --> "GET" *)
-Get(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing) = endpoint("GET", path, missing, query, out, role, name, limit, about)
+Get(path, query = missing, out = missing, role = Signed, name = missing, limit = missing, about = missing, own = false) = endpoint("GET", path, missing, query, out, role, name, limit, about, more = if own {Own: true} else {} end)
 
 (* What idempotent adds to the record of an endpoint: nothing when it isn't said. *)
 repeats(idempotent) = if idempotent {Idempotent: true} else {} end

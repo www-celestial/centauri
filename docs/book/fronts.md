@@ -151,6 +151,13 @@ for any path that names no file and has no extension, the rule of Vite's dev ser
 Vue Router, the History API) show the page. A file that isn't there stays a `404`, and a script's `fetch` of no route
 gets no page.
 
+An endpoint may make a page itself in such an app, a receipt or a page for people without an account: with `own = true`, a
+browser gets the endpoint's answer at that address, not the front's page.
+
+```cesia
+Receipt = api.Get("/receipts/:id", out = api.File(), role = api.Public, own = true)
+```
+
 **Ceres** (`app.Ceres("web")`): the page of `web/page.ce`, compiled by `cesia build --target wasm web/page.ce`, at `/`
 and at any path that names no file. Centauri makes the page that loads it when the folder has no `index.html`, its
 canvas with `data-base=""`: the routes of the page are the paths of the address with the History API, `/about`, no

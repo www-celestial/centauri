@@ -759,6 +759,9 @@ defn Fronted(b, h, env)
     return h
   end
   e = b.Endpoint
+  if dict.GetOr("Own", false, e)
+    return h   (* its answer is the page *)
+  end
   if dict.Has(e.Name, front.Pages)
     return req -> templated(b, h, req, env)
   end

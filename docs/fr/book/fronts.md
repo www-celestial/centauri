@@ -155,6 +155,13 @@ reçoit `404.html` quand il y en a un. Les pages appellent les endpoints par `fe
 Vite ; ses routes côté client (React Router, Vue Router, l'API History) montrent la page. Un fichier absent reste un
 `404`, et le `fetch` d'un script vers aucune route ne reçoit pas de page.
 
+Un endpoint peut faire une page lui-même dans une telle app, un reçu ou une page pour des gens sans compte : avec
+`own = true`, un navigateur reçoit la réponse de l'endpoint à cette adresse, et non la page du front.
+
+```cesia
+Receipt = api.Get("/receipts/:id", out = api.File(), role = api.Public, own = true)
+```
+
 **Ceres** (`app.Ceres("web")`) : la page de `web/page.ce`, compilée par `cesia build --target wasm web/page.ce`, à
 `/` et à tout chemin qui ne nomme aucun fichier. Centauri fait la page qui la charge quand le dossier n'a pas
 d'`index.html`, son canvas avec `data-base=""` : les routes de la page sont les chemins de l'adresse avec l'API
