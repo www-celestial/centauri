@@ -66,7 +66,14 @@ Every endpoint, called by a user with every role (and a super-admin for the admi
 from its shapes, the same at the edges of their bounds (each field at its lowest and its highest), and broken ones:
 wrong types, texts of 5,000 bytes, control characters, bad UTF-8, injections of SQL, HTML and formulas, nested lists,
 ids out of range, paths with `..`, bodies that are no JSON. It fails on any 500. `isCrashCaught` gives it a handler
-that fails on the highest value its shape allows.
+that fails on the highest value its shape allows. No input is larger than the app's `MaxBody`.
+
+An app whose endpoints first check who asks, or need a thing made before, refuses these inputs before its handlers see them.
+Say then what a real call carries; `Isolated` takes the same `sent`:
+
+```cesia norun
+isFuzzed() = apptest.Fuzz(invoices.App, cases = 2, sent = (t, u, e) -> {Space: u.Tenant})?
+```
 
 ## 4. Surface: no change breaks a client
 

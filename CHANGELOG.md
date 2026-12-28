@@ -9,6 +9,8 @@
   their lowest where they don't all fit, and each inner text and list is then tried at its highest by itself. One input is in
   memory at a time. `apptest.Edges` and `apptest.Breaks` take `most`, the bytes of JSON that their values hold in, 1 MB by
   default; `apptest.EdgesOf` gives the same values as functions, made one by one. Nothing to change in an app.
+- New: `sent = (t, u, e) -> {Space: u.Tenant}` on `apptest.Fuzz` and `apptest.Isolated` says what a real call of an endpoint
+  carries, so that an app which first checks who asks has its handlers tested, and not that check alone.
 
 ### A right taken away while a screen opens
 

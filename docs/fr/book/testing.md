@@ -82,7 +82,15 @@ doit être : un texte de 1 à 120 octets, un nombre entier...), les mêmes à le
 et à sa plus grande valeur), et des entrées cassées : de mauvais types, des textes de 5 000 octets, des caractères de
 contrôle, de l'UTF-8 invalide, des injections de SQL, de HTML et de formules, des listes imbriquées, des ids hors des
 bornes, des chemins avec `..`, des corps qui ne sont pas du JSON. Il échoue sur tout 500. `isCrashCaught` lui donne un
-handler (la fonction qui répond à une requête) qui échoue sur la plus grande valeur que permet sa forme.
+handler (la fonction qui répond à une requête) qui échoue sur la plus grande valeur que permet sa forme. Aucune entrée ne
+dépasse le `MaxBody` de l'application.
+
+Une application dont les endpoints vérifient d'abord qui demande, ou ont besoin d'une chose créée avant, refuse ces entrées
+avant que ses handlers les voient. Dites alors ce que porte un vrai appel ; `Isolated` prend le même `sent` :
+
+```cesia norun
+isFuzzed() = apptest.Fuzz(invoices.App, cases = 2, sent = (t, u, e) -> {Space: u.Tenant})?
+```
 
 ## 4. Surface : aucun changement ne casse un client
 

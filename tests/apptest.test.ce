@@ -76,6 +76,14 @@ defn isCrashCaught()
   result.IsErr(got) and text.Contains("POST /notes gave 500", got.Error.Message)
 end
 
+defn isRealCallSent()
+  (** A handler behind a check of who asks: its crash is seen only with what a real call carries. *)
+  asked = api.Post("/asked", body = check.Record({Space: check.Int(), Text: check.Text(1, 200)}), out = check.Record({Id: check.Int()}))
+  a = notes([app.Serve(asked, (r, x) -> if x.Space != r.User.Tenant result.Ok({Id: 0}) else result.Err({Kind: "crash", Message: "x"}) end)])
+  got = apptest.Fuzz(a, cases = 1, sent = (t, u, e) -> {Space: u.Tenant})
+  result.IsOk(apptest.Fuzz(a, cases = 1)) and result.IsErr(got) and text.Contains("POST /asked gave 500", got.Error.Message)
+end
+
 defn isSurfaceKept()
   path = ".cesia/surface-test.json"
   _ = sys.Remove(path)

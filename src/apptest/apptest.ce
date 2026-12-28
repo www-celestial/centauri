@@ -390,7 +390,7 @@ defn sampleOf(property, k, links, mark, now)
   (** A value of a property of Cepheus for the k-th thing seeded. *)
   ty = property.Type
   v = if ty == "text" "$mark-$k" else if ty == "int" k else if ty == "float" k + 0.5 else if ty == "bool" true
-    else if ty == "date" now else if ty == "money" 10 else if ty == "link" (if value.Len(links) == 0 missing else links[1 + math.Mod(k, value.Len(links))] end) else missing end
+  else if ty == "date" now else if ty == "money" 10 else if ty == "link" (if value.Len(links) == 0 missing else links[1 + math.Mod(k, value.Len(links))] end) else missing end
   if property.Many and not value.IsMissing(v) [v] else v end
 end
 
@@ -440,7 +440,7 @@ defn everyRole(t)
   dict.Keys(t.App.Roles)
 end
 
-defn Isolated(a, settings = {}, cases = 3, modes = missing)
+defn Isolated(a, settings = {}, cases = 3, modes = missing, sent = missing)
   (** The test that no tenant reads or changes another's data, on every endpoint of the app. Tenant A is filled with
       things marked "zqa.": of each kind of the app's modules that has a Tenant (written straight), and made by every
       POST and PUT. Then a user of tenant B, with every role of the app, calls every endpoint with the ids of A's
@@ -451,11 +451,13 @@ defn Isolated(a, settings = {}, cases = 3, modes = missing)
       TenantDatabases to run it in, each on an app of its own: ["shared", "own"] checks both; missing, the one of
       settings (shared unless they say own). When each tenant has its own database, a route reads the caller's, where
       no other tenant's thing is: the kinds of the platform's database that a tenant owns are what app.Own alone
-      guards there. *)
+      guards there. sent, a function (t, u, e) -> {Space: u.Tenant}, says what a real call of the endpoint e by the account u
+      carries, as for Fuzz: an app that checks it refuses the others before its handlers, which are then not tested. The things
+      of the path stay A's. *)
   asked = if value.IsArray(modes) modes else [dict.GetOr("TenantDatabases", "shared", settings)] end
   wrong = []
   for mode in asked
-    got = isolatedIn(a, dict.Put("TenantDatabases", mode, settings), cases)
+    got = isolatedIn(a, dict.Put("TenantDatabases", mode, settings), cases, sent)
     if result.IsErr(got)
       wrong = list.Append(if value.Len(asked) > 1 "In $mode: $(got.Error.Message)" else got.Error.Message end, wrong)
     end
@@ -463,7 +465,7 @@ defn Isolated(a, settings = {}, cases = 3, modes = missing)
   if value.Len(wrong) == 0 result.Ok(true) else result.Err({Kind: "apptest", Message: text.Join(" ", wrong)}) end
 end
 
-defn isolatedIn(a, settings, cases)
+defn isolatedIn(a, settings, cases, sent)
   (** Isolated in one mode, settings' TenantDatabases. *)
   t = Start(a, settings = dict.Merge(settings, {Tenancy: "multi"}))?
   ua = t.SignUp({Email: "zqa.owner@example.com", Password: "correct horse zqa", Name: "zqa.owner", Tenant: "zqa.tenant"})?
@@ -481,6 +483,7 @@ defn isolatedIn(a, settings, cases)
         for name in api.Params(e.Path)
           x[name] = ids[1 + math.Mod(n, value.Len(ids))]
         end
+        x = dict.Merge(x, dict.Dict([p for p in dict.Pairs(sentBy(sent, t, ub, e)) if not (p.Key in api.Params(e.Path))]))   (* the things of its path stay A's *)
         out = ub.Send(e, x)
         if text.Contains("zqa.", text.Lower(out.Body))
           leaks = list.Append("$(e.Name): an answer to tenant B holds data of tenant A ($(text.ByteSlice(1, list.Min([200, text.ByteLength(out.Body)]), out.Body))).", leaks)
@@ -505,12 +508,21 @@ defn casesOf(shape, n, ids, most)
   [() -> x for x in list.Append(Sample(shape, n, ids, "fz"), Breaks(shape, n, ids, "fz", most = most))]
 end
 
-defn Fuzz(a, settings = {}, cases = 5)
+defn sentBy(sent, t, u, e)
+  (** What every good call of an endpoint by an account carries, as the app's test says it: {} when it says nothing. *)
+  x = if value.IsMissing(sent) missing else sent(t, u, e) end
+  if value.IsMissing(x) {} else x end
+end
+
+defn Fuzz(a, settings = {}, cases = 5, sent = missing)
   (** The test that no input makes a 500: every endpoint, called by a user with every role of the app (and a
       super-admin for the administration), with good inputs drawn from its shapes and broken ones (wrong types, texts of
       5,000 bytes, control characters, bad UTF-8, injections of SQL, HTML and formulas, nested lists, ids out of range,
       bodies that are no JSON), and good ones at the edges of their bounds, each field at its lowest and its highest,
-      within the MaxBody of its settings, past which an app reads nothing. An Ok of true, or an Err of each endpoint and input that gave a 500. *)
+      within the MaxBody of its settings, past which an app reads nothing.
+      sent, a function (t, u, e) -> {Space: u.Tenant, id: 7}, says what a real call of the endpoint e by the account u holds, fields and names of its path:
+      without it, an app that checks who asks, or whose doors need a thing made before, refuses most inputs before its handlers
+      see them. The inputs at the edges hold it, and most of the others. An Ok of true, or an Err of each endpoint and input that gave a 500. *)
   t = Start(a, settings = settings)?
   u = t.SignUp({Email: "fuzz@example.com", Password: "correct horse fuzz", Name: "fuzz"})?
   t.As(u, everyRole(t))?
@@ -523,9 +535,13 @@ defn Fuzz(a, settings = {}, cases = 5)
       shape = if value.IsMissing(e.In) e.Query else e.In end
       most = t.Env.Settings.MaxBody   (* the app refuses more unread *)
       makers = if value.IsMissing(shape) [] else EdgesOf(shape, 1, ids, "fz", most = most) end
+      edges = value.Len(makers)
       for n in 1..cases
         makers = list.Concat(makers, if value.IsMissing(shape) [() -> {}] else casesOf(shape, n, ids, most) end)
       end
+      real = sentBy(sent, t, c, e)
+      fields = list.Concat(api.Params(e.Path), if value.IsMissing(shape) [] else dict.Keys(dict.GetOr("Fields", {}, shape)) end)
+      real = dict.Dict([p for p in dict.Pairs(real) if p.Key in fields])
       k = 0
       for make in makers   (* one input at a time in memory *)
         k += 1
@@ -533,6 +549,9 @@ defn Fuzz(a, settings = {}, cases = 5)
         y = if value.IsDict(x) x else {Value: x} end
         for name in api.Params(e.Path)
           y[name] = [ids[1], "0", "-1", "99999999999999999999", "abc", "..", "%2e%2e"][1 + math.Mod(k, 7)]
+        end
+        if k <= edges or math.Mod(k, 5) != 0
+          y = dict.Merge(y, real)
         end
         out = c.Send(e, y)
         if out.Status >= 500 and out.Status != 503
