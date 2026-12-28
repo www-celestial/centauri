@@ -36,9 +36,7 @@ use std/value
       Live(api.Live("notes.mine", role = api.Signed), (s, args) -> missing).Endpoint.Name --> "notes.mine" *)
 Live(endpoint, handler) = {Endpoint: endpoint, Handler: handler}
 
-(* The bounds of a screen, as the front keeps them: 64 shows a screen, 16 screens a session. *)
-mostShows = 64
-mostScreens = 16
+mostShows = 64   (* The shows of a screen, as the front keeps them; the screens of a session, places.ce. *)
 
 refusedLive(message) = result.Err({Kind: "live", Message: message})   (* The Err of a screen that can't open. *)
 
@@ -108,14 +106,14 @@ defn screen(s, env, lives)
   shows = asked(dict.Get("Query", req))?
   held = screenTenant(shows, lives, user, env)?
   key = "screens:$(dict.GetOr("Session", user.Id, user))"
-  if not Take(key, mostScreens, env.State)
+  stop = fiber.Channel()
+  if not placeTaken(req.Conn, key, stop, env)
     screenLeft(held.Tenant, env)
     return refusedLive("This session has $mostScreens screens open already.")
   end
   screenOpened(env.State)
   ended = fiber.Channel()
-  stop = fiber.Channel()
-  fiber.Spawn(() -> ending(s.Ended, stop, ended, key, env, tenant = held.Tenant))
+  fiber.Spawn(() -> ending(s.Ended, stop, ended, req.Conn, key, env, tenant = held.Tenant))
   sv = {User: user, Db: held.Db, Platform: env.Db, Ended: ended, Settings: env.Settings, Env: env, Now: env.Now()}
   out = []
   roles = []
@@ -169,12 +167,12 @@ defn screenTenant(shows, lives, user, env)
   result.Ok({Db: e.Db, Tenant: tenant})
 end
 
-defn ending(left, stop, ended, key, env, tenant = missing)
+defn ending(left, stop, ended, id, key, env, tenant = missing)
   (** Closes the screen's own Ended once the page left or the guard stopped it, and gives its place back: the screen no
       longer counts among those open (Screens), nor among its tenant's holders. *)
   _ = fiber.Select([left, stop])
   fiber.Close(ended)
-  Give(key, env.State)
+  placeLeft(id, key, env)
   screenShut(env.State)
   screenLeft(tenant, env)
 end
@@ -300,9 +298,11 @@ defn mounted(routes, env, handle)
   client = {Outbox: st.Outbox, OutboxCount: st.OutboxCount, OutboxBytes: st.OutboxBytes, OutboxWait: st.OutboxWait,
     ReconnectFirst: st.ReconnectFirst, ReconnectMax: st.ReconnectMax, PingEvery: st.PingEvery, DeadAfter: st.DeadAfter,
     Telemetry: {On: st.TelemetryClient == "on", Sample: st.TelemetrySample, Every: st.TelemetryEvery, Path: "/telemetry"}}
-  live.Route("/live", s -> screen(s, env, lives), routes, actions = actions(env, handle), resume = st.ResumeTime, buffer = st.ResumeBytes,
+  with = live.Route("/live", s -> screen(s, env, lives), routes, actions = actions(env, handle), resume = st.ResumeTime, buffer = st.ResumeBytes,
     same = (old, new) -> sameScreen(old, new, env), who = s -> whoOf(s.Request, env), client = client,
     failed = (name, e, s) -> Report(env, {Kind: "cesia", Message: dict.GetOr("Message", "", e), File: dict.Get("File", e), Line: dict.Get("Line", e), Route: name}))
+  before = value.Len(routes.Routes)
+  dict.Put("Routes", list.Concat(routes.Routes, [watchedConnections(r, env) for r in list.Skip(before, with.Routes)]), with)
 end
 
 defn userOf(req, env)
@@ -316,7 +316,11 @@ defn sameScreen(old, new, env)
       tenant, and the same shows? Its address may have changed (wifi to 4G), its cookie too. *)
   a = userOf(old, env)
   b = userOf(new, env)
-  value.IsSome(a) and value.IsSome(b) and a.Id == b.Id and value.Equal(dict.Get("Tenant", a), dict.Get("Tenant", b)) and value.Equal(dict.Get("shows", dict.GetOr("Query", {}, old)), dict.Get("shows", dict.GetOr("Query", {}, new)))
+  same = value.IsSome(a) and value.IsSome(b) and a.Id == b.Id and value.Equal(dict.Get("Tenant", a), dict.Get("Tenant", b)) and value.Equal(dict.Get("shows", dict.GetOr("Query", {}, old)), dict.Get("shows", dict.GetOr("Query", {}, new)))
+  if same
+    connectionTaken(old.Conn, new.Conn, env)
+  end
+  same
 end
 
 defn whoOf(req, env)

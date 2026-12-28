@@ -172,6 +172,19 @@ defn took(r, x)
     metrics.Add("centauri_telemetry_dropped_total", labels = {reason: "most"})
     return missing
   end
+  got = batchKept(r, x)
+  for k in 1..3
+    if result.IsErr(got) and dict.Get("Code", got.Error) == "unique"
+      got = batchKept(r, x)   (* two first batches of a view at once: the other one made it, this one goes on from it *)
+    end
+  end
+  got
+end
+
+defn batchKept(r, x)
+  (** A batch written: its view, made or completed, its actions and its errors. An Err of the code unique, nothing written, when another batch made
+      the view meanwhile. *)
+  s = r.Settings
   extras = s.TelemetryConsent == "none" or x.Consent
   known = dict.Dict([{Key: b.Endpoint.Name, Value: true} for b in r.Env.Served])
   found = data.Find(2, (v, w) -> {Where: [[v, ClientView.View, x.View], [v, ClientView.Session, w]], Give: {Id: v, Session: w}}, r.Db)?
