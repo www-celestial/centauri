@@ -123,7 +123,7 @@ end
 defn Ends(user, env, until)
   (** A channel that gets a value at each change of the facts of a user's session, his membership and his account
       (a sign-out, a role taken or given, a user disabled), from any process of any server, until the channel until
-      closes: what ends the live screens of a session. *)
+      closes: what ends the live screens of a session. It closes too when they can't be watched. *)
   member = dict.Get("Member", user)
   key = dict.Get("Key", user)
   w = if not value.IsMissing(key)
@@ -136,6 +136,8 @@ defn Ends(user, env, until)
   out = fiber.Channel(size = 1)
   if result.IsOk(w)
     fiber.Spawn(() -> relayed(w.Value.Changes, out))
+  else
+    fiber.Close(out)
   end
   out
 end

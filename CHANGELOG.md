@@ -2,6 +2,13 @@
 
 ## 0.6.0 (not released)
 
+### A right taken away while a screen opens
+
+- Fixed: a role taken away, a sign-out or an account disabled in the instant a live screen was opening, after its session was
+  read and before its guard watched it, left the screen open with its shows until the session's next change or its
+  end. The guard now reads the session again once it watches it. It also tries again after 5 seconds when that read
+  or the watch fails; it could stay blind for up to an hour. Nothing to change in an app.
+
 ### A tab left on another tenant
 
 - Several tabs of a browser share one session: once it enters another tenant, a tab still open on the first one no

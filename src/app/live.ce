@@ -179,29 +179,40 @@ defn ending(left, stop, ended, key, env, tenant = missing)
   screenLeft(tenant, env)
 end
 
+guardAgain = 5   (* The seconds before a guard tries again a read of the session that failed, or a watch that ended. *)
+
 defn guarding(req, user, roles, stop, ended, env)
-  (** The guard of a screen: its session read again at each change of its facts, as the who-module tells them (a
-      sign-out, a role taken), and when it ends by its time; the shows end when the session is gone or no longer
-      holds a role of a show. *)
+  (** The guard of a screen: its session read once its facts are watched (what changed since the screen read it, before
+      the watch, comes as no change), then again at each change of them, as the who-module tells them (a sign-out, a
+      role taken), and when it ends by its time; the shows end when the session is gone or no longer holds a role of a
+      show. A read that fails, or a watch that ends, is tried again a few seconds later. *)
   changed = if value.IsMissing(env.Ends) missing else env.Ends(user, env, ended) end
+  first = true
+  again = false
   while true
-    wait = list.Max([0.01, dict.GetOr("Until", env.Now() + 3600, user) - env.Now()])
-    waits = if value.IsMissing(changed) [ended] else [ended, changed] end
-    got = fiber.Select(waits, timeout = list.Min([wait, 3600]))
-    if result.IsErr(got) and got.Error.Kind != "timeout"
-      if got.Error.Channel == ended
+    if not first
+      wait = list.Max([0.01, dict.GetOr("Until", env.Now() + 3600, user) - env.Now()])
+      waits = if value.IsMissing(changed) [ended] else [ended, changed] end
+      got = fiber.Select(waits, timeout = list.Min([wait, if again guardAgain else 3600 end]))
+      if result.IsOk(got) and got.Value.Channel == ended
         return missing
       end
-      changed = missing
-    end
-    if result.IsOk(got) and got.Value.Channel == ended
-      return missing
-    end
-    if result.IsOk(got)
-      while result.IsOk(fiber.Receive(changed, timeout = 0))
+      if result.IsErr(got) and got.Error.Kind != "timeout"
+        if got.Error.Channel == ended
+          return missing
+        end
+        changed = missing
+      else if result.IsErr(got) and value.IsMissing(changed) and not value.IsMissing(env.Ends)
+        changed = env.Ends(user, env, ended)
+      end
+      if result.IsOk(got)
+        while result.IsOk(fiber.Receive(changed, timeout = 0))
+        end
       end
     end
+    first = false
     who = env.Who(req, env)
+    again = result.IsErr(who) or (value.IsMissing(changed) and not value.IsMissing(env.Ends))
     if result.IsOk(who) and value.IsMissing(who.Value)
       fiber.Close(stop)
       return missing

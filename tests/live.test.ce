@@ -36,11 +36,14 @@ mine(s, args) = data.Watch(2, (n, t) -> {Where: [[n, Note.Tenant, s.User.Tenant]
 Notes = app.Module("notes", kinds = [Note], serve = [app.Serve(AddNote, add), app.Live(Mine, mine), app.Live(Owners, mine)])
 App = app.Of([auth.Module(), Notes], name = "notes")
 
-defn served(db)
-  (** The app served on a free port over a database: {Port, Env}. *)
+defn served(db, with = missing)
+  (** The app served on a free port over a database: {Port, Env}. with(env) gives the env it runs on. *)
   l = net.Listen(0)!
   s = app.Read(App.Fields, {Profile: "test", Origin: "http://localhost:$(net.Port(l))", Pow: "off", SessionCache: 0}, defaults = App.Defaults)!
   env = app.Start(App, s, db)!
+  if value.IsSome(with)
+    env = with(env)
+  end
   fiber.Spawn(() -> http.Serve(app.App(env), listener = l, timeout = 5))
   {Port: net.Port(l), Env: env}
 end
@@ -140,6 +143,46 @@ defn isEndedBySignOut()
   bug.Assert(not value.IsMissing(ended) and dict.Has("Error", ended[1]), "the screen is told: $ended")
   closed = fiber.Receive(c.Messages, timeout = 3)
   result.IsErr(closed) and sys.Now() - started < 4
+end
+
+defn isEndedByRightTakenAtOpening()
+  (** A role taken away, or a session ended, while a screen opens: once its session was read, before its guard watches it.
+      No later change comes to tell the guard: it reads the session again once it watches, and again when that read
+      fails, and the screen ends. *)
+  for taken in ["role", "session", "read fails"]
+    db = data.Fork(data.Empty, App.Kinds)!
+    fails = fiber.Channel(size = 1)     (* one value: the next read of the session fails *)
+    one = served(db, with = env -> takenAtOpening(taken, fails, env))
+    ana = signUp(one.Port, "ana@example.com", "Ana")
+    c = open(one.Port, ana, [{Show: "notes.mine", Args: {}}])?
+    got = heard(c, seconds = 8)
+    if value.IsSome(got) and not dict.Has("Error", got[1])
+      got = heard(c, seconds = 8)
+    end
+    bug.Assert(value.IsSome(got) and dict.Has("Error", got[1]), "$taken: the screen goes on: $got")
+  end
+  true
+end
+
+defn takenAtOpening(taken, fails, env)
+  (** An env whose guard finds the right taken away just before it watches the session. *)
+  who = env.Who
+  ends = env.Ends
+  opened = defn (user, e, until)
+    if taken == "session"
+      auth.EndSessions([user.Session], 0, "test", e.Db)!
+    else
+      data.Write([data.Retract(user.Member, auth.Member.Roles, x) for x in data.Get(auth.Member, user.Member, e.Db)!.Roles], e.Db)!
+    end
+    if taken == "read fails"
+      fiber.Send(true, fails)
+    end
+    ends(user, e, until)
+  end
+  read = defn (req, e)
+    if result.IsOk(fiber.Receive(fails, timeout = 0)) result.Err({Kind: "database", Message: "Busy: try again in a moment."}) else who(req, e) end
+  end
+  dict.Put("Ends", opened, dict.Put("Who", read, env))
 end
 
 defn servedOwn(idle = 600.0)

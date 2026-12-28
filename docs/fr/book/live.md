@@ -93,7 +93,9 @@ GET, les paramètres à la fin de l'adresse).
   n'existe pas, plus de 64 shows, ou plus de 16 écrans par session sont refusés (`isRefusedWithoutRights`).
 - Une déconnexion, un utilisateur désactivé, un rôle retiré ferment tout de suite les écrans de la session, quel que
   soit le serveur qui l'a fait (le module des comptes donne un watch des faits de la session, `auth.Ends`). Une session
-  qui prend fin par son temps les ferme à ce moment-là (`isEndedBySignOut`).
+  qui prend fin par son temps les ferme à ce moment-là (`isEndedBySignOut`). Le garde d'un écran relit la
+  session une fois ce watch ouvert : un rôle retiré pendant que l'écran s'ouvre le ferme donc aussi. Il réessaie après
+  5 secondes quand la base n'a pas pu répondre (`isEndedByRightTakenAtOpening`).
 - Les lignes d'un autre cabinet n'arrivent jamais : le cabinet de l'utilisateur est dans la question qu'écrit le
   serveur.
 

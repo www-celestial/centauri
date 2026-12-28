@@ -81,7 +81,9 @@ the rest is the body (or the query of a GET).
   exist, or more than 64 shows, or more than 16 screens a session, are refused (`isRefusedWithoutRights`).
 - A sign-out, a user disabled, a role taken away end the screens of the session at once, whichever server did it (the
   module of the accounts gives a watch of the session's facts, `auth.Ends`); a session that ends by its time ends them
-  at its time (`isEndedBySignOut`).
+  at its time (`isEndedBySignOut`). The guard of a screen reads the session once more when that watch is open, so a role
+  taken while the screen was opening ends it too, and it tries again after 5 seconds when the database could not answer
+  (`isEndedByRightTakenAtOpening`).
 - Another office's rows never come: the office of the user is in the question the server writes.
 
 ## 5. When the connection breaks
