@@ -159,6 +159,7 @@ Un endpoint peut faire une page lui-même dans une telle app, un reçu ou une pa
 `own = true`, un navigateur reçoit la réponse de l'endpoint à cette adresse, et non la page du front.
 
 ```cesia
+use deps/www-celestial/centauri/src/api
 Receipt = api.Get("/receipts/:id", out = api.File(), role = api.Public, own = true)
 ```
 

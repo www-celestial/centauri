@@ -155,6 +155,7 @@ An endpoint may make a page itself in such an app, a receipt or a page for peopl
 browser gets the endpoint's answer at that address, not the front's page.
 
 ```cesia
+use deps/www-celestial/centauri/src/api
 Receipt = api.Get("/receipts/:id", out = api.File(), role = api.Public, own = true)
 ```
 
