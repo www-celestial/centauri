@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.6.0 (not released)
+## 0.6.0 (2026-12-30)
+
+It stands on [Cepheus 0.2.0](https://github.com/www-celestial/cepheus/releases/tag/v0.2.0): its engine speaks to a server of 0.1.0 too.
+
+- **A database for each tenant**: `APP_TENANT_DATABASES=own` keeps each tenant in a database of its own, open while it is used.
+- **Safer screens and sessions**: a right taken away, a sign-out or another tenant entered reach at once what is open.
+- **An endpoint that handles repeats itself**: `idempotent = true` keeps none of its answers in the database for a retry.
+- **Files**: uploads cut short go on, sealed under the key of the thing that owns them.
 
 ### A page that an endpoint makes itself
 
