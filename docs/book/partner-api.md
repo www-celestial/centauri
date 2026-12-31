@@ -77,7 +77,7 @@ tells nothing; no search by the value of the secret. The scheme is read in any c
   else it holds; one without it and with `Authorization: Bearer` is a program's (`isCookieBeforeKey`).
 - Its last use is kept (`Last`), written at most every 5 minutes, in a fiber of its own.
 - Its requests count against its own limit, `KeyLimit` a minute (600; a burst of a quarter), apart from its maker's;
-  the limits of the address and of the tenant hold too. A program that loops gets its `429`, and the people of the
+  the limits of the tenant and of the address (ten times `APP_LIMIT_IP`, as for people signed in) hold too. A program that loops gets its `429`, and the people of the
   office go on (`isKeyLimitedApart`).
 
 ```text

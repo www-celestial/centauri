@@ -24,9 +24,11 @@ defn State(slots = 2, waiting = 64, kept = 500, keys = 100000, clock = missing, 
       keys of the rate limits it holds, and the most sessions and values it keeps, past which those whose time passed
       go, then those due soonest (fiber.Table); clock, the time of a test, which Advance moves, else the time of the system; rates, the limits
       of an address, a user and a tenant that door counts, as {Ip, User, Tenant} of rateOf (600, 1,200 and 6,000 a
-      minute unless given), and File, the files of the front that an address takes (6,000). *)
+      minute unless given), File, the files of the front that an address takes, and In, the requests of the people
+      signed in behind an address (6,000 each). *)
   ch = fiber.Channel(size = 4096)
-  r = if value.IsMissing(rates) {Ip: rateOf(600, 60, 150), User: rateOf(1200, 60, 300), Tenant: rateOf(6000, 60, 1500), File: rateOf(6000, 60, 1500)} else dict.Merge({File: rateOf(6000, 60, 1500)}, rates) end
+  tenfold = rateOf(6000, 60, 1500)
+  r = if value.IsMissing(rates) {Ip: rateOf(600, 60, 150), User: rateOf(1200, 60, 300), Tenant: rateOf(6000, 60, 1500), File: tenfold, In: tenfold} else dict.Merge({File: tenfold, In: tenfold}, rates) end
   st = {Ch: ch, Clock: missing, Rates: r, Nobody: limitsOf(missing, r), Limits: fiber.Table(keys, shared = "centauri limits"),
     Sessions: fiber.Table(keys, shared = "centauri sessions"), Memo: fiber.Table(keys, shared = "centauri memo"),
     Log: fiber.Ring(kept, shared = "centauri log")}
@@ -143,7 +145,8 @@ defn door(ip, state, session, store, user, endpoint, gen)
       key of its session (a hash of its cookie), is looked up among those the state keeps: when it is there and fresh,
       Hit is true and User the user it names (missing for a cookie that names nobody); when it is not, Hit is false, Gen
       the epoch of the kept sessions, and nothing is counted: the request reads its session, and comes back with it,
-      store = {User, Until}, kept until Until if no session was forgotten since Gen. Then the limits of its address, of
+      store = {User, Until}, kept until Until if no session was forgotten since Gen. Then the limits of its address (one
+      for the requests that nobody signed, one ten times as high for those of the people signed in: an office), of
       its user (of its key, for a program's: user.Key, at user.Rate) and his tenant (user, without a session to look
       up), and of its endpoint ({Name, Per, Period, Burst}), all of them or none, as Allow counts them. Now is the time
       of the state, a test's clock too. The arguments that don't apply are missing, gen 0. *)
@@ -171,7 +174,7 @@ defn door(ip, state, session, store, user, endpoint, gen)
     c = limitsOf(store.User, state.Rates)
     fiber.Remember(session, c, store.Until, state.Sessions, epoch = gen)
   end
-  keys = list.Concat(["ip:$ip"], c.Keys)
+  keys = list.Concat([if value.IsMissing(c.User) "ip:$ip" else "in:$ip" end], c.Keys)
   rates = c.Rates
   if not value.IsMissing(endpoint)
     keys = list.Append("e:$(endpoint.Name) $(if value.IsMissing(c.User) ip else c.User.Id end)", keys)
@@ -193,7 +196,7 @@ end
 
 defn limitsOf(user, rates)
   (** A user and his limits past those of an address, made once for each session the state keeps: {User, Keys, Rates},
-      Rates beginning with the address's. *)
+      Rates beginning with the address's: the one of nobody, or In, that of all the people signed in behind it. *)
   if value.IsMissing(user)
     return {User: missing, Keys: [], Rates: [rates.Ip]}
   end
@@ -202,9 +205,9 @@ defn limitsOf(user, rates)
   ku = if value.IsMissing(program) "u:$(user.Id)" else "k:$program" end
   ru = if value.IsMissing(program) rates.User else user.Rate end
   if value.IsMissing(tenant)
-    {User: user, Keys: [ku], Rates: [rates.Ip, ru]}
+    {User: user, Keys: [ku], Rates: [rates.In, ru]}
   else
-    {User: user, Keys: [ku, "t:$tenant"], Rates: [rates.Ip, ru, rates.Tenant]}
+    {User: user, Keys: [ku, "t:$tenant"], Rates: [rates.In, ru, rates.Tenant]}
   end
 end
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### People signed in are counted one by one
+
+- Fixed: every request counted against its address, the ones of people signed in too: an office behind one address shared
+  600 requests a minute, and its people met a 429 while each was far from their own limit. A person signed in is now
+  counted by `APP_LIMIT_USER` and `APP_LIMIT_TENANT`, and all those behind one address together by ten times
+  `APP_LIMIT_IP`, so that many accounts don't lift the limit of an address. The same holds for the keys of programs. `APP_LIMIT_IP`
+  stays for the requests that nobody signed, and the limits of sign-in and sign-up don't change. Nothing to change in an app.
+- Fixed: `ceres.css`, the style that Centauri makes for a page of Ceres, counted as a request of its address; it is counted
+  with the files of the front.
+
 ## 0.6.0 (2026-12-30)
 
 It stands on [Cepheus 0.2.0](https://github.com/www-celestial/cepheus/releases/tag/v0.2.0): its engine speaks to a server of 0.1.0 too.

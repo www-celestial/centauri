@@ -222,4 +222,6 @@ defn isFileLimitedApart()
   same(list.First(asked), 200, "which the files took nothing of")
   more = [t.Raw("GET", "/$file").Status for k in 1..60]
   same(list.Last(more), 429, "the files have one too")
+  c = apptest.Start(appOf(app.Ceres("tests/fronts/web", title = "Notes")), settings = {LimitIp: 40})?
+  same(list.Unique([c.Raw("GET", "/ceres.css").Status for k in 1..60]), [200], "the style made for a page of Ceres is a file too")
 end

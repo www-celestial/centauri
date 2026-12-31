@@ -514,7 +514,7 @@ defn servedFront(front, rest, req, env)
   name = if rest == "" "index.html" else rest end
   f = frontFile(front, name)
   if front.Kind == "ceres" and name == "ceres.css" and value.IsMissing(f)
-    return {Status: 200, Body: ceresCss, Headers: [{Name: "content-type", Value: "text/css; charset=utf-8"}, {Name: "cache-control", Value: "no-cache"}]}
+    return {Status: 200, Body: ceresCss, Headers: [{Name: "content-type", Value: "text/css; charset=utf-8"}, {Name: "cache-control", Value: "no-cache"}], File: true}
   end
   if value.IsSome(f) and name != "index.html"
     return served200(f, req)

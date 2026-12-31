@@ -90,7 +90,8 @@ qu'un handler (la fonction qui répond à une requête) voit dans `r.User` :
 - Sa dernière utilisation est gardée (`Last`), écrite au plus toutes les 5 minutes, dans une fiber à elle (une fiber :
   un des threads légers de Cesia).
 - Ses requêtes comptent contre sa propre limite, `KeyLimit` par minute (600 ; une rafale d'un quart), à part de celle de
-  son créateur ; les limites de l'adresse et du tenant tiennent aussi. Un programme qui boucle reçoit son `429`, et les
+  son créateur ; les limites du tenant et de l'adresse (dix fois `APP_LIMIT_IP`, comme pour les personnes connectées)
+  tiennent aussi. Un programme qui boucle reçoit son `429`, et les
   gens du cabinet continuent (`isKeyLimitedApart`).
 
 ```text
