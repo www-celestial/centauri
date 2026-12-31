@@ -17,8 +17,8 @@ $ cesia new hello
 std/ holds the libraries of Cesia 1.3.3.
 Created hello. Run it: cd hello && cesia do run
 $ cd hello
-$ cesia pkg add github.com/www-celestial/centauri@v0.6.0 src/app src/api src/auth src/apptest
-deps/www-celestial/centauri: v0.6.0, src/api, src/app, src/app/data, src/apptest, src/auth, src/i18n, src/jobs, src/mail.
+$ cesia pkg add github.com/www-celestial/centauri@v0.6.1 src/app src/api src/auth src/apptest
+deps/www-celestial/centauri: v0.6.1, src/api, src/app, src/app/data, src/apptest, src/auth, src/i18n, src/jobs, src/mail.
 deps/www-celestial/cepheus: v0.2.0, cesia/cepheus, its engine, its plugin cepheus_search, its plugin cepheus_dl, its plugin cepheus_formula.
 ```
 

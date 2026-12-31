@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2027-01-01)
 
 ### People signed in are counted one by one
 
