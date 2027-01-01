@@ -22,6 +22,8 @@ use deps/www-celestial/centauri/src/apptest
 use deps/www-celestial/centauri/src/auth
 use std/bug
 use std/check
+use std/crypto
+use std/io
 use std/result
 use std/sys
 use std/test
@@ -32,6 +34,7 @@ Hello = json.Parse("{}")!
 ana = json.Parse("{}")!
 invoices = json.Parse("{}")!
 status = json.Parse("{}")!
+db = missing   (* of an app *)
 ```
 
 ```cesia norun
@@ -48,7 +51,7 @@ It serves the contract `api.Accounts` (package api, `src/api/auth.ce`), which a 
 | `GET /auth/me`, `/auth/sessions`, `DELETE /auth/sessions/:id` | who is signed in, his sessions, ending one |
 | `POST /auth/password` | a new password: the old one asked, the other sessions ended |
 | `GET /auth/challenge` | a challenge of proof of work, when one is asked |
-| `GET /auth/members`, `POST /auth/invites`, `PUT /auth/members/:id/roles`, `DELETE /auth/members/:id` | the members of the tenant, for its admins |
+| `GET /auth/members`, `POST /auth/invites`, `PUT /auth/members/:id/roles`, `DELETE /auth/members/:id`, `POST /auth/members/:id/reset` | the members of the tenant, for its admins |
 | `POST /auth/join`, `GET /auth/tenants`, `POST /auth/tenant` | taking an invitation with an account, the user's tenants, entering another |
 
 An app that asks more at sign-up says so in its contract, `SignUp = api.SignUpOf({Phone: check.Text(6, 20)})`, gives it
@@ -157,6 +160,22 @@ e-mail only; signing up with it, or `POST /auth/join` with an account, makes a m
 (`isByInvitationOnly`). An invitation never lowers roles: a member who takes one keeps all their roles and gains those it
 carries that they lack (`isOwnerKeptByAnInvitation`), and a tenant always keeps an owner: the last one can be neither
 removed nor demoted, by the tenant's admins or by the administration (`isLastOwnerKept`, 409). L2 sends it by mail.
+
+An app of a single tenant may live without any mail. Its first account is made by a code of the server, not by the first who
+comes: with `APP_SIGN_UP=invite`, a command of the app calls `auth.Found(keys, db)` and prints the code, which signs up one
+person, with any address, as the owner. It is good once, for a day; a new one takes its place, and once the app has an owner
+there is none any more (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`):
+
+```cesia norun
+made = auth.Found(crypto.Open()!, db)!
+io.Print("https://app.example/start#$(made.Code)")     (* after the #: the browser sends it to no server *)
+```
+
+A member who lost his password asks an admin: `POST /auth/members/:id/reset` gives `{Code, Ends}`, for `POST /auth/reset`, good
+once, for `APP_RESET_TIME`. Whoever holds it enters as that member, so the admin must have every role of his, and a fresh
+session; the second factor stays asked, and the code is in no event (`isNewPasswordByAnAdmin`, `isNewPasswordRefused`,
+`isSecondFactorKept`). With several tenants it is refused: the account serves in others. `auth.NewPassword(user, keys, db)`
+makes the same code for a command of the server, as when the only owner lost his.
 
 Nobody gives or takes a role he hasn't himself: an admin makes no owner, and takes nothing from one; a tenant keeps one
 owner at least (`isNoRaiseOfOwnRoles`).
@@ -286,6 +305,8 @@ before each of them.
 | `DELETE /auth/account` | a fresh session; refused (409) while he is the only owner of a tenant, which the error names, or the last super-admin; then the account is disabled, every session ends, a job erases his data and mails him goodbye |
 | `DELETE /auth/tenant` | an owner, a fresh session: the tenant and every thing of it erased, its files unreadable |
 | `DELETE /admin/users/:id` | a super-admin does the same for a user who asked another way (a letter, a mail) |
+
+An endpoint of the app whose act is a grave one asks the same of its session: `auth.Fresh(r)?` at its start.
 
 A page that gets a 403 whose `again` is true asks the password, sends it to `/auth/reauthenticate`, and sends its
 request again. A user who signs in with a passkey or a provider alone signs in again: a session that began less than

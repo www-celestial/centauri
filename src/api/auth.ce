@@ -93,6 +93,12 @@ SetRoles = Put("/auth/members/:id/roles", body = check.Record({Roles: check.List
 (** A member leaves the tenant of the session: his membership and its sessions end. Space and Who as in Members. *)
 RemoveMember = Delete("/auth/members/:id", query = check.Record(named), role = "admin", about = "Takes a member out of this tenant.")
 
+(** A new password for a member who lost his, in an app of a single tenant, without any mail: a code for Reset, shown once
+    (only its hash is kept), good once, for the setting ResetTime; it takes the place of those before. Only for a member whose
+    every role the giver has, and from a fresh session (Reauthenticate). His second factor stays. Space and Who as in Members. *)
+ResetMember = Post("/auth/members/:id/reset", body = check.Record(named), out = check.Record({Code: check.Text(1, 200), Ends: check.Time()}), role = "admin",
+  about = "A code for a new password of a member of this tenant.")
+
 (** An invitation taken by a user who has an account already: he becomes a member of its tenant, with its roles, and
     his session enters it. Who as in SignOut. *)
 Join = Post("/auth/join", body = check.Record(dict.Merge(by, {Invite: check.Text(1, 200)})), out = Account, role = Signed,
@@ -132,4 +138,4 @@ SetLang = Put("/auth/lang", body = check.Record(dict.Merge(by, {Lang: check.Text
 
 (** The endpoints of the accounts, in their order. *)
 Accounts = [SignUp, SignIn, SignOut, SignOutAll, Me, Sessions, EndSession, ChangePassword, Challenge, Members, Invite,
-  Join, SetRoles, RemoveMember, MyTenants, SwitchTenant, CheckEmail, SendCheck, Forgot, Reset, SetLang]
+  Join, SetRoles, RemoveMember, ResetMember, MyTenants, SwitchTenant, CheckEmail, SendCheck, Forgot, Reset, SetLang]

@@ -268,7 +268,7 @@ defn isNameOfNoRow()
       end
     end
   end
-  bug.Assert(value.Len(asked) == 11, "$asked")
+  bug.Assert(value.Len(asked) == 12, "$asked")
   bug.Assert(value.Len(rows) > 20, "$(value.Len(rows)) records")
   true
 end

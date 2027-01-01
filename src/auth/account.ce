@@ -92,8 +92,9 @@ defn fresh(r)
   r.Env.Now() - last <= r.Settings.ReauthTime
 end
 
-defn freshNeeded(r)
-  (** An Ok when the session is fresh, else a 403 whose again is true: Reauthenticate first. *)
+defn Fresh(r)
+  (** For an endpoint whose act is a grave one: an Ok when the session of the request is fresh, begun or proved again less
+      than ReauthTime seconds ago, else a 403 whose again is true: the page asks Reauthenticate, then sends again. *)
   if fresh(r)
     return result.Ok(true)
   end
@@ -189,7 +190,7 @@ defn editingProfile(r, x, person, sensitive)
   end
   given = [p for p in dict.Pairs(x) if not value.IsMissing(p.Value)]
   if list.Any([p.Key in sensitive for p in given])
-    freshNeeded(r)?
+    Fresh(r)?
   end
   lang = dict.Get("Lang", x)
   if value.IsText(lang) and lang != "" and not (lang in r.Env.Words.Langs)
@@ -224,7 +225,7 @@ end
 defn changeEmail(r, x, kinds)
   (** POST /auth/email: a fresh session; the job of the mail with the link to the new address, which changes nothing
       until it is used. *)
-  freshNeeded(r)?
+  Fresh(r)?
   u = data.Get(User, r.User.Id, r.Db)?
   if x.Email == u.Email
     return app.Fail(422, "Check the fields.", fields = {Email: "This is your address already."})
@@ -449,7 +450,7 @@ end
 defn askExport(r, kinds)
   (** POST /auth/account/export: a fresh session; one export at a time (Key, unique, the user's id): one being made is
       a 409, one ready is erased for the new one. *)
-  freshNeeded(r)?
+  Fresh(r)?
   user = r.User.Id
   rows = linked(Export, "User", user, r.Db)?
   for id in rows
@@ -814,7 +815,7 @@ end
 
 defn deleteAccount(r, kinds)
   (** DELETE /auth/account: a fresh session, the refusals, then the end: 202, the cookie cleared. *)
-  freshNeeded(r)?
+  Fresh(r)?
   refusals(r.User.Id, r.Db)?
   ending(r.User.Id, r, kinds, r.Why)?
   app.Reply(missing, status = 202, headers = [Cookie("", r.Env, 0)])
@@ -948,7 +949,7 @@ end
 defn deleteTenant(r, kinds)
   (** DELETE /auth/tenant: a fresh session; the memberships of the tenant erased at once (every session in it then
       ends: Who finds no membership), then the job that erases the rest. 202, this session's cookie cleared. *)
-  freshNeeded(r)?
+  Fresh(r)?
   tenant = r.User.Tenant
   done = data.Write(jobs.Later(kinds.TenantErase, {Tenant: tenant}, key = "erase-tenant:$tenant"), r.Db, by = r.User.Id, why = r.Why)
   if result.IsErr(done) and dict.Get("Code", done.Error) != "unique"

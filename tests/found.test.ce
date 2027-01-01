@@ -1,0 +1,101 @@
+(** An app without any mail: its first account by a code of its server, and a new password by a code that an admin gives.
+    And what each must refuse: a code used twice, replaced, ended, or given to who may not. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/crypto
+use std/encode
+use std/json
+use std/list
+use std/result
+use std/text
+use std/value
+
+App = app.Of([auth.Module()], name = "found", defaults = {Tenancy: "single", SignUp: "invite"})
+ana = {Email: "ana@example.com", Password: "correct horse battery", Name: "Ana"}
+bo = {Email: "bo@example.com", Password: "another long secret", Name: "Bo"}
+cy = {Email: "cy@example.com", Password: "a third long secret", Name: "Cy"}
+
+with(x, code) = {Email: x.Email, Password: x.Password, Name: x.Name, Invite: code}
+status(x) = if result.IsOk(x) 200 else x.Error.Status end
+found(t) = auth.Found(t.Env.Keys, t.Db, now = t.Env.Now())
+
+defn isFirstAccountByItsCode()
+  t = apptest.Start(App)?
+  bug.Assert(status(t.SignUp(ana)) == 403, "nobody without a code")
+  old = found(t)?.Code
+  code = found(t)?.Code
+  bug.Assert(status(t.SignUp(with(ana, old))) == 403, "the code before is replaced")
+  a = t.SignUp(with(ana, code))?
+  bug.Assert("owner" in a.Account.Roles, "the owner: $(a.Account.Roles)")
+  bug.Assert(status(t.SignUp(with(bo, code))) == 403, "it serves once")
+  found(t).Error.Kind == "owned"
+end
+
+defn isCodeOfFirstAccountBounded()
+  t = apptest.Start(App)?
+  late = found(t)?.Code
+  t.Advance(86401)
+  bug.Assert(status(t.SignUp(with(ana, late))) == 403, "ended")
+  code = found(t)?.Code
+  a = t.SignUp(with(ana, code))?
+  b = t.SignUp(with(bo, a.Call(api.Invite, {Email: bo.Email, Roles: ["member"]})?.Code))?
+  (* an open code left from elsewhere makes nobody an owner *)
+  left = "ab" then text.Repeat(24)
+  data.Insert(auth.Invite, {Tenant: a.Tenant, Email: "", Roles: ["owner"], Hash: encode.Hex(crypto.Blake2b(left, t.Env.Keys)), Ends: t.Env.Now() + 100}, t.Db)?
+  bug.Assert(status(b.Call(api.Join, {Invite: left})) == 403, "no member takes it")
+  status(t.SignUp(with(cy, left))) == 403
+end
+
+defn team()
+  (** An owner, an admin and a member: {T, A, B, C}. *)
+  t = apptest.Start(App)?
+  a = t.SignUp(with(ana, found(t)?.Code))?
+  b = t.SignUp(with(bo, a.Call(api.Invite, {Email: bo.Email, Roles: ["admin"]})?.Code))?
+  c = t.SignUp(with(cy, a.Call(api.Invite, {Email: cy.Email, Roles: ["member"]})?.Code))?
+  result.Ok({T: t, A: a, B: b, C: c})
+end
+
+defn isNewPasswordByAnAdmin()
+  w = team()?
+  first = w.B.Call(api.ResetMember, {id: w.C.User})?.Code
+  code = w.B.Call(api.ResetMember, {id: w.C.User})?.Code
+  set = k -> w.T.Anyone().Call(api.Reset, {Code: k, Password: "a wholly new secret"})
+  bug.Assert(status(set(first)) == 403, "the code before is replaced")
+  bug.Assert(status(w.C.Call(api.Me)) == 200, "nothing changes before it serves")
+  bug.Assert(result.IsOk(set(code)), "it serves")
+  bug.Assert(status(set(code)) == 403 and status(w.C.Call(api.Me)) == 401, "once, and his sessions ended")
+  bug.Assert(status(w.T.SignIn(cy.Email, cy.Password)) == 401 and result.IsOk(w.T.SignIn(cy.Email, "a wholly new secret")), "the new one alone")
+  events = data.Find(2, (e, d) -> {Where: [[e, app.Event.Detail, d]], Give: {D: d}}, w.T.Db)?
+  not list.Any([text.Contains(code, e.D) for e in events]) and list.Any([text.Contains("new password of $(w.C.User)", e.D) for e in events])
+end
+
+defn isNewPasswordRefused()
+  w = team()?
+  bug.Assert(status(w.B.Call(api.ResetMember, {id: w.A.User})) == 403, "an admin for an owner")
+  bug.Assert(status(w.C.Call(api.ResetMember, {id: w.B.User})) == 403, "a member for an admin")
+  bug.Assert(status(w.A.Call(api.ResetMember, {id: 424242})) == 404, "nobody")
+  w.T.Advance(301)
+  old = w.A.Call(api.ResetMember, {id: w.C.User})
+  bug.Assert(status(old) == 403 and text.Contains("first", old.Error.Message), "a session that isn't fresh: $old")
+  w.A.Call(api.Reauthenticate, {Password: ana.Password})?
+  code = w.A.Call(api.ResetMember, {id: w.C.User})?.Code
+  w.T.Advance(3601)
+  bug.Assert(status(w.T.Anyone().Call(api.Reset, {Code: code, Password: "a wholly new secret"})) == 403, "ended")
+  many = apptest.Start(App, settings = {Tenancy: "multi", SignUp: "open"})?
+  a = many.SignUp(ana)?
+  b = many.SignUp(with(bo, a.Call(api.Invite, {Email: bo.Email, Roles: ["member"]})?.Code))?
+  status(a.Call(api.ResetMember, {id: b.User})) == 403
+end
+
+defn isSecondFactorKept()
+  w = team()?
+  s = w.C.Call(api.TotpStart)?
+  w.C.Call(api.TotpConfirm, {Code: auth.TotpCode(s.Secret, w.T.Env.Now(), w.T.Env)?})?
+  code = w.B.Call(api.ResetMember, {id: w.C.User})?.Code
+  out = w.T.Anyone().Send(api.Reset, {Code: code, Password: "a wholly new secret"})
+  out.Status == 401 and json.Parse(out.Body)?.second.Setup == false
+end

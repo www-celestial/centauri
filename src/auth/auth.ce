@@ -148,7 +148,7 @@ defn Module(signUp = api.SignUp, facts = missing, mails = Mails, providers = [],
   serve = [app.Serve(signUp, (r, x) -> signingUp(r, x, facts, kinds)), app.Serve(api.SignIn, (r, x) -> signingIn(r, x, kinds)), app.Serve(api.SignOut, signingOut),
     app.Serve(api.SignOutAll, signingOutAll), app.Serve(api.Me, me), app.Serve(api.Sessions, sessions), app.Serve(api.EndSession, endSession),
     app.Serve(api.ChangePassword, changePassword), app.Serve(api.Challenge, challenge), app.Serve(api.Members, members),
-    app.Serve(api.Invite, (r, x) -> invite(r, x, kinds)), app.Serve(api.AdminInvite, (r, x) -> adminInvite(r, x, kinds)), app.Serve(api.Join, joining), app.Serve(api.SetRoles, setRoles), app.Serve(api.RemoveMember, removeMember),
+    app.Serve(api.Invite, (r, x) -> invite(r, x, kinds)), app.Serve(api.AdminInvite, (r, x) -> adminInvite(r, x, kinds)), app.Serve(api.Join, joining), app.Serve(api.SetRoles, setRoles), app.Serve(api.RemoveMember, removeMember), app.Serve(api.ResetMember, resetMember),
     app.Serve(api.MyTenants, myTenants), app.Serve(api.SwitchTenant, switchTenant), app.Serve(api.CheckEmail, checkEmail),
     app.Serve(api.SendCheck, (r, x) -> sendCheck(r, x, kinds)), app.Serve(api.Forgot, (r, x) -> forgot(r, x, kinds)), app.Serve(api.Reset, resetPassword),
     app.Serve(api.SetLang, setLang), app.Serve(api.NewKey, newKey), app.Serve(api.Keys, keys), app.Serve(api.RevokeKey, revokeKey),
@@ -318,9 +318,9 @@ defn single(env)
   app.Fail(503, "The tenant is being made: try again.")
 end
 
-defn invitation(code, email, env)
-  (** The invitation of a code for this e-mail, still open: an Ok of {Id, Tenant, Roles, Gone}, Gone the operations
-      that take it once used, or a 403. *)
+defn invitation(code, email, env, first = false)
+  (** The invitation of a code for this e-mail, still open: an Ok of {Id, Tenant, Roles, Gone, First}, Gone the operations
+      that take it once used, or a 403. With first, the code of Found too, which is for no address: First is true then. *)
   bad = app.Fail(403, "This invitation is not yours, or it has ended.")
   if not value.IsText(code) or text.ByteLength(code) > 200
     return bad
@@ -331,10 +331,44 @@ defn invitation(code, email, env)
   end
   id = found[1].Id
   inv = data.Get(Invite, id, env.Db)?
-  if value.IsMissing(inv) or inv.Email != email or inv.Ends < env.Now()
+  if value.IsMissing(inv) or inv.Email != email and not (first and inv.Email == "") or inv.Ends < env.Now()
     return bad
   end
-  result.Ok({Id: id, Tenant: inv.Tenant, Roles: inv.Roles, Gone: app.Gone(Invite, id, env.Db)?})
+  result.Ok({Id: id, Tenant: inv.Tenant, Roles: inv.Roles, Gone: app.Gone(Invite, id, env.Db)?, First: inv.Email == ""})
+end
+
+defn Found(keys, db, roles = ["owner"], seconds = 86400, now = missing)
+  (** The code that makes the first account of an app of a single tenant (Tenancy "single") whose sign-up is by invitation,
+      for a command on its server: an Ok of {Code, Ends}, the Code good once, as the Invite of a sign-up with any address, for
+      seconds. It is shown once, only its hash is kept, and a new one takes the place of the one before. Once the app has an
+      owner, an Err of the kind "owned", and no code made before serves any more. *)
+  at = if value.IsMissing(now) sys.Now() else now end
+  tenant = single({Db: db, Now: () -> at})?
+  if value.IsSome(data.Get(Tenant, tenant, db)?.Owner)
+    return result.Err({Kind: "owned", Message: "This app has an owner already."})
+  end
+  ops = []
+  for i in data.Find(1, i -> {Where: [[i, Invite.Tenant, tenant], [i, Invite.Email, ""]], Give: {Id: i}}, db)?
+    ops = list.Concat(ops, app.Gone(Invite, i.Id, db)?)
+  end
+  code = encode.Hex(crypto.Random(24, keys))
+  made = app.Facts(Invite, data.New(1), {Tenant: tenant, Email: "", Roles: roles, Hash: hashOf(code, keys), Ends: at + seconds})
+  data.Write(list.Concat(ops, made), db, why = "the code of the first account")?
+  result.Ok({Code: code, Ends: at + seconds})
+end
+
+defn NewPassword(user, keys, db, seconds = 3600, now = missing, by = missing, why = "a code for a new password")
+  (** A code that sets a new password of a user without any mail, for a command on the server or an admin's endpoint: an Ok
+      of {Code, Ends}, the Code for Reset, good once, for seconds. It is shown once, only its hash is kept, and a new one
+      takes the place of those before, mailed ones too. *)
+  at = if value.IsMissing(now) sys.Now() else now end
+  ops = []
+  for c in data.Find(1, c -> {Where: [[c, Code.User, user], [c, Code.Kind, "reset"]], Give: {Id: c}}, db)?
+    ops = list.Concat(ops, app.Gone(Code, c.Id, db)?)
+  end
+  c = newCode(user, "reset", seconds, {Keys: keys, Now: () -> at})
+  data.Write(list.Concat(ops, c.Ops), db, by = by, why = why)?
+  result.Ok({Code: c.Code, Ends: at + seconds})
 end
 
 (* The answer of a sign-up whose address must be checked first: 202, no session, the same for a taken address when the
@@ -401,10 +435,16 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
   tenant = missing
   roles = []
   if not value.IsMissing(x.Invite)
-    inv = invitation(x.Invite, x.Email, env)?
+    inv = invitation(x.Invite, x.Email, env, first = true)?
     tenant = inv.Tenant
     roles = inv.Roles
     ops = list.Concat(ops, inv.Gone)
+    if inv.First
+      if value.IsSome(data.Get(Tenant, tenant, env.Db)?.Owner)
+        return app.Fail(403, "This invitation is not yours, or it has ended.")
+      end
+      ops = list.Concat(ops, [data.Expect(tenant, Tenant.Owner), data.Add(tenant, Tenant.Owner, user)])
+    end
   else if not made
     tenant = only
     t = data.Get(Tenant, tenant, env.Db)?

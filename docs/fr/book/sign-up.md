@@ -38,6 +38,8 @@ use deps/www-celestial/centauri/src/apptest
 use deps/www-celestial/centauri/src/auth
 use std/bug
 use std/check
+use std/crypto
+use std/io
 use std/result
 use std/sys
 use std/test
@@ -48,6 +50,7 @@ Hello = json.Parse("{}")!
 ana = json.Parse("{}")!
 invoices = json.Parse("{}")!
 status = json.Parse("{}")!
+db = missing   (* of an app *)
 ```
 
 ```cesia norun
@@ -66,7 +69,7 @@ qu'il demande ; il est lu par le serveur et par les pages :
 | `GET /auth/me`, `/auth/sessions`, `DELETE /auth/sessions/:id` | qui est connecté, ses sessions, en terminer une |
 | `POST /auth/password` | un nouveau mot de passe : l'ancien est demandé, les autres sessions sont terminées |
 | `GET /auth/challenge` | un défi de preuve de travail, quand il en faut un |
-| `GET /auth/members`, `POST /auth/invites`, `PUT /auth/members/:id/roles`, `DELETE /auth/members/:id` | les membres du tenant, pour ses admins |
+| `GET /auth/members`, `POST /auth/invites`, `PUT /auth/members/:id/roles`, `DELETE /auth/members/:id`, `POST /auth/members/:id/reset` | les membres du tenant, pour ses admins |
 | `POST /auth/join`, `GET /auth/tenants`, `POST /auth/tenant` | prendre une invitation avec un compte, les tenants de l'utilisateur, entrer dans un autre |
 
 Une app qui demande plus à l'inscription le dit dans son contrat, `SignUp = api.SignUpOf({Phone: check.Text(6, 20)})`,
@@ -190,6 +193,23 @@ avec ces rôles, une seule fois (`isByInvitationOnly`). Une invitation n'abaisse
 gagne ceux qu'elle porte et qu'il n'a pas (`isOwnerKeptByAnInvitation`), et un tenant garde toujours un owner : le
 dernier ne peut être ni retiré ni rétrogradé, ni par les admins du tenant ni par l'administration (`isLastOwnerKept`,
 409). L2 l'envoie par mail.
+
+Une app d'un seul tenant peut vivre sans aucun mail. Son premier compte se crée par un code du serveur, et non par le premier
+venu : avec `APP_SIGN_UP=invite`, une commande de l'app appelle `auth.Found(keys, db)` et affiche le code, qui inscrit une
+personne, avec n'importe quelle adresse, comme owner. Il sert une fois, pendant un jour ; un nouveau prend sa place, et il n'y
+en a plus dès que l'app a un owner (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`) :
+
+```cesia norun
+made = auth.Found(crypto.Open()!, db)!
+io.Print("https://app.example/start#$(made.Code)")     (* after the #: the browser sends it to no server *)
+```
+
+Un membre qui a perdu son mot de passe s'adresse à un admin : `POST /auth/members/:id/reset` donne `{Code, Ends}`, pour
+`POST /auth/reset`, qui sert une fois, pendant `APP_RESET_TIME`. Qui le tient entre à la place de ce membre : l'admin doit donc
+avoir chacun de ses rôles, et une session fraîche. Le deuxième facteur reste demandé, et le code n'est dans aucun événement
+(`isNewPasswordByAnAdmin`, `isNewPasswordRefused`, `isSecondFactorKept`). Avec plusieurs tenants, c'est refusé : le compte sert
+dans d'autres. `auth.NewPassword(user, keys, db)` fait le même code pour une commande du serveur, comme quand le seul owner a
+perdu le sien.
 
 Personne ne donne ni ne retire un rôle qu'il n'a pas lui-même : un admin ne fait pas d'owner, et ne retire rien à un
 owner. Un tenant garde au moins un owner (`isNoRaiseOfOwnRoles`).
@@ -326,6 +346,8 @@ demande de se ré-authentifier (prouver de nouveau que c'est bien soi) avant cha
 | `DELETE /auth/account` | une session fraîche ; refusé (409) tant qu'il est le seul owner d'un tenant, que l'erreur nomme, ou le dernier super-admin ; puis le compte est désactivé, chaque session finit, un job efface ses données et lui dit au revoir par mail |
 | `DELETE /auth/tenant` | un owner, une session fraîche : le tenant et chaque chose à lui effacés, ses fichiers illisibles |
 | `DELETE /admin/users/:id` | un super-admin fait de même pour un utilisateur qui l'a demandé autrement (une lettre, un mail) |
+
+Un endpoint de l'app dont l'acte est grave demande la même chose à sa session : `auth.Fresh(r)?` à son début.
 
 Une page qui reçoit un 403 dont `again` est vrai demande le mot de passe, l'envoie à `/auth/reauthenticate`, et
 renvoie sa requête. Un utilisateur qui se connecte par une passkey ou un fournisseur seulement se reconnecte : une
