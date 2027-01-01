@@ -387,6 +387,7 @@ defn totpStart(r)
   if r.Settings.TwoFactor == "off"
     return app.Fail(403, "Two-factor is off in this app.")
   end
+  freshFactors(r)?
   setupFor(r.User.Id, r.User.Email, r.Env, r.User.Id, r.Why)
 end
 

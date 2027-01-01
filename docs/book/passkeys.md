@@ -31,6 +31,7 @@ export APP_TWO_FACTOR_ROLES=owner      # the owners must have a second factor; s
 | `APP_PASSKEY_TIME` | 300 | how long a ceremony waits, in seconds |
 | `APP_PASSKEY_COUNTER` | `refuse` (the default), `allow` | a passkey whose counter goes back: refused, or only an event |
 | `APP_PASSKEY_ORIGINS` | none | other origins a ceremony may come from, with commas (an app of Android, a site of the same relying party) |
+| `APP_FRESH_FACTORS` | `off` (the default), `on` | `on`: making or taking away a passkey, beginning the app of codes and leaving a provider ask a fresh session (`POST /auth/reauthenticate`), so that one left open adds no way to sign in (`isAskedOfAFreshSession`) |
 | `APP_RP_ID`, `APP_RP_NAME` | the host of `APP_ORIGIN`, the app's name | the *relying party*, as the device knows the site: its id, which its passkeys are bound to, and its name |
 | `APP_PASSWORDS` | `on` (the default), `off` | `off`: no sign-up nor sign-in by password, only passkeys and providers |
 

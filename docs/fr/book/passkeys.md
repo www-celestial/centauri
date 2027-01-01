@@ -36,6 +36,7 @@ export APP_TWO_FACTOR_ROLES=owner      # the owners must have a second factor; s
 | `APP_PASSKEY_TIME` | 300 | combien de temps attend une cérémonie, en secondes |
 | `APP_PASSKEY_COUNTER` | `refuse` (le défaut), `allow` | une passkey dont le compteur recule : refusée, ou seulement un événement |
 | `APP_PASSKEY_ORIGINS` | aucune | d'autres origines (une origine : le début d'une adresse, son schéma, son hôte et son port) d'où une cérémonie peut venir, séparées par des virgules (une app Android, un site de la même relying party, la partie qui se fie à l'appareil) |
+| `APP_FRESH_FACTORS` | `off` (le défaut), `on` | `on` : créer ou retirer une passkey, commencer l'app de codes et quitter un fournisseur demandent une session fraîche (`POST /auth/reauthenticate`) ; une session laissée ouverte n'ajoute ainsi aucun moyen d'entrer (`isAskedOfAFreshSession`) |
 | `APP_RP_ID`, `APP_RP_NAME` | l'hôte de `APP_ORIGIN`, le nom de l'app | la *relying party*, telle que l'appareil connaît le site : son id, auquel ses passkeys sont liées, et son nom |
 | `APP_PASSWORDS` | `on` (le défaut), `off` | `off` : ni inscription ni connexion par mot de passe, seulement les passkeys et les fournisseurs (providers), comme Google |
 

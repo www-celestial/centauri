@@ -623,6 +623,7 @@ end
 
 defn unlink(r)
   (** DELETE /auth/identities/:id: one of the user's own, unless it is his last way to sign in. *)
+  freshFactors(r)?
   id = app.IdOf(r.Params.id)
   i = if value.IsMissing(id) missing else data.Get(Identity, id, r.Db)? end
   if value.IsMissing(i) or not value.Equal(dict.Get("User", i), r.User.Id)

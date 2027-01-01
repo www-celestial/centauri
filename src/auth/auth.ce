@@ -395,7 +395,7 @@ defn Found(keys, db, roles = ["owner"], seconds = 86400, now = missing, short = 
   result.Ok({Code: code, Ends: at + seconds})
 end
 
-defn NewPassword(user, keys, db, seconds = 3600, now = missing, by = missing, why = "a code for a new password")
+defn NewPassword(user, keys, db, seconds = 3600, now = missing, by = 0, why = "a code for a new password")
   (** A code that sets a new password of a user without any mail, for a command on the server or an admin's endpoint: an Ok
       of {Code, Ends}, the Code for Reset, good once, for seconds. It is shown once, only its hash is kept, and a new one
       takes the place of those before, mailed ones too. *)

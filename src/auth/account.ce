@@ -47,11 +47,13 @@ Export = app.Kind("centauri_export", {User: data.Link(), Key: data.Text(unique =
 ExportFile = app.Files("centauri_export_file")
 
 (** The settings of the user's own account: ReauthTime, the seconds a session stays fresh after it began or proved
-    again that it is its user; EmailTime, the life of the link to a new address; UndoTime, that of the link of the
+    again that it is its user; FreshFactors on, adding or taking away a way to sign in (a passkey, the app of codes, an account
+    of a provider) asks a fresh session too; EmailTime, the life of the link to a new address; UndoTime, that of the link of the
     notice to the old one; ExportTime, that of an export once ready; EmailPage, UndoPage and ExportPage, the pages of
     the front their links open (EmailPage and UndoPage read the code in the fragment, as CheckPage does). *)
 AccountSettings = {
   ReauthTime: check.Int(30, 86400, optional = true, default = 300),
+  FreshFactors: check.OneOf(["on", "off"], optional = true, default = "off"),
   EmailTime: check.Int(300, 604800, optional = true, default = 3600),
   UndoTime: check.Int(3600, 2592000, optional = true, default = 604800),
   ExportTime: check.Int(300, 604800, optional = true, default = 86400),
@@ -100,6 +102,8 @@ defn Fresh(r)
   end
   result.Err({Kind: "api", Status: 403, Message: "Confirm that it is you first: your password, or a code of your second factor.", Again: true})
 end
+
+freshFactors(r) = if r.Settings.FreshFactors == "on" Fresh(r) else result.Ok(true) end   (* Before a way to sign in is added or taken away. *)
 
 defn reauthenticate(r, x)
   (** POST /auth/reauthenticate: the password, or a code of the second factor (of the app, or a recovery code), checked

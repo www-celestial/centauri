@@ -392,6 +392,7 @@ Quand chaque tenant a sa base, un fichier qui peut être à l'utilisateur ou à 
 | réglage | défaut | ce que c'est |
 |---|---|---|
 | `APP_REAUTH_TIME` | 300 | les secondes où une session reste fraîche |
+| `APP_FRESH_FACTORS` | `off` | `on` : ajouter ou retirer un moyen d'entrer demande aussi une session fraîche ([passkeys](passkeys.md)) |
 | `APP_EMAIL_TIME`, `APP_UNDO_TIME` | 3600, 604800 | la vie du lien vers une nouvelle adresse, et de celui qui la reprend |
 | `APP_EXPORT_TIME` | 86400 | la vie d'un export une fois prêt |
 | `APP_EMAIL_PAGE`, `APP_UNDO_PAGE`, `APP_EXPORT_PAGE` | `/change-email`, `/undo-email`, `/account` | les pages qu'ouvrent les liens |

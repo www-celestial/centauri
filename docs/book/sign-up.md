@@ -349,6 +349,7 @@ number. The end of the account leaves it too; the log and the event `account-del
 | setting | default | what it is |
 |---|---|---|
 | `APP_REAUTH_TIME` | 300 | the seconds a session stays fresh |
+| `APP_FRESH_FACTORS` | `off` | `on`: adding or taking away a way to sign in asks a fresh session too ([passkeys](passkeys.md)) |
 | `APP_EMAIL_TIME`, `APP_UNDO_TIME` | 3600, 604800 | the life of the link to a new address, and of the one that takes it back |
 | `APP_EXPORT_TIME` | 86400 | the life of an export once ready |
 | `APP_EMAIL_PAGE`, `APP_UNDO_PAGE`, `APP_EXPORT_PAGE` | `/change-email`, `/undo-email`, `/account` | the pages the links open |

@@ -263,6 +263,7 @@ end
 defn passkeyNew(r)
   (** POST /auth/passkeys/options. *)
   enabled(r)?
+  freshFactors(r)?
   env = r.Env
   handle = handleOf(r.User.Id, r.Db)?
   if value.IsMissing(handle)
@@ -318,6 +319,7 @@ passkeys(r) = passkeysOf(r.User.Id, r.Db)
 
 defn passkeyRemove(r)
   (** DELETE /auth/passkeys/:id: one of the user's own, unless it is his last way to sign in. *)
+  freshFactors(r)?
   id = app.IdOf(r.Params.id)
   p = if value.IsMissing(id) missing else data.Get(Passkey, id, r.Db)? end
   if value.IsMissing(p) or not value.Equal(dict.Get("User", p), r.User.Id)

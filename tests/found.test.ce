@@ -74,6 +74,14 @@ defn isNewPasswordByAnAdmin()
   not list.Any([text.Contains(code, e.D) for e in events]) and list.Any([text.Contains("new password of $(w.C.User)", e.D) for e in events])
 end
 
+defn isNewPasswordByACommand()
+  (** From a command of the server, where nobody is signed in. *)
+  w = team()?
+  code = auth.NewPassword(w.A.User, w.T.Env.Keys, w.T.Db, now = w.T.Env.Now())?.Code
+  w.T.Anyone().Call(api.Reset, {Code: code, Password: "a wholly new secret"})?
+  result.IsOk(w.T.SignIn(ana.Email, "a wholly new secret"))
+end
+
 defn isNewPasswordRefused()
   w = team()?
   bug.Assert(status(w.B.Call(api.ResetMember, {id: w.A.User})) == 403, "an admin for an owner")

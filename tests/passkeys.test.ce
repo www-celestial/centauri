@@ -142,6 +142,25 @@ defn isLastWayKept()
   gone.Status == 409
 end
 
+defn isAskedOfAFreshSession()
+  (** With FreshFactors on, a session left open makes and takes away no way to sign in until the password is given again;
+      without it, nothing changes. *)
+  t = apptest.Start(App, settings = {FreshFactors: "on"})?
+  a = registered(t)?.Client
+  id = a.Call(api.Passkeys)?[1].Id
+  t.Advance(301)
+  for got in [a.Call(api.PasskeyNew), a.Call(api.PasskeyRemove, {id: id}), a.Call(api.TotpStart)]
+    bug.Assert(status(got) == 403 and text.Contains("first", got.Error.Message), "$got")
+  end
+  bug.Assert(value.Len(a.Call(api.Passkeys)?) == 1, "the key stays")
+  a.Call(api.Reauthenticate, {Password: ana.Password})?
+  bug.Assert(result.IsOk(a.Call(api.PasskeyNew)) and result.IsOk(a.Call(api.TotpStart)) and result.IsOk(a.Call(api.PasskeyRemove, {id: id})), "then it does")
+  u = apptest.Start(App)?
+  b = registered(u)?.Client
+  u.Advance(301)
+  result.IsOk(b.Call(api.PasskeyNew)) and result.IsOk(b.Call(api.TotpStart))
+end
+
 defn isOffMeansOff()
   t = apptest.Start(App, settings = {Passkeys: "off"})?
   t.Anyone().Call(api.PasskeyStart).Error.Status == 403

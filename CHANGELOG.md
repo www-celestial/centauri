@@ -11,6 +11,8 @@
 - New: `POST /auth/members/:id/reset` gives an admin a code for a new password of a member, and `auth.NewPassword` gives it to a
   command of the server.
 - New: `auth.Fresh(r)` asks that the session be a fresh one, for the grave acts of an app's own endpoints.
+- New: with `APP_FRESH_FACTORS=on`, making or taking away a passkey, beginning the app of codes and leaving a provider ask a fresh
+  session too: one left open for an hour adds no way to sign in. Off, as before, by default.
 
 Nothing to change in an app.
 
