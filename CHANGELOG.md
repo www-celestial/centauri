@@ -5,7 +5,9 @@
 ### An app of a single tenant without any mail
 
 - New: `auth.Found` gives the code of the first account, the owner's, for a command of the server: with `APP_SIGN_UP=invite`,
-  nobody becomes the owner by being the first to come.
+  nobody becomes the owner by being the first to come. With `short = true` the code is one that a person types, as
+  `7KQ4-M2XT-9FHD`, and twenty wrong ones end it.
+- New: the `facts` of `auth.Module` may refuse a sign-up, with `app.Fail`.
 - New: `POST /auth/members/:id/reset` gives an admin a code for a new password of a member, and `auth.NewPassword` gives it to a
   command of the server.
 - New: `auth.Fresh(r)` asks that the session be a fresh one, for the grave acts of an app's own endpoints.

@@ -197,7 +197,8 @@ dernier ne peut être ni retiré ni rétrogradé, ni par les admins du tenant ni
 Une app d'un seul tenant peut vivre sans aucun mail. Son premier compte se crée par un code du serveur, et non par le premier
 venu : avec `APP_SIGN_UP=invite`, une commande de l'app appelle `auth.Found(keys, db)` et affiche le code, qui inscrit une
 personne, avec n'importe quelle adresse, comme owner. Il sert une fois, pendant un jour ; un nouveau prend sa place, et il n'y
-en a plus dès que l'app a un owner (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`) :
+en a plus dès que l'app a un owner (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`). `short = true` en fait un qu'une
+personne tape, comme `7KQ4-M2XT-9FHD`, et que vingt codes faux annulent (`isCodeTypedByHand`) :
 
 ```cesia norun
 made = auth.Found(crypto.Open()!, db)!

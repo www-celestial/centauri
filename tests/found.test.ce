@@ -10,6 +10,7 @@ use std/crypto
 use std/encode
 use std/json
 use std/list
+use std/regex
 use std/result
 use std/text
 use std/value
@@ -98,4 +99,34 @@ defn isSecondFactorKept()
   code = w.B.Call(api.ResetMember, {id: w.C.User})?.Code
   out = w.T.Anyone().Send(api.Reset, {Code: code, Password: "a wholly new secret"})
   out.Status == 401 and json.Parse(out.Body)?.second.Setup == false
+end
+
+defn isCodeTypedByHand()
+  (** A short code, for a person who copies it from a screen: read whatever its case, its dashes and the letters that look
+      like figures, and dead after twenty wrong ones. *)
+  t = apptest.Start(App, settings = {SignUpPerIp: 1000})?
+  made() = auth.Found(t.Env.Keys, t.Db, now = t.Env.Now(), short = true)
+  code = made()?.Code
+  bug.Assert(regex.Test("^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){2}$", code), code)
+  bad = [status(t.SignUp(with(ana, "0000-0000-000$k"))) for k in 0..9]
+  bug.Assert(list.All([s == 403 for s in bad]), "wrong ones: $bad")
+  typed = " $(text.Lower(text.Replace("1", "l", text.Replace("0", "o", text.Replace("-", " ", code))))) "
+  bug.Assert(result.IsOk(t.SignUp(with(ana, typed))), "ten wrong ones leave it: $typed")
+  u = apptest.Start(App, settings = {SignUpPerIp: 1000})?
+  again() = auth.Found(u.Env.Keys, u.Db, now = u.Env.Now(), short = true)
+  code = again()?.Code
+  for k in 10..29
+    _ = u.SignUp(with(ana, "0000-0000-00$k"))
+  end
+  bug.Assert(status(u.SignUp(with(ana, code))) == 403, "dead after twenty")
+  result.IsOk(u.SignUp(with(ana, again()?.Code)))
+end
+
+defn isSignUpRefusedByTheApp()
+  (** The facts of an app may refuse a sign-up, which then leaves nothing. *)
+  own(user, tenant, x) = if text.StartsWith("ana@", x.Email) [] else app.Fail(422, "Check the fields.", fields = {Email: "Only Ana."}) end
+  t = apptest.Start(app.Of([auth.Module(facts = own)], name = "found", defaults = {Tenancy: "single"}))?
+  bug.Assert(status(t.SignUp(bo)) == 422, "refused")
+  bug.Assert(value.IsEmpty(data.Find(1, u -> {Where: [[u, auth.User.Email, bo.Email]], Give: {U: u}}, t.Db)?), "nothing is left")
+  "owner" in t.SignUp(ana)?.Account.Roles
 end

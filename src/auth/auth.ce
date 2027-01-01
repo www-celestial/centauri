@@ -7,7 +7,8 @@
 
     Module(facts = f) adds the app's facts to the group that makes the account: f(user, tenant, x) gives operations
     of data.Write, with user and tenant new things of the group or ids, and x the fields of the sign-up, as its
-    endpoint read them (api.SignUpOf adds fields of the app's own). *)
+    endpoint read them (api.SignUpOf adds fields of the app's own). Where the tenants share one database it may give an
+    Err instead, as app.Fail(422, ...), which refuses the sign-up. *)
 use src/app/data
 use src/api
 use src/app
@@ -325,8 +326,11 @@ defn invitation(code, email, env, first = false)
   if not value.IsText(code) or text.ByteLength(code) > 200
     return bad
   end
-  found = data.Find(1, i -> {Where: [[i, Invite.Hash, hashOf(code, env.Keys)]], Give: {Id: i}}, env.Db)?
+  found = data.Find(1, i -> {Where: [[i, Invite.Hash, hashOf(if first typed(code) else code end, env.Keys)]], Give: {Id: i}}, env.Db)?
   if value.Len(found) == 0
+    if first
+      missed(env)?
+    end
     return bad
   end
   id = found[1].Id
@@ -337,11 +341,41 @@ defn invitation(code, email, env, first = false)
   result.Ok({Id: id, Tenant: inv.Tenant, Roles: inv.Roles, Gone: app.Gone(Invite, id, env.Db)?, First: inv.Email == ""})
 end
 
-defn Found(keys, db, roles = ["owner"], seconds = 86400, now = missing)
+firstTries = 20   (* The wrong codes that end a short code of Found. *)
+signs = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   (* Crockford's base 32: no letter that is read as a figure. *)
+
+defn shortCode(keys)
+  (** Twelve signs, 60 random bits, as 7KQ4-M2XT-9FHD. *)
+  s = text.Join("", [text.Slice(math.Mod(b, 32) + 1, math.Mod(b, 32) + 1, signs) for b in text.Bytes(crypto.Random(12, keys))])
+  text.Join("-", [text.Slice(k, k + 3, s) for k in [1, 5, 9]])
+end
+
+defn typed(code)
+  (** A short code as it was given, from what a person typed: any case, with or without its dashes, O for 0, I or L for 1.
+      Any other code is left as it is. *)
+  s = text.Upper(text.Replace("-", "", text.Replace(" ", "", code)))
+  s = text.Replace("O", "0", text.Replace("I", "1", text.Replace("L", "1", s)))
+  if value.Len(s) == 12 "$(text.Slice(1, 4, s))-$(text.Slice(5, 8, s))-$(text.Slice(9, 12, s))" else code end
+end
+
+defn missed(env)
+  (** A wrong code, while a short one waits for the first account: it ends at the twentieth, whoever tried. *)
+  if env.Settings.Tenancy != "single"
+    return result.Ok(missing)
+  end
+  for i in data.Find(2, (i, n) -> {Where: [[i, Invite.Email, ""], [i, Invite.Tries, n]], Give: {Id: i, Tries: n}}, env.Db)?
+    ops = if i.Tries + 1 >= firstTries app.Gone(Invite, i.Id, env.Db)? else [data.Incr(i.Id, Invite.Tries)] end
+    data.Write(ops, env.Db, why = "a wrong code of the first account")?
+  end
+  result.Ok(missing)
+end
+
+defn Found(keys, db, roles = ["owner"], seconds = 86400, now = missing, short = false)
   (** The code that makes the first account of an app of a single tenant (Tenancy "single") whose sign-up is by invitation,
       for a command on its server: an Ok of {Code, Ends}, the Code good once, as the Invite of a sign-up with any address, for
       seconds. It is shown once, only its hash is kept, and a new one takes the place of the one before. Once the app has an
-      owner, an Err of the kind "owned", and no code made before serves any more. *)
+      owner, an Err of the kind "owned", and no code made before serves any more. With short, a code that a person types,
+      as 7KQ4-M2XT-9FHD, read in any case and without its dashes; twenty wrong ones end it, and a new one is made. *)
   at = if value.IsMissing(now) sys.Now() else now end
   tenant = single({Db: db, Now: () -> at})?
   if value.IsSome(data.Get(Tenant, tenant, db)?.Owner)
@@ -351,8 +385,12 @@ defn Found(keys, db, roles = ["owner"], seconds = 86400, now = missing)
   for i in data.Find(1, i -> {Where: [[i, Invite.Tenant, tenant], [i, Invite.Email, ""]], Give: {Id: i}}, db)?
     ops = list.Concat(ops, app.Gone(Invite, i.Id, db)?)
   end
-  code = encode.Hex(crypto.Random(24, keys))
-  made = app.Facts(Invite, data.New(1), {Tenant: tenant, Email: "", Roles: roles, Hash: hashOf(code, keys), Ends: at + seconds})
+  code = if short shortCode(keys) else encode.Hex(crypto.Random(24, keys)) end
+  fields = {Tenant: tenant, Email: "", Roles: roles, Hash: hashOf(code, keys), Ends: at + seconds}
+  if short
+    fields.Tries = 0
+  end
+  made = app.Facts(Invite, data.New(1), fields)
   data.Write(list.Concat(ops, made), db, why = "the code of the first account")?
   result.Ok({Code: code, Ends: at + seconds})
 end
@@ -490,7 +528,11 @@ defn signingUp(r, x, facts, kinds, hash = missing, handle = missing, checked = f
     jobKey = "tenant-make:$(encode.Hex(crypto.Random(16, env.Keys)))"
     ops = list.Concat(ops, jobs.Later(kinds.TenantMake, {Tenant: tenant, User: user, Body: json.Text(kept)}, at = now + 10, key = jobKey))
   else if not value.IsMissing(facts)
-    ops = list.Concat(ops, facts(user, tenant, x))
+    more = facts(user, tenant, x)
+    if result.IsErr(more)
+      return more
+    end
+    ops = list.Concat(ops, more)
   end
   done = data.Write(ops, env.Db, why = r.Why)
   if result.IsErr(done) and done.Error.Code == "unique"

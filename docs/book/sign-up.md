@@ -164,7 +164,8 @@ removed nor demoted, by the tenant's admins or by the administration (`isLastOwn
 An app of a single tenant may live without any mail. Its first account is made by a code of the server, not by the first who
 comes: with `APP_SIGN_UP=invite`, a command of the app calls `auth.Found(keys, db)` and prints the code, which signs up one
 person, with any address, as the owner. It is good once, for a day; a new one takes its place, and once the app has an owner
-there is none any more (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`):
+there is none any more (`isFirstAccountByItsCode`, `isCodeOfFirstAccountBounded`). `short = true` makes one that a person types,
+as `7KQ4-M2XT-9FHD`, which twenty wrong ones end (`isCodeTypedByHand`):
 
 ```cesia norun
 made = auth.Found(crypto.Open()!, db)!
