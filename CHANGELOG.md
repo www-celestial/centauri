@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2027-01-01)
+
+An app of a single tenant runs without any mail: its owner, its invited people and their new passwords go by codes and links.
 
 ### An app of a single tenant without any mail
 
