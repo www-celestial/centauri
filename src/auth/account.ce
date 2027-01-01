@@ -817,6 +817,37 @@ defn ending(user, r, kinds, why)
   result.Ok(missing)
 end
 
+(* The job of auth.Module by its name, for who asks for it from outside the module. *)
+erasingKind = jobs.Kind("centauri.erase", check.Record({User: check.Id()}), (job, env) -> result.Ok(missing), tries = 10, lease = 600, most = 3600)
+
+defn EndAccount(user, r)
+  (** The account of another person ended by an endpoint of the app's own, as DeleteAccount ends one's own: an Ok once he
+      can't enter any more and his open pages are closed; a job then erases what is his, and his address is free again. An
+      Err for the only owner of a tenant, the last super-admin, a super-admin, and oneself. The endpoint answers for who may ask: the
+      session must be fresh, the app has one tenant (elsewhere the account serves in others), and who asks has every role
+      of his. *)
+  Fresh(r)?
+  if r.Settings.Tenancy != "single"
+    return app.Fail(403, "An account may serve in several tenants here: its owner ends it himself.")
+  end
+  if user == r.User.Id
+    return app.Fail(409, "You may not erase yourself here: delete your own account instead.")
+  end
+  u = data.Get(User, user, r.Db)?
+  m = membershipOf(user, r.User.Tenant, r.Db)?
+  if value.IsMissing(u) or value.IsMissing(m)
+    return app.Missing()
+  end
+  grantable(m.Roles, r)?
+  if u.Super == true
+    return app.Fail(403, "The account of a super-admin is ended by a super-admin.")
+  end
+  refusals(user, r.Db)?
+  ending(user, r, {Erase: erasingKind}, r.Why)?
+  note(r, "user-erased", "The account of $user was deleted, and its data erased.", user = r.User.Id, tenant = r.User.Tenant, every = 0)
+  result.Ok(missing)
+end
+
 defn deleteAccount(r, kinds)
   (** DELETE /auth/account: a fresh session, the refusals, then the end: 202, the cookie cleared. *)
   Fresh(r)?

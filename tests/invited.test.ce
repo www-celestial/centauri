@@ -1,0 +1,116 @@
+(** An app whose people are invited without any address: a link for whoever holds it, what the app gives with it, and the end of
+    an account by who invited it. *)
+use src/app/data
+use src/api
+use src/app
+use src/apptest
+use src/auth
+use std/bug
+use std/fiber
+use std/list
+use std/result
+use std/value
+
+(* A room, and who may enter it; a promise keeps the room of an invitation until somebody takes it. *)
+Room = app.Kind("room", {Name: data.Text(), Guests: data.Link(many = true)})
+Promise = app.Kind("promise", {Invite: data.Link(), Room: data.Link()})
+
+defn given(user, invite, db)
+  ops = []
+  for x in data.Find(2, (p, room) -> {Where: [[p, Promise.Invite, invite], [p, Promise.Room, room]], Give: {Id: p, Room: room}}, db)?
+    if value.IsMissing(data.Get(Room, x.Room, db)?)
+      return app.Fail(410, "This room is gone.")
+    end
+    ops = list.Concat(ops, list.Prepend(data.Add(x.Room, Room.Guests, user), app.Gone(Promise, x.Id, db)?))
+  end
+  result.Ok(ops)
+end
+
+Part = api.Delete("/people/:id", role = "admin")
+App = app.Of([auth.Module(joined = given), app.Module("rooms", kinds = [Room, Promise], serve = [app.Serve(Part, r -> auth.EndAccount(app.IdOf(r.Params.id), r))])], name = "invited",
+  defaults = {Tenancy: "single", SignUp: "invite"})
+person(name, code) = {Email: "$name@example.com", Password: "correct horse battery", Name: name, Invite: code}
+status(x) = if result.IsOk(x) 200 else x.Error.Status end
+
+defn world()
+  (** An owner, and a room: {T, Owner, Room}. *)
+  t = apptest.Start(App)?
+  owner = t.SignUp(person("ana", auth.Found(t.Env.Keys, t.Db, now = t.Env.Now())?.Code))?
+  result.Ok({T: t, Owner: owner, Room: data.Insert(Room, {Name: "Attic"}, t.Db)?})
+end
+
+invited(w, roles = ["member"]) = auth.NewInvite(roles, w.T.Env.Keys, w.T.Db, now = w.T.Env.Now(), by = w.Owner.User, ops = [data.Add(data.New(1), Promise.Invite, data.New(1000)), data.Add(data.New(1), Promise.Room, w.Room)])
+guests(w) = dict1(data.Get(Room, w.Room, w.T.Db)!)
+dict1(x) = if value.IsMissing(x) [] else x.Guests end
+
+defn isInvitedWithoutAddress()
+  (** Once, with any address, and what the app promised comes in the same group. *)
+  w = world()?
+  made = invited(w)?
+  kept = data.Get(auth.Invite, made.Id, w.T.Db)?
+  promise = data.Get(Promise, made.Things[1], w.T.Db)?
+  bug.Assert(kept.Open and promise.Invite == made.Id, "$made $kept $promise")
+  b = w.T.SignUp(person("bo", made.Code))?
+  again = status(w.T.SignUp(person("cy", made.Code)))
+  bug.Assert(value.Equal(b.Account.Roles, ["member"]) and again == 403, "$(b.Account.Roles) $again")
+  value.Equal(guests(w), [b.User]) and value.IsMissing(data.Get(auth.Invite, made.Id, w.T.Db)?)
+end
+
+defn isInvitationBounded()
+  (** Late, taken back, or for what is gone: nobody enters, and a refusal of the app leaves the invitation. *)
+  w = world()?
+  late = invited(w)?
+  w.T.Advance(604801)
+  bug.Assert(status(w.T.SignUp(person("bo", late.Code))) == 403, "late")
+  back = invited(w)?
+  data.Write(app.Gone(auth.Invite, back.Id, w.T.Db)?, w.T.Db)?
+  bug.Assert(status(w.T.SignUp(person("bo", back.Code))) == 403, "taken back")
+  lost = invited(w)?
+  data.Write(app.Gone(Room, w.Room, w.T.Db)?, w.T.Db)?
+  bug.Assert(status(w.T.SignUp(person("bo", lost.Code))) == 410, "what it gave is gone")
+  bug.Assert(not value.IsMissing(data.Get(auth.Invite, lost.Id, w.T.Db)?), "it stays")
+  (* An owner is there: no invitation makes another one of its holder, whatever its roles say of the tenant. *)
+  owner = data.Find(1, o -> {Where: [[w.Owner.Tenant, auth.Tenant.Owner, o]], Give: {O: o}}, w.T.Db)?
+  owner[1].O == w.Owner.User
+end
+
+defn isTakenWithAnAccount()
+  (** Who has an account already takes one too, and gains what it gives. *)
+  w = world()?
+  b = w.T.SignUp(person("bo", invited(w)?.Code))?
+  w2 = dict2(w, data.Insert(Room, {Name: "Cellar"}, w.T.Db)?)
+  more = invited(w2, roles = ["admin"])?
+  b.Call(api.Join, {Invite: more.Code})?
+  bug.Assert(status(b.Call(api.Join, {Invite: more.Code})) in [401, 403], "once")
+  value.Equal(guests(w2), [b.User])
+end
+
+dict2(w, room) = {T: w.T, Owner: w.Owner, Room: room}
+
+defn isAccountEnded()
+  w = world()?
+  b = w.T.SignUp(person("bo", invited(w)?.Code))?
+  c = w.T.SignUp(person("cy", invited(w, roles = ["admin"])?.Code))?
+  bug.Assert(status(b.Call(Part, {id: c.User})) == 403, "a member ends nobody")
+  bug.Assert(status(c.Call(Part, {id: w.Owner.User})) == 403, "nor an admin the owner")
+  bug.Assert(status(w.Owner.Call(Part, {id: w.Owner.User})) == 409, "nor anyone himself")
+  bug.Assert(status(w.Owner.Call(Part, {id: 999999})) == 404, "nobody")
+  w.T.Advance(1000)
+  bug.Assert(status(w.Owner.Call(Part, {id: b.User})) == 403, "not with an old session")
+  w.Owner.Call(api.Reauthenticate, {Password: "correct horse battery"})?
+  w.Owner.Call(Part, {id: b.User})?
+  bug.Assert(status(b.Call(api.Me)) == 401, "out at once")
+  w.T.RunJobs()?
+  (* The address is free again. *)
+  value.IsMissing(data.Get(auth.User, b.User, w.T.Db)?) and status(w.T.SignUp(person("bo", invited(w)?.Code))) == 200
+end
+
+defn isTakenByOneOfMany()
+  (** Six who send the same code at the same moment: one enters. *)
+  w = world()?
+  code = invited(w)?.Code
+  all = [fiber.Spawn(() -> status(w.T.SignUp(person("p$k", code)))) for k in 1..6]
+  got = [fiber.Wait(x)! for x in all]
+  bug.Assert(value.Len([x for x in got if x == 200]) == 1 and value.Len(guests(w)) == 1, "$got")
+  list.All([x in [200, 403] for x in got])
+end

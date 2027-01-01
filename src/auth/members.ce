@@ -178,13 +178,14 @@ defn keptWith(user, tenant, roles, db)
   result.Ok(list.Concat(m.Roles, [ro for ro in roles if not (ro in m.Roles)]))
 end
 
-defn joining(r, x)
+defn joining(r, x, kinds)
   (** POST /auth/join: the invitation of a code for the user's e-mail; his session enters its tenant. A member
       already there keeps every role they have and gains those of the invitation they lack. *)
   sameUser(x, r)?
   inv = invitation(x.Invite, r.User.Email, r.Env)?
+  (* Taken first: a second who holds the code is refused before anything is given. *)
+  data.Write(list.Concat(inv.Gone, givenWith(inv.Id, r.User.Id, kinds, r.Env)?), r.Env.Db, by = r.User.Id, why = r.Why)?
   Join(r.User.Id, inv.Tenant, keptWith(r.User.Id, inv.Tenant, inv.Roles, r.Env.Db)?, r.User.Id, r.Why, r.Env.Db, r.Now)?
-  data.Write(inv.Gone, r.Env.Db, by = r.User.Id, why = r.Why)?
   EndSessions([r.User.Session], r.User.Id, r.Why, r.Env.Db)?
   admitted(r.User.Id, membershipOf(r.User.Id, inv.Tenant, r.Env.Db)?, r, "join")
 end

@@ -172,6 +172,22 @@ made = auth.Found(crypto.Open()!, db)!
 io.Print("https://app.example/start#$(made.Code)")     (* after the #: the browser sends it to no server *)
 ```
 
+The others are invited by a link, which needs no address either: `auth.NewInvite(roles, keys, db)` gives `{Code, Ends, Id, Things}`,
+the code good once, for a week, for a sign-up with any address, or for `POST /auth/join`. What the app keeps of the invitation is
+written in the same group (`data.New(1000)` is the invitation), and `joined` of `auth.Module` gives it to who comes, in the group
+of his sign-up (`isInvitedWithoutAddress`, `isTakenByOneOfMany`, `isInvitationBounded`):
+
+```cesia norun
+Guest = app.Kind("guest", {User: data.Link(), Invite: data.Link()})
+accounts = auth.Module(joined = (user, invite, db) -> result.Ok([data.Add(data.New(50), Guest.User, user), data.Add(data.New(50), Guest.Invite, invite)]))
+
+inviting(r) = auth.NewInvite(["guest"], r.Env.Keys, r.Db, now = r.Now, by = r.User.Id)     (* in an endpoint, for who may invite *)
+takenBack(id, r) = data.Write(app.Gone(auth.Invite, id, r.Db)?, r.Db, by = r.User.Id)
+```
+
+`auth.EndAccount(user, r)` ends the account of a member from an endpoint of the app's own: out at once, erased by a job, his address
+free again (`isAccountEnded`).
+
 A member who lost his password asks an admin: `POST /auth/members/:id/reset` gives `{Code, Ends}`, for `POST /auth/reset`, good
 once, for `APP_RESET_TIME`. Whoever holds it enters as that member, so the admin must have every role of his, and a fresh
 session; the second factor stays asked, and the code is in no event (`isNewPasswordByAnAdmin`, `isNewPasswordRefused`,

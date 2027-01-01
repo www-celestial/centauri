@@ -13,6 +13,10 @@
 - New: `auth.Fresh(r)` asks that the session be a fresh one, for the grave acts of an app's own endpoints.
 - New: with `APP_FRESH_FACTORS=on`, making or taking away a passkey, beginning the app of codes and leaving a provider ask a fresh
   session too: one left open for an hour adds no way to sign in. Off, as before, by default.
+- New: `auth.NewInvite` makes an invitation for whoever holds its code, without any address known before, and writes with it what
+  the app keeps of it; `joined`, of `auth.Module`, gives what the app promised in the group of the sign-up. Two who send a code
+  at the same moment: one enters.
+- New: `auth.EndAccount(user, r)` ends the account of another person from an endpoint of the app's own.
 
 Nothing to change in an app.
 
